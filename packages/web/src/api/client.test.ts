@@ -96,6 +96,13 @@ describe('createApiClient', () => {
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer t');
   });
 
+  it('updateScheduledBlock passes a { id, removed: true } answer through', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ id: 'b1', removed: true })));
+    const api = createApiClient({ baseUrl: '', getToken: () => 't' });
+
+    expect(await api.updateScheduledBlock('b1', { pinned: false })).toEqual({ id: 'b1', removed: true });
+  });
+
   it('updateCalendarEvent sends a PATCH to /calendar/events/:id with the patch body', async () => {
     const fetchMock = vi.fn(async () => jsonResponse({ id: 'e1', title: 'Standup' }));
     vi.stubGlobal('fetch', fetchMock);

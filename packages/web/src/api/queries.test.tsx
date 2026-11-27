@@ -231,6 +231,22 @@ describe('useUpdateScheduledBlockMutation optimistic update', () => {
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(qc.getQueryData(queryKeys.schedule('a', 'b'))).toEqual([block]);
   });
+
+  it('an unpin whose PATCH answers removed settles without rollback and refreshes the schedule', async () => {
+    // The server removed the block instead of unpinning it; the refetch drops the row.
+    const pinned = { ...block, pinned: true };
+    const updateScheduledBlock = vi.fn(async () => ({ id: 'b1', removed: true }));
+    const api = fakeApiClient({ updateScheduledBlock } as never);
+    const { Wrapper, qc } = wrap(api);
+    const spy = vi.spyOn(qc, 'invalidateQueries').mockResolvedValue();
+    qc.setQueryData(queryKeys.schedule('a', 'b'), [pinned]);
+    const { result } = renderHook(() => useUpdateScheduledBlockMutation(), { wrapper: Wrapper });
+    result.current.mutate({ id: 'b1', patch: { pinned: false } });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(updateScheduledBlock).toHaveBeenCalledWith('b1', { pinned: false });
+    expect(qc.getQueryData(queryKeys.schedule('a', 'b'))).toEqual([{ ...block, pinned: false }]); // not restored
+    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: ['schedule'] }));
+  });
 });
 
 describe('useDeleteScheduledBlockMutation', () => {

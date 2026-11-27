@@ -1,5 +1,5 @@
 import type {
-  Task, Habit, Settings, ScheduledBlock, SchedulePreview, ReconcileResult, CalendarEvent,
+  Task, Habit, Settings, ScheduledBlock, RemovedBlock, SchedulePreview, ReconcileResult, CalendarEvent,
   TaskStatus, CreateTaskInput, UpdateTaskInput, CreateHabitInput, UpdateHabitInput, SettingsInput,
   UpdateScheduledBlockInput, Category, CreateCategoryInput, UpdateCategoryInput,
   Subtask, CreateSubtaskInput, UpdateSubtaskInput,
@@ -36,7 +36,7 @@ export interface ApiClient {
   /** Partial update: only the given fields are written. 404 when no settings exist yet. */
   patchSettings(patch: Partial<SettingsInput>): Promise<Settings>;
   getSchedule(from?: string, to?: string): Promise<ScheduledBlock[]>;
-  updateScheduledBlock(id: string, patch: UpdateScheduledBlockInput): Promise<ScheduledBlock>;
+  updateScheduledBlock(id: string, patch: UpdateScheduledBlockInput): Promise<ScheduledBlock | RemovedBlock>;
   deleteScheduledBlock(id: string): Promise<void>;
   getCalendarEvents(from?: string, to?: string): Promise<CalendarEvent[]>;
   updateCalendarEvent(id: string, patch: UpdateCalendarEventInput): Promise<CalendarEvent>;

@@ -110,6 +110,15 @@ export interface ScheduledBlock {
   startedAt?: string | null;
 }
 
+/**
+ * PATCH /schedule/:id's answer when it removed the block instead of updating it: unpinning a
+ * hand-placed task block that was never Started and has not begun (the replan re-places its time).
+ */
+export interface RemovedBlock {
+  id: string;
+  removed: true;
+}
+
 export interface PreviewBlock {
   id: string;                 // e.g. "task:<id>:0"
   sourceType: 'task' | 'habit';
