@@ -122,7 +122,8 @@ export interface MoveBlockInput {
  * sent, `end` defaulting to `start` plus the block's current length (as read under the lock).
  * Only a task block still to come is moved, and only to a time from now on: a block that has
  * begun or was Started is tracked time (moving it would erase, relocate or fabricate spent time),
- * and so is a new start before now (the arrival clock). Rejects end ≤ start too.
+ * and so is a new start before now (the arrival clock). Rejects end ≤ start too, and a block
+ * longer than `pin_task`'s cap (MAX_DURATION_MINUTES, one week).
  */
 export async function moveBlockTool(
   ctx: ToolContext, input: MoveBlockInput,
@@ -145,6 +146,9 @@ export async function moveBlockTool(
     if (end <= startMs) {
       throw new BadRequestError(`end ${formatTime(end, zone).iso} must be after start ${formatTime(startMs, zone).iso}`);
     }
+    if (end - startMs > MAX_DURATION_MINUTES * MINUTE_MS) {
+      throw new BadRequestError(`a block can be at most ${MAX_DURATION_MINUTES} minutes (one week) long`);
+    }
     // end > start ≥ now: the spec's "end ≤ now" refusal is implied by the past-start one above.
     return { startsAt: new Date(startMs), endsAt: new Date(end), pinned: true };
   });
@@ -157,8 +161,9 @@ export async function moveBlockTool(
 /**
  * `PATCH /schedule/:id {pinned: false}`: hands the block back to auto-scheduling. A block placed by
  * hand that has not begun is removed (with its Google event) and the replan re-places its time
- * (`mode: 'removed'`); any other is kept, unpinned (`mode: 'unpinned'`). Task blocks only; a
- * Started block is rejected (it is the user's tracked work).
+ * (`mode: 'removed'`); any other is unpinned (`mode: 'unpinned'`), and the replan may move it or,
+ * with manual tracking (`requireStartToTrack`), clear a begun one that was never Started. Task
+ * blocks only; a Started block is rejected (it is the user's tracked work).
  */
 export async function unpinBlockTool(
   ctx: ToolContext, input: { blockId: string },
@@ -215,7 +220,8 @@ export function registerBlockTools(server: McpServer, ctx: ToolContext): void {
     description:
       'Move a scheduled task block to a new time, like dragging it on the planner: the block becomes pinned (placed by hand) and ' +
       'NotReclaim schedules around it. start must not be in the past; end defaults to keeping the block\'s length and must be ' +
-      'after start. Only task blocks still to come can be moved: habit blocks, and blocks that have begun or were started ' +
+      `after start, at most ${MAX_DURATION_MINUTES} minutes (one week) later. ` +
+      'Only task blocks still to come can be moved: habit blocks, and blocks that have begun or were started ' +
       '(tracked time), cannot. ' +
       `${TIME_NOTE} Answers with the moved block and the task's ${PLACEMENT_NOTE}`,
     inputSchema: {
@@ -230,7 +236,8 @@ export function registerBlockTools(server: McpServer, ctx: ToolContext): void {
     title: 'Unpin a task block',
     description:
       'Hand a pinned task block back to auto-scheduling. mode removed: the block was placed by hand and had not begun, so it is ' +
-      'gone and NotReclaim schedules that time again; mode unpinned: the block stays, no longer pinned, and NotReclaim may move it. ' +
+      'gone and NotReclaim schedules that time again; mode unpinned: the block is unpinned and NotReclaim may move it, or ' +
+      '(when the user tracks time only for started blocks) clear it. ' +
       'Task blocks only; a started block cannot be unpinned. ' +
       `Answers with the mode and the task's ${PLACEMENT_NOTE}`,
     inputSchema: { blockId },

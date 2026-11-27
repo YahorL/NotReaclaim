@@ -246,6 +246,23 @@ describe('move_block', () => {
     expect(dataChanged(h.emitted)).toEqual([SCHEDULE_AND_TASKS]);
   });
 
+  it("move_block caps the block's length at one week, as pin_task does", async () => {
+    const h = app({ blocks: [blockRow('b1')] });
+    const update = vi.spyOn(h.blocks, 'update');
+
+    // One week + 1 minute: rejected, nothing written.
+    await expect(moveBlockTool(h.ctx, { blockId: 'b1', start: '2026-11-28T13:30', end: '2026-12-05T13:31' }))
+      .rejects.toMatchObject({ name: 'BadRequestError', message: expect.stringContaining('at most 10080 minutes') });
+    expect(update).not.toHaveBeenCalled();
+    expect(await h.blocks.findById('u1', 'b1')).toMatchObject({ startsAt: ny('2026-11-28', '09:00'), endsAt: ny('2026-11-28', '10:00'), pinned: false });
+    expect(h.emitted).toEqual([]);
+    expect(h.reconcileCalls).toEqual([]);
+
+    // Exactly one week: accepted.
+    await moveBlockTool(h.ctx, { blockId: 'b1', start: '2026-11-28T13:30', end: '2026-12-05T13:30' });
+    expect(await h.blocks.findById('u1', 'b1')).toMatchObject({ startsAt: ny('2026-11-28', '13:30'), endsAt: ny('2026-12-05', '13:30'), pinned: true });
+  });
+
   it('move_block on a block a replan removed while waiting → error naming get_calendar', async () => {
     const h = racing({ blocks: [blockRow('b1')] });
     const update = vi.spyOn(h.blocks, 'update');
