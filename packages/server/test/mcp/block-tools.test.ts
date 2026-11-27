@@ -148,6 +148,9 @@ describe('pin_task', () => {
     ['a date-only start', {}, { start: '2026-11-28' }],
     ['a completed task', { status: 'completed' }, {}],
     ['an archived task', { status: 'archived' }, {}],
+    ['a backlog task', { status: 'backlog' }, {}],
+    ['a backlog task (default length)', { status: 'backlog' }, { durationMinutes: undefined }],
+    ['a zero duration (direct call; the tool schema demands ≥ 1)', {}, { durationMinutes: 0 }],
     ['a completed task (default length)', { status: 'completed' }, { durationMinutes: undefined }],
   ] as const)('pin_task rejects %s', async (_name, task, input) => {
     const h = app({ tasks: [taskRow('t1', task as Partial<Task>)] });
@@ -211,8 +214,15 @@ describe('move_block', () => {
     ['a habit block', blockRow('b1', { taskId: null, habitId: 'h1', engineKey: 'habit:h1:0' }), { start: '2026-11-28T13:30' }, 'Only task blocks can be moved'],
     ['end = start', blockRow('b1'), { start: '2026-11-28T13:30', end: '2026-11-28T13:30' }, 'must be after start'],
     ['end before start', blockRow('b1'), { start: '2026-11-28T13:30', end: '2026-11-28T13:00' }, 'must be after start'],
-    ['end = now', blockRow('b1'), { start: '2026-11-27T08:00', end: '2026-11-27T10:00' }, 'in the past'],
-    ['end ≤ now by the kept length', blockRow('b1'), { start: '2026-11-27T08:00' }, 'in the past'],
+    // Tracked time: moving it would erase, relocate or fabricate spent time.
+    ['a finished block', blockRow('b1', { startsAt: ny('2026-11-26', '09:00'), endsAt: ny('2026-11-26', '10:00') }),
+      { start: '2026-11-28T13:30' }, 'has already begun'],
+    ['a running block (begun, not Started)', blockRow('b1', { startsAt: ny('2026-11-27', '09:30'), endsAt: ny('2026-11-27', '10:30') }),
+      { start: '2026-11-28T13:30' }, 'has already begun'],
+    ['a Started block still to come', blockRow('b1', { startedAt: ny('2026-11-27', '09:55') }),
+      { start: '2026-11-28T13:30' }, 'tracked work and stays where it is'],
+    ['a past new start (end after now)', blockRow('b1'), { start: '2026-11-27T09:59', end: '2026-11-27T11:00' }, 'is in the past'],
+    ['a past new start (kept length)', blockRow('b1'), { start: '2026-11-27T08:00' }, 'is in the past'],
     ['a date-only start', blockRow('b1'), { start: '2026-11-28' }, 'without a time of day'],
   ] as const)('move_block rejects %s', async (_name, block, input, message) => {
     const h = app({ blocks: [block] });
@@ -224,6 +234,16 @@ describe('move_block', () => {
     expect(await h.blocks.findById('u1', 'b1')).toMatchObject({ startsAt: block.startsAt, endsAt: block.endsAt, pinned: false });
     expect(h.emitted).toEqual([]);
     expect(h.reconcileCalls).toEqual([]);
+  });
+
+  it('move_block accepts a new start exactly at now', async () => {
+    const h = app({ blocks: [blockRow('b1')] });
+
+    const out = await moveBlockTool(h.ctx, { blockId: 'b1', start: '2026-11-27T10:00' });
+
+    expect(await h.blocks.findById('u1', 'b1')).toMatchObject({ startsAt: ny('2026-11-27', '10:00'), endsAt: ny('2026-11-27', '11:00'), pinned: true });
+    expect(out.block).toMatchObject({ id: 'b1', pinned: true, start: { iso: '2026-11-27T10:00:00-05:00' } });
+    expect(dataChanged(h.emitted)).toEqual([SCHEDULE_AND_TASKS]);
   });
 
   it('move_block on a block a replan removed while waiting → error naming get_calendar', async () => {

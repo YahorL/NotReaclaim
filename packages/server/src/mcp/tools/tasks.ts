@@ -24,10 +24,19 @@ const MINUTE_MS = 60_000;
 /** The longest task (and chunk) a tool accepts: one week. */
 export const MAX_DURATION_MINUTES = 10_080;
 
+/**
+ * Where a task is scheduled after a write: `replanned` is true when the write's replan settled in
+ * time, and `blocks` are the task's blocks from now to the planning horizon (false: still running).
+ */
+export interface Placement {
+  replanned: boolean;
+  blocks: BlockView[];
+}
+
 /** What a task write answers: the task as it is now, and its placement once the replan ran. */
 export interface TaskWriteResult {
   task: TaskView;
-  placement: { replanned: boolean; blocks: BlockView[] };
+  placement: Placement;
 }
 
 export interface SubtaskView {
@@ -56,6 +65,17 @@ export async function awaitReplan(replan: Promise<void>, ms: number): Promise<bo
 /** The task's blocks from now to the planning horizon — the same query `get_task` lists. */
 export function placementFor(ctx: ToolContext, taskId: string, settings?: Settings): Promise<BlockView[]> {
   return upcomingBlocks(ctx, taskId, settings);
+}
+
+/**
+ * After a write that does not answer with the task: wait (bounded) for its replan, then read the
+ * task's placement. Only after the write's locked section has returned (see awaitReplan).
+ */
+export async function placementAfter(
+  ctx: ToolContext, taskId: string, replan: Promise<void>, settings?: Settings,
+): Promise<Placement> {
+  const replanned = await awaitReplan(replan, ctx.replanWaitMs);
+  return { replanned, blocks: await placementFor(ctx, taskId, settings) };
 }
 
 /** After the write: wait (bounded) for its replan, then read the task and its placement back. */
