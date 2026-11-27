@@ -133,7 +133,7 @@ support article 11175166):
      automatic tracking it gets worse once its start passes: it becomes a frozen row, so it is
      busy and then counts as spent next to the re-placed piece.
    - The web Unpin (`WeekGrid.tsx` and the drawer in `Planner.tsx`, both `PATCH {pinned:false}`)
-     has this bug today.
+     has this bug today, by code reading.
    - → Fixed for web and MCP alike (owner decision, see "Unpin fix").
 5. **Some reads write.**
    - `GET /tasks` purges completed tasks older than 30 days.
