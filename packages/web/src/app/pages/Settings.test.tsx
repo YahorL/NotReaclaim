@@ -98,6 +98,13 @@ describe('Settings page', () => {
     expect(within(screen.getByTestId('settings-form')).queryByRole('radiogroup', { name: 'Theme' })).toBeNull();
   });
 
+  it('renders Connected apps right after the Account section', async () => {
+    const api = fakeApiClient({ getSettings: async () => settings(), listConnectedApps: async () => [] } as never);
+    renderWithProviders(<SettingsPage />, { api });
+    const connected = await screen.findByTestId('connected-apps-section');
+    expect(screen.getByTestId('account-section').nextElementSibling).toBe(connected);
+  });
+
   it('shows the build version footer with the injected sha and date', async () => {
     const api = fakeApiClient({ getSettings: async () => settings() } as never);
     renderWithProviders(<SettingsPage version={{ version: 'a1b2c3d', buildDate: '2026-08-12' }} />, { api });

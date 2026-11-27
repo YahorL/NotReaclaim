@@ -224,3 +224,12 @@ export interface CreateScheduledBlockInput { taskId: string; startsAt: string; e
 
 /** Health of the Google Calendar link. `brokenAt` is set once a token refresh was rejected. */
 export interface GoogleStatus { connected: boolean; brokenAt: string | null; }
+
+/** An OAuth grant (e.g. Claude) in Settings → Connected apps. `clientHost` is the client id's host, or a static client's raw id. */
+export interface ConnectedApp {
+  id: string;
+  clientName: string;
+  clientHost: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}

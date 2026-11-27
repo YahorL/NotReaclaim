@@ -18,6 +18,8 @@ export default defineConfig({
       '/auth/register': API,
       '/auth/set-password': API,
       '/auth/email': API,
+      // Settings → Connected apps (MCP grants). Under /auth/, never /oauth/ (the public MCP surface).
+      '/auth/connected-apps': API,
       '/tasks': API,
       '/subtasks': API,
       '/habits': API,

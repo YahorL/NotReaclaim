@@ -16,6 +16,7 @@ import type { McpConfig, RegistrationMode } from './config.js';
 import type { GoogleClient, TokenService, ReconcileResult } from '@notreclaim/google';
 import { mapDomainError } from './errors.js';
 import { registerAuthRoutes } from './auth-routes.js';
+import { registerConnectedAppsRoutes } from './connected-apps-routes.js';
 import { registerTaskRoutes } from './task-routes.js';
 import { registerHabitRoutes } from './habit-routes.js';
 import { registerSettingsRoutes } from './settings-routes.js';
@@ -151,6 +152,8 @@ export function buildApp(
   // docker/Caddyfile (prod); if the SPA has a page at the same path, Caddy must
   // content-negotiate it (see @apiData there).
   registerAuthRoutes(app, deps);
+  // Always on (MCP flag or not); the public-host gate above 404s it on the MCP host.
+  registerConnectedAppsRoutes(app, deps);
   registerTaskRoutes(app, deps, afterMutation);
   registerHabitRoutes(app, deps, afterMutation);
   registerSettingsRoutes(app, deps, afterMutation);

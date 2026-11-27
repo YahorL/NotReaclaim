@@ -20,6 +20,7 @@ export const queryKeys = {
   categories: () => ['categories'] as const,
   googleStatusRoot: ['googleStatus'] as const,
   googleStatus: () => ['googleStatus'] as const,
+  connectedApps: ['connectedApps'] as const,
 };
 
 /**
@@ -178,6 +179,15 @@ function useOptimisticListMutation<TVars, TResult>(
 export function useGoogleStatusQuery() {
   const api = useApi();
   return useQuery({ queryKey: queryKeys.googleStatus(), queryFn: () => api.getGoogleStatus() });
+}
+
+export function useConnectedAppsQuery() {
+  const api = useApi();
+  return useQuery({ queryKey: queryKeys.connectedApps, queryFn: () => api.listConnectedApps() });
+}
+
+export function useRevokeConnectedAppMutation() {
+  return useApiMutation((api, id: string) => api.revokeConnectedApp(id), [queryKeys.connectedApps]);
 }
 
 export function useScheduleQuery(from?: string, to?: string) {

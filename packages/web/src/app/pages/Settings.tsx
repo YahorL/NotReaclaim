@@ -2,8 +2,10 @@ import { ApiError } from '../../api/client';
 import { useSettingsQuery, useSaveSettingsMutation } from '../../api/queries';
 import { SettingsForm } from '../settings/SettingsForm';
 import { AccountSection } from '../settings/AccountSection';
+import { ConnectedAppsSection } from '../settings/ConnectedAppsSection';
 import { AppearanceSection } from '../settings/AppearanceSection';
 import { toFormState, defaultFormState, browserTimezone } from '../settings/settingsForm';
+import { resolveSettingsZone } from '../settings/useTimezone';
 import { saveErrorText } from '../lib/saveError';
 import { appVersion, formatAppVersion, type AppVersion } from '../lib/appVersion';
 import { NavLink } from 'react-router-dom';
@@ -59,6 +61,7 @@ export function Settings({ version }: { version?: AppVersion } = {}) {
         <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
           <AppearanceSection />
           <AccountSection />
+          <ConnectedAppsSection zone={resolveSettingsZone(settingsQ.data?.timezone, browserTimezone())} />
         </div>
         {/* The avatar dropdown is dropped from the mobile bar, so sign-out lands here.
             The signed-in email is not available client-side (AuthContext holds only

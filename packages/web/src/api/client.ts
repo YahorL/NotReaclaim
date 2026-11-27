@@ -3,7 +3,7 @@ import type {
   TaskStatus, CreateTaskInput, UpdateTaskInput, CreateHabitInput, UpdateHabitInput, SettingsInput,
   UpdateScheduledBlockInput, Category, CreateCategoryInput, UpdateCategoryInput,
   Subtask, CreateSubtaskInput, UpdateSubtaskInput,
-  CreateCalendarEventInput, UpdateCalendarEventInput, CreateScheduledBlockInput, GoogleStatus,
+  CreateCalendarEventInput, UpdateCalendarEventInput, CreateScheduledBlockInput, GoogleStatus, ConnectedApp,
 } from './types';
 
 /** An ApiError's `code` when the response body was not the server's JSON error shape (e.g. a proxy's HTML page). */
@@ -59,6 +59,8 @@ export interface ApiClient {
   setPassword(password: string): Promise<void>;
   getLinkGoogleUrl(): Promise<{ url: string }>;
   getGoogleStatus(): Promise<GoogleStatus>;
+  listConnectedApps(): Promise<ConnectedApp[]>;
+  revokeConnectedApp(id: string): Promise<void>;
 }
 
 /** `?from=…&to=…` for the set bounds, or '' when neither is set. */
@@ -137,5 +139,7 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
     setPassword: (password) => request('POST', '/auth/set-password', { password }),
     getLinkGoogleUrl: () => request('GET', '/auth/google/link'),
     getGoogleStatus: () => request('GET', '/auth/google/status'),
+    listConnectedApps: () => request('GET', '/auth/connected-apps'),
+    revokeConnectedApp: (id) => request('DELETE', `/auth/connected-apps/${id}`),
   };
 }

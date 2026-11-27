@@ -72,6 +72,8 @@ export function fakeApiClient(overrides: Partial<ApiClient> = {}): ApiClient {
     setPassword: notImplemented('setPassword'),
     getLinkGoogleUrl: notImplemented('getLinkGoogleUrl'),
     getGoogleStatus: notImplemented('getGoogleStatus'),
+    listConnectedApps: notImplemented('listConnectedApps'),
+    revokeConnectedApp: notImplemented('revokeConnectedApp'),
   };
   return { ...base, ...overrides };
 }
