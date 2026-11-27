@@ -288,6 +288,44 @@ describe('POST /mcp', () => {
     expect(logs.join('')).not.toContain(accessToken);
   });
 
+  it('over a real socket: initialize, notifications/initialized and ping on one keep-alive connection', async () => {
+    const { logs, logStream } = captureLogs();
+    const built = buildOAuthTestApp({ logStream });
+    const { accessToken } = await issueTokens(built);
+    await built.app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const addr = built.app.server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const post = (message: object) => fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: 'POST',
+        headers: {
+          ...PUBLIC,
+          authorization: `Bearer ${accessToken}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+        },
+        body: JSON.stringify(message),
+      });
+      const init = await post({
+        jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'c', version: '0' } },
+      });
+      expect(init.status).toBe(200);
+      expect((await init.json()).result.serverInfo.name).toBe('notreclaim');
+      const initialized = await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
+      expect(initialized.status).toBe(202);
+      expect(await initialized.text()).toBe('');
+      const ping = await post({ jsonrpc: '2.0', id: 2, method: 'ping' });
+      expect(ping.status).toBe(200);
+      expect(await ping.json()).toEqual({ jsonrpc: '2.0', id: 2, result: {} });
+    } finally {
+      await built.app.close();
+    }
+    const levels = logs.map((l) => JSON.parse(l).level as number);
+    expect(levels.filter((level) => level >= 40)).toEqual([]);
+  });
+
   it('with MCP off there is no /mcp', async () => {
     const { app } = buildTestApp();
     expect((await app.inject({ method: 'POST', url: '/mcp', payload: {} })).statusCode).toBe(404);
