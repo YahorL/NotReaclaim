@@ -86,7 +86,7 @@
   - `time.ts`, `priority.ts`, `board.ts`, `views.ts`: pure helpers and output shapes.
   - `tools/registry.ts`, `tools/read.ts`, `tools/tasks.ts`, `tools/board.ts`, `tools/blocks.ts`.
 
-**DB:** `packages/db/prisma/schema.prisma` (4 models), migration `2026112700000_oauth_grants`, `src/repositories/oauth-repository.ts`.
+**DB:** `packages/db/prisma/schema.prisma` (4 models), migration `20261127000000_oauth_grants`, `src/repositories/oauth-repository.ts`.
 
 **Google:** `packages/google/src/client.ts` + `google-client.ts`, which gain identity-only methods.
 
@@ -359,7 +359,7 @@ it('unpinning a hand-placed, never-started block that has not begun removes it a
   - `createRateLimiter(opts: { limit: number; windowMs: number; now: () => number }): { hit(key: string): boolean }` is a fixed-window counter. `hit` returns false once the limit is exceeded, and stale keys are pruned.
   - `registerPublicSurface(app, deps, ctx: ServiceContext): void`. This task registers:
     - a root `onRequest` gate: a public request on a path outside `PUBLIC_PATHS` → 404 `{ code: 'not_found' }`, before any auth;
-    - `/oauth/*` limiting: a global ceiling of 120/min, plus 30/min per IP **only** when `clientIpHeader` is set; over the limit → 429 `{ error: 'rate_limited' }`;
+    - `/oauth/*` limiting, as a second root-level `onRequest` hook like the gate, so it also counts paths that have no route yet (Task 7's tests hit `/oauth/…` before Task 8 adds those routes) and 404s: a global ceiling of 120/min, plus 30/min per IP **only** when `clientIpHeader` is set; over the limit → 429 `{ error: 'rate_limited' }`;
     - an encapsulated child scope with `@fastify/formbody` and `@fastify/cookie`, where Tasks 8–9 add their routes;
     - the two metadata routes.
   - `buildApp(input & { logStream?: NodeJS.WritableStream })`. With `logger: true` or `logStream`, the request serializer is `redactReq`.
@@ -515,7 +515,8 @@ it('unpinning a hand-placed, never-started block that has not begun removes it a
   - Only `Authorization: Bearer nra_…` is looked up. Anything else is a failure.
   - It looks up `sha256Hex` → `findActiveAccessToken(hash, now)`; `resource === config.resource`; `users.findById(userId)` must exist.
   - It sets `request.userId`, and touches the grant at most once per 60 s per grant (an in-process map).
-  - A failure → 401 with the spec's `WWW-Authenticate` header and `{ error: 'invalid_token' }`, and counts toward a global failure limiter of 30/min. Once that is exceeded, every request → 429 before any lookup.
+  - A failure → 401 with the spec's `WWW-Authenticate` header and `{ error: 'invalid_token' }`, and counts toward a failure limiter of 30/min. It is keyed per IP when `clientIpHeader` is set, else by one global key.
+  - Once that limit is exceeded, failing requests (on that key) → 429 instead of 401. **A request with a valid token always passes**: the lookup still runs and only failures are throttled, so junk traffic can never lock out the real client.
   - It never calls `jwtVerify`.
 - `ip-allowlist.ts`: `makeIpAllowlist(config): ((req) => boolean) | null`. It is null unless `clientIpHeader` is set; then it reads the first IP in that header and checks it against a `net.BlockList` built from `ipAllowlist`. Outside the list → 403 `{ error: 'forbidden' }`. It applies to `/mcp` and `/oauth/token` only.
 - `server.ts`:
@@ -542,7 +543,7 @@ it('unpinning a hand-placed, never-started block that has not begun removes it a
   - `it.each` over a web session JWT, an OAuth `st` state JWT and an `mt` tx JWT: `%s on /mcp → 401 with WWW-Authenticate`;
   - `an expired token, a revoked grant and a token for another resource → 401`;
   - `an MCP access token on GET /tasks → 401, and on the WS handshake the socket closes with 1008`;
-  - `more than 30 bearer failures a minute → 429`;
+  - `more than 30 bearer failures a minute → 429 for further bad tokens, while a valid token still gets 200`;
   - `IP allowlist: with MCP_CLIENT_IP_HEADER set, an outside IP → 403 on /mcp and /oauth/token, never on /oauth/authorize; unset → not applied`;
   - `lastUsedAt is touched at most once a minute`;
   - `GET /mcp → 405`;
@@ -638,8 +639,8 @@ it('unpinning a hand-placed, never-started block that has not begun removes it a
     - `to ≤ from` or a span over 31 d → `BadRequestError`;
     - items are sorted by start;
     - in manual mode, blocks for which `isDiscardableUnstarted(b, now, settings.requireStartSince)` holds are **filtered out, not deleted**;
-    - `unscheduled` comes from `computeDesiredSchedule(deps.repos, userId, now).unscheduled`. A `SettingsRequiredError` gives `[]`.
-  - The zone is `settings.timezone`. With no settings → `SettingsRequiredError`.
+    - `unscheduled` comes from `computeDesiredSchedule(deps.repos, userId, now).unscheduled`.
+  - The zone is `settings.timezone`. With no settings, every read tool fails with `SettingsRequiredError` (`settings_required`) before doing any other work. That is the one rule; there is no partial result.
 - Annotations for all three: `{ readOnlyHint: true, openWorldHint: false }`.
 
 - [ ] **Step 1: Write the failing tests** (via `callTool` where noted; the others call the functions directly with `serviceContext`):
@@ -679,6 +680,7 @@ it('unpinning a hand-placed, never-started block that has not begun removes it a
     - `split` defaults to true, giving `settings.defaultMinChunkMs/defaultMaxChunkMs` unless the minute overrides are given; `false` gives min = max = duration;
     - it calls the `createTask` service.
   - `update_task({ taskId, title?, durationMinutes?, priority?, dueBy?: string|null, notBefore?: string|null, category?: string|null, minChunkMinutes?, maxChunkMinutes?, status?: 'pending'|'backlog'|'completed' })` calls `updateTask`, where null clears the field.
+    - It follows the web drawer (`withDuration` in `packages/web/src/app/tasks/taskForm.ts`): when the stored task is unsplit (`minChunkMs === maxChunkMs === durationMs`) and the call changes `durationMinutes` without chunk overrides, the chunks follow, so min = max = the new duration.
   - `complete_task({ taskId })` calls `updateTask(..., { status: 'completed' })`.
   - `delete_task({ taskId })` calls `deleteTask` and returns `{ deleted: true }`. It does **not** touch Google; that is a known out-of-scope bug.
   - `add_subtask({ taskId, title })`, `update_subtask({ subtaskId, title?, done? })` (at least one of the two) and `delete_subtask({ subtaskId })` → `{ deleted: true }`. These call the subtask services and never replan.
@@ -692,6 +694,7 @@ it('unpinning a hand-placed, never-started block that has not begun removes it a
   - `create_task resolves a category by name or id; unknown → not_found`;
   - `create_task: dueBy omitted → null; date-only → 23:59 local in settings.timezone`;
   - `update_task: null clears dueBy, notBefore and category`;
+  - `update_task durationMinutes on an unsplit task moves both chunks with it; on a split task the chunks are kept`;
   - `update_task status completed sets completedAt and ends a running piece under the lock; the replan runs outside it` (`lockProbe`, `heldAtReplan` `[0]`);
   - `complete_task behaves like PATCH status completed`;
   - `a write awaits the replan and reports placement; a replan slower than replanWaitMs still succeeds with replanned false`;
