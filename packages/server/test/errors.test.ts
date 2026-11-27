@@ -3,7 +3,7 @@ import { ZodError, z } from 'zod';
 import { NotFoundError, ConflictError } from '@notreclaim/db';
 import { SettingsRequiredError } from '@notreclaim/core';
 import { GoogleNotConnectedError, GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleTimeoutError } from '@notreclaim/google';
-import { mapDomainError } from '../src/errors.js';
+import { BadRequestError, mapDomainError } from '../src/errors.js';
 
 describe('mapDomainError', () => {
   it('maps domain errors to HTTP statuses', () => {
@@ -21,6 +21,14 @@ describe('mapDomainError', () => {
     expect(zerr).toBeInstanceOf(ZodError);
     expect(mapDomainError(zerr).status).toBe(400);
     expect(mapDomainError(new Error('other')).status).toBe(500);
+  });
+
+  it('maps BadRequestError to 400 bad_request', () => {
+    expect(mapDomainError(new BadRequestError('Only task blocks can be moved'))).toEqual({
+      status: 400,
+      code: 'bad_request',
+      message: 'Only task blocks can be moved',
+    });
   });
 
   it('turns a validation failure into one readable sentence per problem, not zod\'s JSON dump', () => {

@@ -3,27 +3,30 @@ import { computeDesiredSchedule, exactStartMs, startBlockPatch, stopBlockEndMs }
 import { NotFoundError, type ScheduledBlock, type UpdateScheduledBlockInput } from '@notreclaim/db';
 import type { AppDeps, AfterMutation } from './app.js';
 import { isMirrored, prefetchAccessToken, type PrefetchedToken } from './google-writeback.js';
-import { isOrphanOnUnpin, removeBlockAndEvent } from './block-removal.js';
+import { removeBlockAndEvent } from './block-removal.js';
 import { discardUnstartedPastBlocks } from './manual-sweep.js';
 import { endRunningPieces, runningTargets, SHORT_PIECE_MS } from './running-pieces.js';
 import { resolveRange } from './range.js';
 import { rangeQuerySchema, idParamSchema, updateScheduledBlockSchema, createScheduledBlockSchema } from './schemas.js';
 import { dataChanged } from './events.js';
+import type { ServiceContext } from './services/context.js';
+import { announceBlockWrite as emitBlockWrite, createPinnedBlock, updateBlock } from './services/blocks.js';
 
 /**
- * Every block write below runs its read-modify-write under `deps.withUserLock`, the same
- * per-user lock a replan holds around its compute + apply (server.ts). An edit that arrives
- * mid-replan therefore WAITS and lands on top of the replan's result, instead of being
- * overwritten, swept or pushed stale to Google by a plan read before it. Inside the lock:
- * only DB work and, for DELETE (and an unpin that removes the block), its one Google call.
+ * Every block write below runs its read-modify-write under `deps.withUserLock` (POST and PATCH
+ * in services/blocks.ts), the same per-user lock a replan holds around its compute + apply
+ * (server.ts). An edit that arrives mid-replan therefore WAITS and lands on top of the replan's
+ * result, instead of being overwritten, swept or pushed stale to Google by a plan read before it.
+ * Inside the lock: only DB work and, for DELETE (and an unpin that removes the block), its one
+ * Google call.
  * Outside: request parsing, the Google token lookup, announcements and the follow-up replan
  * (which takes the lock itself, so it must never be awaited while holding it).
  */
 export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afterMutation: AfterMutation): void {
   const guard = { onRequest: [app.authenticate] };
-  // A block write can create, move, start, stop or remove time already spent, so it changes the
-  // tasks' spentMs as well as the schedule.
-  const announceBlockWrite = (userId: string) => deps.events.emit(dataChanged(userId, 'schedule', 'tasks'));
+  const ctx: ServiceContext = { app, deps, afterMutation };
+  // Start, Stop and DELETE announce here; POST and PATCH in their services.
+  const announceBlockWrite = (userId: string) => emitBlockWrite(deps, userId);
 
   app.get('/schedule', guard, async (request) => {
     const query = rangeQuerySchema.parse(request.query);
@@ -57,63 +60,27 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
 
   app.post('/schedule', guard, async (request, reply) => {
     const body = createScheduledBlockSchema.parse(request.body);
-    const task = await deps.repos.tasks.findById(request.userId, body.taskId);
-    if (!task) throw new NotFoundError(`Task ${body.taskId} not found`);
-    const block = await deps.withUserLock(request.userId, () => deps.repos.scheduledBlocks.create(request.userId, {
-      taskId: task.id, title: task.title, startsAt: new Date(body.startsAt), endsAt: new Date(body.endsAt), pinned: true,
-    }));
-    announceBlockWrite(request.userId);
-    afterMutation(request.userId);
+    const { block } = await createPinnedBlock(ctx, request.userId, {
+      taskId: body.taskId, startsAt: new Date(body.startsAt), endsAt: new Date(body.endsAt),
+    });
     reply.code(201);
     return block;
   });
 
   /**
-   * A blind update under the lock — except an unpin of a hand-placed task block that was never
-   * Started and has not begun (isOrphanOnUnpin, clocked at arrival): that row is removed with its
-   * Google event instead, answered 200 `{ id, removed: true }`, and the replan that follows
-   * re-places its time. Same token dance as DELETE: peek unlocked, prefetch the token only when
-   * the row will be removed and is mirrored, decide on a re-read under the lock, and retry once
-   * with a token if a replan mirrored it meanwhile. Any other PATCH never looks up a token.
+   * A blind update under the lock, except an unpin of a hand-placed task block that was never
+   * Started and has not begun: that row is removed with its Google event, answered 200
+   * `{ id, removed: true }`, and the replan re-places its time (services/blocks.ts, updateBlock).
    */
   app.patch('/schedule/:id', guard, async (request) => {
-    const now = deps.now();
     const { id } = idParamSchema.parse(request.params);
     const body = updateScheduledBlockSchema.parse(request.body);
-    const { userId } = request;
-    const data = {
+    const { result } = await updateBlock(ctx, request.userId, id, {
       ...(body.startsAt ? { startsAt: new Date(body.startsAt) } : {}),
       ...(body.endsAt ? { endsAt: new Date(body.endsAt) } : {}),
       ...(body.pinned !== undefined ? { pinned: body.pinned } : {}),
-    };
-    const unpins = body.pinned === false;
-    const onFailure = { fields: { blockId: id }, message: 'google write-back failed: unpinned block event not removed remotely' };
-
-    const attempt = (token: PrefetchedToken | null) => deps.withUserLock(userId, async () => {
-      if (unpins) {
-        const row = await deps.repos.scheduledBlocks.findById(userId, id);
-        if (!row) throw new NotFoundError(`ScheduledBlock ${id} not found`);
-        if (isOrphanOnUnpin(row, now)) {
-          if (isMirrored(row) && !token) return 'needs-token' as const;
-          await removeBlockAndEvent(app, deps, userId, row, token, onFailure);
-          return { id: row.id, removed: true as const };
-        }
-      }
-      return deps.repos.scheduledBlocks.update(userId, id, data);
     });
-
-    let token: PrefetchedToken | null = null;
-    if (unpins) {
-      const peek = await deps.repos.scheduledBlocks.findById(userId, id);
-      if (peek && isOrphanOnUnpin(peek, now) && isMirrored(peek)) token = await prefetchAccessToken(deps, userId);
-    }
-    let block = await attempt(token);
-    // Mirrored by a replan while this waited, with no token fetched: come back once with one.
-    if (block === 'needs-token') block = await attempt(await prefetchAccessToken(deps, userId));
-    if (block === 'needs-token') throw new Error('unreachable: a token was passed');
-    announceBlockWrite(userId);
-    afterMutation(userId);
-    return block;
+    return result.kind === 'removed' ? { id: result.id, removed: true } : result.block;
   });
 
   /**
