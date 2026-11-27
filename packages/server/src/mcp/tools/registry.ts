@@ -4,10 +4,11 @@ import type { z } from 'zod';
 import { mapDomainError } from '../../errors.js';
 import type { ServiceContext } from '../../services/context.js';
 import type { ToolContext } from '../context.js';
+import { registerReadTools } from './read.js';
 
 /** Every NotReclaim tool, registered on a fresh per-request server. Tasks 12–15 add theirs here. */
-export function registerTools(_server: McpServer, _ctx: ToolContext): void {
-  // No tools yet.
+export function registerTools(server: McpServer, ctx: ToolContext): void {
+  registerReadTools(server, ctx);
 }
 
 /**

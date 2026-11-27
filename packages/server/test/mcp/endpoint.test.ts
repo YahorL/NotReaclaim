@@ -63,11 +63,13 @@ describe('POST /mcp', () => {
     // Stateless: no session is handed out.
     expect(init.headers['mcp-session-id']).toBeUndefined();
 
-    // McpServer installs its tools/* handlers on the first registered tool; Task 12 registers
-    // the first one, so until then tools/list is a JSON-RPC "method not found" (still a 200).
+    // The read tools are registered on every per-request server (read-tools.test.ts checks them in detail).
     const list = await callMcp(built, accessToken, 'tools/list');
     expect(list.status).toBe(200);
-    expect(list.body).toMatchObject({ jsonrpc: '2.0', error: { code: -32601 } });
+    expect(list.body.error).toBeUndefined();
+    expect(list.body.result.tools.map((t: { name: string }) => t.name)).toEqual(
+      expect.arrayContaining(['list_tasks', 'get_task', 'get_calendar']),
+    );
   });
 
   it('initialize returns the instructions (auto-schedules, get_calendar, timezone)', async () => {
