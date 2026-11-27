@@ -192,9 +192,13 @@ describe('MCP public surface', () => {
     let t = Date.parse('2026-11-27T12:00:00Z');
     const { app } = buildTestApp({ mcp: true, now: () => t });
     const hit = (url = '/oauth/authorize') => app.inject({ method: 'GET', url, headers: { 'x-notreclaim-surface': 'public' } });
-    const legs = ['/oauth/authorize', '/oauth/google/callback', '/oauth/consent'];
+    // Unauthenticated GETs: authorize and the callback answer their 400 error page, consent is POST-only (404).
+    const legs = [['/oauth/authorize', 400], ['/oauth/google/callback', 400], ['/oauth/consent', 404]] as const;
 
-    for (let i = 0; i < 120; i++) expect((await hit(legs[i % 3])).statusCode).toBe(404);
+    for (let i = 0; i < 120; i++) {
+      const [url, status] = legs[i % 3]!;
+      expect((await hit(url)).statusCode, url).toBe(status);
+    }
     const limited = await hit();
     expect(limited.statusCode).toBe(429);
     expect(limited.json()).toEqual({ error: 'rate_limited' });
@@ -203,7 +207,7 @@ describe('MCP public surface', () => {
     expect((await hit('/.well-known/oauth-authorization-server')).statusCode).toBe(200);
 
     t += 60_000;
-    expect((await hit()).statusCode).toBe(404);
+    expect((await hit()).statusCode).toBe(400);
   });
 
   it('flooding /oauth/token past 120 a minute never yields a 429 from the global key', async () => {
@@ -212,7 +216,7 @@ describe('MCP public surface', () => {
       expect((await app.inject({ method: 'POST', url: '/oauth/token', headers: { 'x-notreclaim-surface': 'public' } })).statusCode).toBe(404);
     }
     // ...and spent none of the browser legs' ceiling.
-    expect((await app.inject({ method: 'GET', url: '/oauth/authorize' })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/oauth/authorize' })).statusCode).toBe(400);
   });
 
   it('with a client-IP header: 30/min per IP (token included), and a limited IP does not burn the global ceiling', async () => {
@@ -223,18 +227,19 @@ describe('MCP public surface', () => {
     for (let i = 0; i < 30; i++) expect((await from('192.0.2.1', '/oauth/token')).statusCode).toBe(404);
     expect((await from('192.0.2.1', '/oauth/token')).statusCode).toBe(429);
 
-    for (let i = 0; i < 30; i++) expect((await from('203.0.113.7')).statusCode).toBe(404);
+    for (let i = 0; i < 30; i++) expect((await from('203.0.113.7')).statusCode).toBe(400);
     for (let i = 0; i < 120; i++) expect((await from('203.0.113.7')).statusCode).toBe(429);
     // 150 requests from one IP, but only its 30 allowed ones count toward the 120 ceiling.
-    expect((await from('198.51.100.9')).statusCode).toBe(404);
+    expect((await from('198.51.100.9')).statusCode).toBe(400);
   });
 
   it('the /oauth/* limiter counts percent-encoded and semicolon aliases', async () => {
     const { app } = buildTestApp({ mcp: true });
     // Tailnet requests (the public gate already 404s non-exact paths before the limiter).
     for (let i = 0; i < 120; i++) {
-      const url = i % 2 ? '/%6Fauth/consent' : '/oauth/authorize;x=1';
-      expect((await app.inject({ method: 'GET', url })).statusCode, url).toBe(404);
+      // GET on the POST-only consent route is a 404; authorize without its params is a 400 page.
+      const [url, status] = i % 2 ? ['/%6Fauth/consent', 404] : ['/oauth/authorize;x=1', 400];
+      expect((await app.inject({ method: 'GET', url })).statusCode, url).toBe(status);
     }
     expect((await app.inject({ method: 'GET', url: '/%6Fauth/google/callback' })).statusCode).toBe(429);
   });
@@ -243,7 +248,7 @@ describe('MCP public surface', () => {
   it('an absolute-form request target is neither logged with its query nor exempt from the limiter', async () => {
     const logs = captureLogs();
     const { app } = buildTestApp({ mcp: true, logStream: logs.stream });
-    for (let i = 0; i < 120; i++) expect((await app.inject({ method: 'GET', url: '/oauth/authorize' })).statusCode).toBe(404);
+    for (let i = 0; i < 120; i++) expect((await app.inject({ method: 'GET', url: '/oauth/authorize' })).statusCode).toBe(400);
     await app.listen({ port: 0, host: '127.0.0.1' });
     try {
       const addr = app.server.address();

@@ -7,6 +7,8 @@ import { classifyPath, withoutQuery } from '../log-redaction.js';
 import { firstHeaderValue, forwardingHeaders, isPublicPath, isPublicRequest } from './host-gate.js';
 import { authorizationServerMetadata, protectedResourceMetadata } from './metadata.js';
 import { createRateLimiter } from './rate-limit.js';
+import { createCimdResolver } from './oauth/cimd.js';
+import { registerAuthorizeRoutes } from './oauth/authorize-routes.js';
 
 const OAUTH_WINDOW_MS = 60_000;
 /**
@@ -87,6 +89,9 @@ export function registerPublicSurface(app: FastifyInstance, deps: AppDeps & { mc
     return reply.code(404).send({ code: 'not_found' });
   });
 
+  // App-lifetime, so its cache outlives a single request.
+  const cimdResolver = createCimdResolver({ allowedHosts: config.allowedClientHosts, fetch: deps.mcp.fetch, now: deps.now });
+
   app.register(async (scope) => {
     await scope.register(formbody);
     await scope.register(cookie);
@@ -97,6 +102,7 @@ export function registerPublicSurface(app: FastifyInstance, deps: AppDeps & { mc
     const asMetadata = authorizationServerMetadata(config);
     scope.get('/.well-known/oauth-authorization-server', async () => asMetadata);
 
-    // Tasks 8–10 register the OAuth and /mcp routes here.
+    registerAuthorizeRoutes(scope, deps, config, cimdResolver);
+    // Tasks 9–10 register the token and /mcp routes here.
   });
 }
