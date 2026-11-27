@@ -5,7 +5,8 @@ import type {
   CreateScheduledBlockInput, UpdateScheduledBlockInput, CreateCalendarEventInput, UpdateCalendarEventInput,
   CreateCategoryInput, UpdateCategoryInput, CreateSubtaskInput, UpdateSubtaskInput,
 } from '@notreclaim/db';
-import { buildApp, type AppDeps } from '../src/app.js';
+import { buildApp, makeAfterMutation, type AppDeps } from '../src/app.js';
+import type { ServiceContext } from '../src/services/context.js';
 import { createEventBus } from '../src/events.js';
 import { createUserLock } from '../src/user-lock.js';
 import type { ServerEvent } from '../src/events.js';
@@ -353,7 +354,7 @@ export function buildTestApp(opts: TestAppOptions = {}) {
   const emitted: ServerEvent[] = [];
   events.subscribe((e) => emitted.push(e));
 
-  const app = buildApp({
+  const deps: AppDeps = {
     repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites },
     google: {
       client: {
@@ -383,9 +384,15 @@ export function buildTestApp(opts: TestAppOptions = {}) {
     events,
     config: { jwtSecret: 'test-secret', googleRedirectUri: 'http://localhost:3000/auth/google/callback', webClientUrl: opts.webClientUrl, registrationMode: opts.registrationMode ?? 'open' },
     now: opts.now ?? (() => FIXED_NOW),
-  });
+  };
+  const app = buildApp(deps);
 
-  return { app, settings, scheduledBlocks, calendarEvents, categories, users, invites, reconcileCalls, emitted, events, withUserLock, FIXED_NOW };
+  return { app, deps, settings, scheduledBlocks, calendarEvents, categories, users, invites, reconcileCalls, emitted, events, withUserLock, FIXED_NOW };
+}
+
+/** The context the services run with, over the test app's own deps (lock, replan, event bus). */
+export function serviceContext(built: ReturnType<typeof buildTestApp>): ServiceContext {
+  return { app: built.app, deps: built.deps, afterMutation: makeAfterMutation(built.app, built.deps) };
 }
 
 export async function tokenFor(app: Awaited<ReturnType<typeof buildTestApp>>['app'], userId = 'u1'): Promise<string> {

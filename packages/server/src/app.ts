@@ -57,10 +57,26 @@ export interface AppDeps {
   now: () => number;
 }
 
+/**
+ * Announces a task change (when given) and replans. Returns the replan's promise: it resolves
+ * once `replanAfterMutation` settles and never rejects (errors are logged). Routes ignore it; a
+ * caller may await it, but only after any `withUserLock` section has returned — the replan
+ * takes the same non-re-entrant lock.
+ */
 export type AfterMutation = (
   userId: string,
   change?: { taskId: string; action: 'created' | 'updated' | 'deleted' },
-) => void;
+) => Promise<void>;
+
+export function makeAfterMutation(app: FastifyInstance, deps: AppDeps): AfterMutation {
+  return (userId, change) => {
+    if (change) deps.events.emit({ type: 'task.changed', userId, ...change });
+    return replanAfterMutation(
+      { replan: deps.replan, bus: deps.events, now: deps.now, log: (err) => app.log.error(err) },
+      userId,
+    );
+  };
+}
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -100,13 +116,7 @@ export function buildApp(input: Omit<AppDeps, 'now'> & { now?: () => number; log
   deps.events.subscribe((event) => registry.forward(event));
   registerWebSocket(app, registry);
 
-  const afterMutation: AfterMutation = (userId, change) => {
-    if (change) deps.events.emit({ type: 'task.changed', userId, ...change });
-    void replanAfterMutation(
-      { replan: deps.replan, bus: deps.events, now: deps.now, log: (err) => app.log.error(err) },
-      userId,
-    );
-  };
+  const afterMutation = makeAfterMutation(app, deps);
 
   // A new top-level path must also be routed in packages/web/vite.config.ts (dev proxy) and
   // docker/Caddyfile (prod); if the SPA has a page at the same path, Caddy must
@@ -118,7 +128,7 @@ export function buildApp(input: Omit<AppDeps, 'now'> & { now?: () => number; log
   registerScheduleRoutes(app, deps, afterMutation);
   registerCalendarRoutes(app, deps, afterMutation);
   registerCategoryRoutes(app, deps, afterMutation);
-  registerSubtaskRoutes(app, deps);
+  registerSubtaskRoutes(app, deps, afterMutation);
 
   return app;
 }
