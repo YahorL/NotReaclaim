@@ -17,11 +17,11 @@ type Failure = 'missing' | 'malformed' | 'unknown' | 'resource' | 'user';
  * (by SHA-256 hash): it must be unexpired, on an unrevoked grant, for this server's resource, and
  * its user must exist. Never calls `jwtVerify`, so no web session or OAuth state JWT can pass.
  *
- * A failure → 401 with the RFC 9728 `WWW-Authenticate` challenge, counted toward `failures`
- * (30/min). Only on a real client-IP key (`MCP_CLIENT_IP_HEADER` set and present) does a key over
- * the limit get 429 instead; on the shared global key every failure stays a 401, since Claude
- * refreshes on 401 and anyone could exhaust a shared key. The lookup always runs first and only
- * failures are throttled, so a valid token always passes.
+ * A failure → always 401 with the RFC 9728 `WWW-Authenticate` challenge, never 429 (ruling
+ * T10-M1). Failures are counted toward `failures` (30/min, per client IP when
+ * `MCP_CLIENT_IP_HEADER` names one, else one global key) only to flag a flood in the log: behind
+ * the IP allowlist the only client IPs are Claude's shared egress, so a 429 could only ever block
+ * Claude itself (e.g. its refresh-on-401), and 256-bit tokens need no brute-force throttle.
  */
 export function makeMcpAuth(
   deps: Pick<AppDeps, 'repos' | 'now'>,
@@ -69,12 +69,8 @@ export function makeMcpAuth(
     }
     const ip = config.clientIpHeader ? firstHeaderValue(request.headers[config.clientIpHeader]) : undefined;
     const overLimit = !failures.hit(ip ?? 'global');
-    // One line per failure, never the token; `overLimit` flags a flood.
+    // One line per failure, never the token; `overLimit` flags a flood (counted, never refused).
     request.log.info({ reason: result, scope: ip === undefined ? 'global' : 'ip', overLimit }, 'mcp bearer auth failed');
-    if (overLimit && ip !== undefined) {
-      reply.code(429).send({ error: 'rate_limited' });
-      return;
-    }
     reply.code(401).header('www-authenticate', challenge).send({ error: 'invalid_token' });
   };
 }

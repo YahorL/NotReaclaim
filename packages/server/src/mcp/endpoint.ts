@@ -7,7 +7,7 @@ import { DEFAULT_REPLAN_WAIT_MS } from './context.js';
 import { createRateLimiter } from './rate-limit.js';
 import { createMcpServer } from './server.js';
 
-/** Bearer failures counted per client IP (or one global key): 30 a minute. */
+/** Bearer failures counted (for logging only; always answered 401) per client IP or one global key: 30 a minute. */
 const BEARER_FAILURE_LIMIT = 30;
 const BEARER_FAILURE_WINDOW_MS = 60_000;
 

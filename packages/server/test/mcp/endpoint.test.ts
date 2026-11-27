@@ -157,23 +157,30 @@ describe('POST /mcp', () => {
     }
   });
 
-  it('more than 30 bearer failures a minute from one client IP → 429 for further bad tokens, while a valid token still gets 200', async () => {
+  it('more than 30 bearer failures a minute from one client IP are still 401 (logged overLimit, never 429), and a valid token still gets 200', async () => {
     let t = Date.parse('2026-11-27T12:00:00Z');
-    const built = buildOAuthTestApp({ now: () => t, mcp: { clientIpHeader: IP_HEADER } });
+    const { logs, logStream } = captureLogs();
+    const built = buildOAuthTestApp({ now: () => t, mcp: { clientIpHeader: IP_HEADER }, logStream });
     const { accessToken } = await issueTokens(built, { tokenHeaders: { [IP_HEADER]: ANTHROPIC_IP } });
-    const from = (ip: string, token: string) => rawMcp(built, { token, headers: { [IP_HEADER]: ip } });
+    const from = async (ip: string, token: string) => {
+      const res = await rawMcp(built, { token, headers: { [IP_HEADER]: ip } });
+      return { status: res.statusCode, body: res.body === '' ? undefined : res.json(), headers: res.headers };
+    };
+    const failureLines = () => logs.map((l) => JSON.parse(l)).filter((l) => l.msg === 'mcp bearer auth failed');
 
-    for (let i = 0; i < 30; i++) expect((await from(ANTHROPIC_IP, 'nra_junk')).statusCode).toBe(401);
-    const limited = await from(ANTHROPIC_IP, 'nra_junk');
-    expect(limited.statusCode).toBe(429);
-    expect(limited.json()).toEqual({ error: 'rate_limited' });
-    // An expired-or-unknown token from that IP is throttled too; a valid one always passes.
-    expect((await from(ANTHROPIC_IP, accessToken)).statusCode).toBe(200);
-    // Another client IP has its own budget.
-    expect((await from('160.79.104.11', 'nra_junk')).statusCode).toBe(401);
+    for (let i = 0; i < 40; i++) expectInvalidToken(await from(ANTHROPIC_IP, 'nra_junk'));
+    // Ruling T10-M1: counted per IP, but only to flag the flood in the log.
+    expect(failureLines()).toHaveLength(40);
+    expect(failureLines().filter((l) => l.overLimit)).toHaveLength(10);
+    expect(failureLines()[0]).toMatchObject({ reason: 'unknown', scope: 'ip' });
+    expect((await from(ANTHROPIC_IP, accessToken)).status).toBe(200);
+    // Another client IP has its own count.
+    expectInvalidToken(await from('160.79.104.11', 'nra_junk'));
+    expect(failureLines().at(-1)).toMatchObject({ overLimit: false });
 
     t += 60_000;
-    expect((await from(ANTHROPIC_IP, 'nra_junk')).statusCode).toBe(401);
+    expectInvalidToken(await from(ANTHROPIC_IP, 'nra_junk'));
+    expect(failureLines().at(-1)).toMatchObject({ overLimit: false });
   });
 
   it('without a client-IP header, bearer failures are counted but always answer 401 (junk cannot lock Duet out)', async () => {
@@ -326,6 +333,25 @@ describe('POST /mcp', () => {
     expect(levels.filter((level) => level >= 40)).toEqual([]);
   });
 
+  it('a bearer token in the query string is never looked up or logged (? and ; forms)', async () => {
+    const { logs, logStream } = captureLogs();
+    const built = buildOAuthTestApp({ logStream });
+    const { accessToken } = await issueTokens(built);
+    const lookups = vi.spyOn(built.oauth, 'findActiveAccessToken');
+    const send = (url: string, headers: Record<string, string>) => built.app.inject({
+      method: 'POST', url, payload: { jsonrpc: '2.0', id: 1, method: 'ping' },
+      headers: { ...headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    });
+    const asResult = (res: Awaited<ReturnType<typeof send>>) => ({ status: res.statusCode, body: res.json(), headers: res.headers });
+    expectInvalidToken(asResult(await send(`/mcp?access_token=${accessToken}`, PUBLIC)));
+    // The `;` form misses the public gate's exact path (404); on the tailnet host it routes to /mcp.
+    expect((await send(`/mcp;access_token=${accessToken}`, PUBLIC)).statusCode).toBe(404);
+    expectInvalidToken(asResult(await send(`/mcp;access_token=${accessToken}`, {})));
+    expect(lookups).not.toHaveBeenCalled();
+    expect(logs.join('')).toContain('"url":"/mcp"');
+    expect(logs.join('')).not.toContain(accessToken);
+  });
+
   it('with MCP off there is no /mcp', async () => {
     const { app } = buildTestApp();
     expect((await app.inject({ method: 'POST', url: '/mcp', payload: {} })).statusCode).toBe(404);
@@ -348,6 +374,7 @@ describe('defineTool', () => {
     const { client, log } = await connect((server, log) => {
       const ctx = { app: { log } as unknown as FastifyInstance };
       defineTool(server, ctx, 'echo', { title: 'Echo', description: 'echo', inputSchema: { n: z.number() }, annotations }, async ({ n }) => ({ doubled: n * 2 }));
+      defineTool(server, ctx, 'void', { title: 'Void', description: 'x', inputSchema: {}, annotations }, async () => undefined);
       defineTool(server, ctx, 'missing', { title: 'Missing', description: 'x', inputSchema: {}, annotations }, async () => {
         throw new NotFoundError('Task t-1');
       });
@@ -359,6 +386,9 @@ describe('defineTool', () => {
     expect(await client.callTool({ name: 'echo', arguments: { n: 21 } })).toEqual({
       content: [{ type: 'text', text: JSON.stringify({ doubled: 42 }) }],
     });
+
+    // Ruling T10-M3: a void result is serialized as null, not an undefined text.
+    expect(await client.callTool({ name: 'void', arguments: {} })).toEqual({ content: [{ type: 'text', text: 'null' }] });
 
     const missing = await client.callTool({ name: 'missing', arguments: {} });
     expect(missing).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringMatching(/^not_found: /) }] });

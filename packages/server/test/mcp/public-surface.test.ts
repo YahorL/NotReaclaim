@@ -359,12 +359,15 @@ describe('MCP public surface', () => {
 describe('redactReq', () => {
   const req = (url: string) => ({ method: 'GET', url, hostname: 'h', ip: '127.0.0.1' });
 
-  it('drops the query string on /oauth/* and /auth/google/callback only', () => {
+  it('drops the query string on /oauth/*, /auth/google/callback and /mcp only', () => {
     expect(redactReq(req('/oauth/google/callback?code=c&state=s'))).toEqual({
       method: 'GET', url: '/oauth/google/callback', hostname: 'h', remoteAddress: '127.0.0.1',
     });
     expect(redactReq(req('/oauth/authorize?client_id=x')).url).toBe('/oauth/authorize');
     expect(redactReq(req('/auth/google/callback?code=c')).url).toBe('/auth/google/callback');
+    expect(redactReq(req('/mcp?access_token=nra_SECRET')).url).toBe('/mcp');
+    expect(redactReq(req('/mcp;access_token=nra_SECRET')).url).toBe('/mcp');
+    expect(redactReq(req('/%6Dcp?access_token=nra_SECRET')).url).toBe('/%6Dcp');
     expect(redactReq(req('/tasks?status=done')).url).toBe('/tasks?status=done');
     expect(redactReq(req('/oauthx?code=c')).url).toBe('/oauthx?code=c');
   });
