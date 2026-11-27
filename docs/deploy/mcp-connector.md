@@ -45,9 +45,14 @@ The two layers:
    Both stamps *replace* any copy the client sent. The tailnet `:8080` site strips both, so
    only `:8081` ever sets them.
 
-   `:8081` is only `expose`d, on a dedicated `mcp-edge` network that the sidecar shares with
-   Caddy alone. It's never published to the host, and the sidecar can't reach the server or
-   the database directly.
+   `:8081` is only `expose`d, never published to the host. The sidecar sits on a dedicated
+   `mcp-edge` network that it shares with Caddy alone, so it can't reach the server or the
+   database directly, and its `serve.json` proxies only to `caddy:8081`. That is network
+   separation, not a hard wall:
+   - Caddy listens on all its interfaces, so `:8081` is also reachable from the default
+     compose network.
+   - The sidecar can reach Caddy's tailnet site `:8080` over `mcp-edge`. That site strips the
+     ingress stamps, so a request there is never treated as public.
 2. **The server's public-host gate** (`packages/server/src/mcp/host-gate.ts`, `PUBLIC_PATHS`).
    Any request stamped public, or addressed to the `MCP_PUBLIC_URL` host, is held to the same
    list.
@@ -364,10 +369,15 @@ replans like the web app does.
 | `move_task_on_board` | Moves a task on the Priorities board: to another priority column, within its column, or to or from backlog. |
 | `pin_task` | Pins a block of a task at a fixed future time. The duration defaults to the time it has left. |
 | `move_block` | Moves an upcoming task block to a new time, which pins it, as a planner drag does. |
-| `unpin_block` | Hands a pinned task block back to auto-scheduling. A hand-placed one is removed and re-planned; others just unpin. |
+| `unpin_block` | Hands a pinned task block back to auto-scheduling. A hand-placed one that hasn't begun is removed and re-planned; others just unpin. |
 
 Habits, settings and calendar events are out of scope. A block that has begun or been started
-is tracked time: `move_block` and `unpin_block` refuse it.
+is tracked time:
+
+- `move_block` refuses a block that has begun or been started.
+- `unpin_block` refuses only a started block. It unpins a begun one. With automatic tracking
+  that block stays where it is; if you track time only for started blocks, the planner may
+  move or clear it.
 
 ## Revoke
 
@@ -412,8 +422,15 @@ from claude.ai, and finish in the same browser.
 
 ### Every public path returns 404, including the metadata
 
-`MCP_PUBLIC_URL` is unset or blank, so the routes aren't registered. It may also not match the
-Funnel host exactly; check the scheme and that there's no path.
+`MCP_PUBLIC_URL` is unset or blank, so the routes aren't registered.
+
+### The metadata answers, but names a different host, and Connect fails
+
+`MCP_PUBLIC_URL` is set but doesn't match the Funnel host exactly. The public paths still
+answer 200, but the metadata at `/.well-known/oauth-protected-resource` and
+`/.well-known/oauth-authorization-server` names URLs on the wrong host, so claude.ai can't
+complete Connect. Fix `MCP_PUBLIC_URL` in `.env`: check the host, the scheme, and that there's
+no path. Then run `docker compose up -d`.
 
 ### 403 `{"error":"forbidden"}` on `/mcp` or `/oauth/token`
 
