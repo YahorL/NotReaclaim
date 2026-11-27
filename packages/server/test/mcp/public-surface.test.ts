@@ -383,6 +383,7 @@ describe('redactReq', () => {
     expect(redactReq(req('/auth/google/callback?code=c')).url).toBe('/auth/google/callback');
     expect(redactReq(req('/mcp?access_token=nra_SECRET')).url).toBe('/mcp');
     expect(redactReq(req('/mcp;access_token=nra_SECRET')).url).toBe('/mcp');
+    expect(redactReq(req('/mcp/?access_token=x')).url).toBe('/mcp/');
     expect(redactReq(req('/%6Dcp?access_token=nra_SECRET')).url).toBe('/%6Dcp');
     expect(redactReq(req('/tasks?status=done')).url).toBe('/tasks?status=done');
     expect(redactReq(req('/oauthx?code=c')).url).toBe('/oauthx?code=c');

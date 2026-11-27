@@ -33,11 +33,11 @@ export function classifyPath(url: string): string | undefined {
 }
 
 /**
- * Paths whose query strings may carry OAuth codes, state or client details, or (on `/mcp`, which
- * takes no query parameters) a misplaced `access_token`: never logged.
+ * Paths whose query strings may carry OAuth codes, state or client details, or (on `/mcp` and
+ * `/mcp/...`, which take no query parameters) a misplaced `access_token`: never logged.
  */
 function carriesSecrets(path: string): boolean {
-  return path.startsWith('/oauth/') || path === '/auth/google/callback' || path === '/mcp';
+  return path.startsWith('/oauth/') || path === '/auth/google/callback' || path === '/mcp' || path.startsWith('/mcp/');
 }
 
 /**
@@ -64,7 +64,7 @@ function redactParam(url: string, name: string): string {
 
 /**
  * The request-log serializer: Fastify's default fields minus the version/port.
- * - `/oauth/*`, `/auth/google/callback` and `/mcp` (or a path that does not decode): query string
+ * - `/oauth/*`, `/auth/google/callback`, `/mcp` and `/mcp/*` (or a path that does not decode): query string
  *   (and `;` params) dropped.
  * - `/ws`: the `token` param (a 30-day session JWT) redacted.
  * Always on, independent of the MCP flag.
