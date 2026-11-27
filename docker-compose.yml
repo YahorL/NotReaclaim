@@ -63,9 +63,12 @@ services:
     ports:
       # Host-local only; Tailscale Serve on the host proxies to this.
       - "127.0.0.1:8080:8080"
-    # The MCP site (:8081) is for mcp-ingress only, on the compose network: never published.
+    # The MCP site (:8081) is for mcp-ingress only, over mcp-edge: never published.
     expose:
       - "8081"
+    networks:
+      - default
+      - mcp-edge
     volumes:
       - caddy-data:/data
       - caddy-config:/config
@@ -87,6 +90,13 @@ services:
     volumes:
       - mcp-ts-state:/var/lib/tailscale
       - ./docker/tailscale-mcp:/config:ro
+    # Only caddy is reachable from here: the public node never shares a network with server or db.
+    networks:
+      - mcp-edge
+
+networks:
+  # Not `internal`: the sidecar needs outbound internet to reach Tailscale's control plane.
+  mcp-edge:
 
 volumes:
   db-data:

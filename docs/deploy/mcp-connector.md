@@ -17,8 +17,8 @@ claude.ai ──HTTPS (Funnel)──▶ mcp-ingress (tag:mcp) ──▶ caddy:80
 
 ## How it's kept public-but-narrow
 
-Two layers enforce the path allowlist, and both serve only these eight paths. Anything else
-returns 404 before any auth.
+Two layers enforce the path allowlist. Both serve only these eight paths, compared exactly and
+case-sensitively. Anything else returns 404 before any auth.
 
 - `/mcp`
 - `/.well-known/oauth-protected-resource`
@@ -31,16 +31,29 @@ returns 404 before any auth.
 
 The two layers:
 
-1. **Caddy `:8081`** (`docker/Caddyfile`) proxies only those paths. On the way through it
-   stamps two headers:
+1. **Caddy `:8081`** (`docker/Caddyfile`) proxies only those paths. Its `@public` matcher
+   compares the path exactly; it does not use Caddy's `path` matcher, which ignores case and
+   cleans the path. So `/MCP`, `//mcp`, `/mcp/` and `/tasks/../mcp` are 404.
+   - **The one nuance:** a percent-encoded spelling of an allowed path, such as `/%6Dcp`,
+     decodes to the same path and is forwarded. That's harmless: it reaches the same route,
+     and the server's gate compares the raw path, so it 404s there.
+
+   On the way through it stamps two headers:
    - `X-NotReclaim-Surface: public`;
    - `X-NotReclaim-Client-IP`, the client address it saw.
 
-   Both stamps *replace* any copy the client sent. `:8081` is only `expose`d on the compose
-   network and is never published to the host.
+   Both stamps *replace* any copy the client sent. The tailnet `:8080` site strips both, so
+   only `:8081` ever sets them.
+
+   `:8081` is only `expose`d, on a dedicated `mcp-edge` network that the sidecar shares with
+   Caddy alone. It's never published to the host, and the sidecar can't reach the server or
+   the database directly.
 2. **The server's public-host gate** (`packages/server/src/mcp/host-gate.ts`, `PUBLIC_PATHS`).
    Any request stamped public, or addressed to the `MCP_PUBLIC_URL` host, is held to the same
    list.
+   - **With the connector off** (`MCP_PUBLIC_URL` unset), the server answers any request
+     stamped `X-NotReclaim-Surface: public` with 404. So a sidecar left running with a blank or
+     mistyped `MCP_PUBLIC_URL` exposes nothing.
 
 Keep the two lists in sync.
 
@@ -111,8 +124,8 @@ possibly empty. `.env.example` has the commented block.
 
 ### 2. `.env` on the host
 
-Add the following, then run `docker compose up -d` (the auto-deploy timer will also pick up
-`.env` on its next run).
+Add the following, then run `docker compose up -d` yourself. The auto-deploy timer runs
+compose only when `main` has moved, so it won't apply a `.env` change on its own.
 
 ```sh
 COMPOSE_PROFILES=mcp
@@ -120,15 +133,24 @@ TS_AUTHKEY_MCP=tskey-auth-...
 MCP_PUBLIC_URL=https://notreclaim-mcp.<tailnet>.ts.net
 ```
 
-To find `<tailnet>`, check the sidecar's logs or the admin console's Machines page once it has
-joined:
+`<tailnet>` is the same tailnet name as in your existing `WEB_CLIENT_URL`
+(`https://<machine>.<tailnet>.ts.net`).
+
+**Confirm the node.** Open the admin console's **Machines** page.
+
+- It should list `notreclaim-mcp` with the **`tag:mcp`** tag and the Funnel badge, not owned
+  by your user.
+- If it's untagged, or shows as yours, the auth key wasn't tagged. Remove the machine, create a
+  tagged key, empty the `mcp-ts-state` volume and start again.
+- Check the hostname exactly. A node that re-registers while an old `notreclaim-mcp` still
+  exists comes up as **`notreclaim-mcp-1`** (and so on). `MCP_PUBLIC_URL` must match the name
+  it actually got: delete the stale machine and re-register, or update `MCP_PUBLIC_URL`.
 
 ```sh
 docker compose logs mcp-ingress | tail -50
 ```
 
-The sidecar registers as `notreclaim-mcp`, tagged `tag:mcp`. Funnel DNS and the first
-certificate can take a few minutes.
+Funnel DNS and the first certificate can take a few minutes.
 
 ### 3. Google Cloud Console
 
@@ -159,8 +181,12 @@ curl -si -X POST "$H/mcp" | grep -iE '^HTTP|^www-authenticate' # 401 and
 #   WWW-Authenticate: Bearer resource_metadata="$H/.well-known/oauth-protected-resource/mcp", error="invalid_token"
 ```
 
-Any 200 on `/tasks`, `/` or `/settings` means the allowlist is broken. Stop the sidecar
-(`docker compose stop mcp-ingress`) before going further. Then do the [Client IP](#client-ip)
+Any 200 on `/tasks`, `/` or `/settings` means the allowlist is broken. Take the connector
+offline with the [kill switch](#revoke) before going further.
+
+- `docker compose stop mcp-ingress` alone is **not** enough. While `COMPOSE_PROFILES=mcp` is in
+  `.env`, the next auto-deploy's `docker compose up -d` starts the sidecar again.
+- Remove `COMPOSE_PROFILES` from `.env` too. Then do the [Client IP](#client-ip)
 check while you're off-tailnet.
 
 ### 5. Add the connector in claude.ai
@@ -252,8 +278,10 @@ the first address the sidecar itself saw, never one a client prepended. If the s
 - **Allowlist.** `/mcp` and `/oauth/token` accept only addresses in `MCP_IP_ALLOWLIST` (default
   `160.79.104.0/21`, Anthropic's outbound range). Everything else gets **403** and a
   `client ip outside MCP_IP_ALLOWLIST` warning in the log. A request that lacks the header
-  entirely also gets 403 on those two paths, and all header-less requests share one per-IP
-  rate-limit bucket.
+  entirely also gets 403 on those two paths.
+- **Per-IP limits** (30/min per address) count `/oauth/*` requests only, all header-less ones
+  in one shared bucket. `/mcp` is never rate-limited with 429: a bad token there is always a
+  401.
 - **Browser legs.** `/oauth/authorize`, `/oauth/google/callback` and `/oauth/consent` come from
   *your* browser, so they are never IP-allowlisted.
 - **Verify** that Duet still works afterwards. If its calls start getting 403, check the
@@ -291,9 +319,18 @@ The redirect URI is checked twice:
 The authorize URL in your browser's address bar shows the `redirect_uri` Claude sent. Add it to
 `MCP_ALLOWED_REDIRECT_URIS` only if it is a claude.ai URL.
 
-### Fallback if Claude never sends a CIMD URL
+### Fallback if Claude doesn't use CIMD
 
-This applies when the logged `clientId` is not an https URL.
+A client that doesn't use CIMD falls back to Dynamic Client Registration. NotReclaim
+advertises no `registration_endpoint`, so in that case Connect fails inside claude.ai
+**before** your browser is ever sent to `/oauth/authorize`.
+
+The symptom is:
+
+- Connect fails in claude.ai, **and**
+- `docker compose logs server | grep '"oauth authorize"'` finds nothing for that attempt.
+
+You may see the metadata requests in `public surface request` lines, but no authorize. Then:
 
 1. Choose an id, for example `notreclaim-duet`. Set `MCP_STATIC_CLIENT_ID=notreclaim-duet` and
    run `docker compose up -d`.
@@ -338,7 +375,7 @@ On the tailnet app, go to Settings → **Connected apps** → **Revoke**. The gr
 refresh tokens are deleted at once, so Duet's next call gets a 401 and claude.ai offers to
 reconnect.
 
-To take the whole connector offline:
+To take the whole connector offline (the kill switch):
 
 1. Remove `COMPOSE_PROFILES=mcp` and `MCP_PUBLIC_URL` from `.env`.
 2. Run `docker compose stop mcp-ingress`. Then run `docker compose up -d`; a running sidecar is
@@ -384,7 +421,14 @@ The IP allowlist is active. See [Client IP](#client-ip).
 
 ### 429 `{"error":"rate_limited"}` on `/oauth/*`
 
-Too many sign-in attempts in a minute. Wait a minute.
+Too many requests in a minute; wait a minute.
+
+- **Browser legs** (`/oauth/authorize`, `/oauth/google/callback`, `/oauth/consent`) share a
+  global ceiling of 120/min. With `MCP_CLIENT_IP_HEADER` set, there's also a per-IP limit of
+  30/min.
+- **`/oauth/token`** is subject only to the per-IP limit, so it can 429 only when
+  `MCP_CLIENT_IP_HEADER` is set.
+- **`/mcp`** never answers 429.
 
 ### The connector can't reach the server at all
 
