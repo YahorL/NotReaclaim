@@ -6,11 +6,13 @@
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { NotFoundError, type Settings, type TaskWithSubtasks } from '@notreclaim/db';
+import { NotFoundError, type Settings, type Task, type TaskWithSubtasks } from '@notreclaim/db';
 import { BadRequestError } from '../../errors.js';
 import { updateTaskSchema } from '../../schemas.js';
 import { updateTask, withSpent } from '../../services/tasks.js';
-import { BOARD_COLUMNS, boardColumns, boardPosition, planBoardMove, type BoardColumn, type BoardTarget } from '../board.js';
+import {
+  BOARD_COLUMNS, boardColumns, boardPosition, planBoardMove, type BoardColumn, type BoardMovePatch, type BoardTarget,
+} from '../board.js';
 import type { ToolContext } from '../context.js';
 import { toTaskView, type BlockView, type TaskView } from '../views.js';
 import { defineTool } from './define.js';
@@ -60,9 +62,21 @@ async function boardView(
 }
 
 /**
+ * True when every field of `patch` already holds its value on `task`. Between two neighbours with
+ * the same sortOrder the midpoint is that sortOrder, so a move among tied tasks (common: the
+ * sortOrder migration left existing tasks at 0) can plan a PATCH that changes nothing.
+ */
+function changesNothing(patch: BoardMovePatch, task: Pick<Task, 'sortOrder' | 'priority' | 'status'>): boolean {
+  return patch.sortOrder === task.sortOrder
+    && (patch.priority ?? task.priority) === task.priority
+    && (patch.status ?? task.status) === task.status;
+}
+
+/**
  * Moves a task to `column` — at a 1-based `position` (clamped), or right `before`/`after` another
  * task there; none of them appends — exactly as the same drag on the web board would. A move
- * that would leave the task where it is writes nothing and never replans (`moved: false`).
+ * that would change nothing (the task is already there, or the planned PATCH equals the stored
+ * row) writes nothing and never replans (`moved: false`).
  */
 export async function moveTaskOnBoardTool(ctx: ToolContext, input: MoveTaskOnBoardInput): Promise<MoveTaskOnBoardResult> {
   const given = [input.position, input.before, input.after].filter((v) => v !== undefined).length;
@@ -80,7 +94,7 @@ export async function moveTaskOnBoardTool(ctx: ToolContext, input: MoveTaskOnBoa
         : { position: input.position ?? columns[input.column].length + 1 };
 
   const patch = planBoardMove(columns, task, input.column, target);
-  if (patch === null) {
+  if (patch === null || changesNothing(patch, task)) {
     const blocks = await placementFor(ctx, task.id, settings);
     return { ...await boardView(ctx, settings, all, task.id, blocks), moved: false };
   }
@@ -97,12 +111,13 @@ export function registerBoardTools(server: McpServer, ctx: ToolContext): void {
     title: 'Move a task on the Priorities board',
     description:
       'Move a task on the Priorities board, as dragging it there does: to another priority column (critical, high, medium, ' +
-      'low — its priority changes to match), within its column (its order among tasks of the same priority, which NotReclaim ' +
-      'schedules first), or to backlog (parked, not scheduled; a piece of it running now ends now). Moving a backlog task to a ' +
-      'priority column makes it active again. Give at most one of position (1-based slot in the column; out-of-range values ' +
-      'are clamped), before or after (another task in that column); none appends at the bottom. Answers with the task ' +
-      '(task.board is where it landed), the column and its order top to bottom, and moved: false when the task was already ' +
-      'there (nothing changed). After a move, placement: replanned is true when the schedule replanned in time and blocks are ' +
+      'low — its priority changes to match), within its column (higher in the column is scheduled first among tasks of the ' +
+      'same priority), or to backlog (parked, not scheduled; a piece of it running now ends now). Moving a backlog task to a ' +
+      'priority column makes it active again; moving a completed task to a column marks it not done. Give at most one of ' +
+      'position (1-based slot in the column; out-of-range values are clamped), before or after (another task in that column); ' +
+      'none appends at the bottom. Answers with the task (task.board is where it landed), the column and its order top to ' +
+      'bottom, and moved: false when the move would change nothing — task.board shows where it is. ' +
+      'After a move, placement: replanned is true when the schedule replanned in time and blocks are ' +
       'where the task is now scheduled; false means the replan is still running — call get_calendar shortly.',
     inputSchema: {
       taskId: z.string().min(1).describe('The task id (from list_tasks)'),

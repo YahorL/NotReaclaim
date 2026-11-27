@@ -191,6 +191,56 @@ describe('move_task_on_board', () => {
     expect(ids(out.order)).toEqual(['x', 'y', 'm']);
   });
 
+  it('a tie move whose patch equals the stored row is a no-op: no write, no replan, moved false', async () => {
+    // x, y and m all sit at sortOrder 0 in high (the sortOrder migration's DEFAULT 0): m sorts
+    // last (undated). Position 2 is the midpoint of x and y = 0, which m already has.
+    const built = buildTestApp({
+      now: () => NOW, settings: settingsRow(),
+      tasks: [
+        taskRow('x', { priority: 2, dueBy: ny('2026-12-01', '17:00') }),
+        taskRow('y', { priority: 2, dueBy: ny('2026-12-02', '17:00') }),
+        taskRow('m', { priority: 2 }),
+      ],
+    });
+    const update = vi.spyOn(built.deps.repos.tasks, 'update');
+
+    const out = await moveTaskOnBoardTool(toolContext(built), { taskId: 'm', column: 'high', position: 2 });
+
+    expect(update).not.toHaveBeenCalled();
+    expect(built.reconcileCalls).toEqual([]);
+    expect(built.emitted).toEqual([]);
+    expect(out).not.toHaveProperty('placement');
+    expect(out).toMatchObject({ moved: false, column: 'high', task: { board: { column: 'high', position: 3 } } });
+    expect(ids(out.order)).toEqual(['x', 'y', 'm']);
+  });
+
+  it('a completed task moved to a column is marked not done', async () => {
+    const built = buildTestApp({
+      now: () => NOW, settings: settingsRow(),
+      tasks: [...board(), taskRow('d1', { priority: 2, sortOrder: 9, status: 'completed', completedAt: new Date(NOW - HOUR) })],
+    });
+
+    const out = await moveTaskOnBoardTool(toolContext(built), { taskId: 'd1', column: 'high' });
+
+    expect(await stored(built, 'd1')).toMatchObject({ status: 'pending', completedAt: null, priority: 2, sortOrder: 4 });
+    expect(out).toMatchObject({ moved: true, column: 'high', task: { status: 'pending', board: { column: 'high', position: 4 } } });
+    expect(built.reconcileCalls).toHaveLength(1);
+  });
+
+  it('an archived task → bad_request; nothing written', async () => {
+    const built = buildOAuthTestApp({
+      now: () => NOW, settings: settingsRow(), tasks: [...board(), taskRow('z1', { priority: 2, status: 'archived' })],
+    });
+    const { accessToken } = await issueTokens(built);
+    const update = vi.spyOn(built.deps.repos.tasks, 'update');
+
+    const err = errorOf(await callTool(built, accessToken, 'move_task_on_board', { taskId: 'z1', column: 'high' }));
+
+    expect(err).toMatch(/^bad_request: .*archived/);
+    expect(update).not.toHaveBeenCalled();
+    expect(built.reconcileCalls).toEqual([]);
+  });
+
   it('unknown task → not_found; an anchor not in the column → bad_request; nothing written', async () => {
     const built = buildTestApp({ now: () => NOW, settings: settingsRow(), tasks: [...board(), taskRow('theirs', { userId: 'u2' })] });
     const update = vi.spyOn(built.deps.repos.tasks, 'update');
