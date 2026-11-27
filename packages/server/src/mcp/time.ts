@@ -5,18 +5,27 @@ import { BadRequestError } from '../errors.js';
 export type DateOnly = 'endOfDay' | 'startOfDay' | 'reject';
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+// A calendar date and at least HH:MM; seconds, a fraction and an offset (`Z` / `±HH:MM`) optional.
+// luxon's fromISO also takes `2026`, `2026-11`, a bare `14:00`, week and ordinal dates — none of
+// which an agent should be able to slip past the date-only rules, so the shape is checked first.
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/;
 
 function invalid(input: string): BadRequestError {
-  return new BadRequestError(`Invalid time "${input}": expected ISO 8601, e.g. 2026-11-28T14:00 (wall time in your timezone) or with an offset`);
+  return new BadRequestError(
+    `Invalid time "${input}": expected YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS[.fff]] with an optional Z or ±HH:MM offset ` +
+      '(without one it is wall time in your timezone), e.g. 2026-11-28 or 2026-11-28T14:00',
+  );
 }
 
 /**
- * An agent-supplied ISO 8601 time → ms epoch. An offset in the input wins; without one it is wall
+ * An agent-supplied ISO 8601 time → ms epoch. Only two shapes are accepted: `YYYY-MM-DD` and a
+ * date-time with at least `HH:MM` (anything else is a `BadRequestError`). An offset in the input wins; without one it is wall
  * time in `zone` (a wall time skipped by a DST gap resolves forward, as luxon does). A date-only
  * input is 23:59 (`endOfDay`, matching the web's due-date default) or 00:00 (`startOfDay`) that
  * day in `zone`, or an error (`reject`) for a field that needs a time of day.
  */
 export function parseUserTime(input: string, zone: string, dateOnly: DateOnly): number {
+  if (!DATE_ONLY.test(input) && !DATE_TIME.test(input)) throw invalid(input);
   let dt = DateTime.fromISO(input, { zone });
   if (DATE_ONLY.test(input)) {
     if (dateOnly === 'reject') throw new BadRequestError(`"${input}" is a date without a time of day; give a full time, e.g. ${input}T14:00`);
