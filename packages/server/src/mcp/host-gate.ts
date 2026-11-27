@@ -29,15 +29,21 @@ export function firstHeaderValue(value: string | string[] | undefined): string |
   return first ? first : undefined;
 }
 
+/** Every comma-separated value of a header that may repeat, trimmed and lowercased. */
+function headerValues(value: string | string[] | undefined): string[] {
+  const raw = Array.isArray(value) ? value : value === undefined ? [] : [value];
+  return raw.flatMap((v) => v.split(',')).map((v) => v.trim().toLowerCase()).filter((v) => v.length > 0);
+}
+
 /**
- * True when the request came in through the public host: the ingress stamps
- * `X-NotReclaim-Surface: public` (the authoritative signal), or the first `X-Forwarded-Host`
- * value (else `Host`), lowercased, is the public host.
+ * True when the request may have come in through the public host. Fails closed: ANY signal makes
+ * it public — the ingress's `X-NotReclaim-Surface: public` stamp, a `Host` naming the public host,
+ * or any `X-Forwarded-Host` value naming it.
  */
 export function isPublicRequest(req: FastifyRequest, config: McpConfig): boolean {
-  if (firstHeaderValue(req.headers['x-notreclaim-surface'])?.toLowerCase() === 'public') return true;
-  const host = firstHeaderValue(req.headers['x-forwarded-host']) ?? firstHeaderValue(req.headers.host);
-  return host?.toLowerCase() === config.publicHost;
+  if (headerValues(req.headers['x-notreclaim-surface']).includes('public')) return true;
+  const hosts = [...headerValues(req.headers.host), ...headerValues(req.headers['x-forwarded-host'])];
+  return hosts.includes(config.publicHost);
 }
 
 const FORWARDING_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'tailscale-funnel-request'];

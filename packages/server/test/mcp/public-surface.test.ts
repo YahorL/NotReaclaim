@@ -117,15 +117,26 @@ describe('MCP public surface', () => {
     }
   });
 
-  it('the host check reads the first X-Forwarded-Host value, case-insensitively, else Host', async () => {
+  it('the host check fails closed: the stamp, Host or any X-Forwarded-Host value naming the public host gates, case-insensitively', async () => {
     const { app } = buildTestApp({ mcp: true });
     const status = async (headers: Record<string, string>) => (await app.inject({ method: 'GET', url: '/tasks', headers })).statusCode;
-    expect(await status({ 'x-forwarded-host': 'NR-MCP.T.TS.NET, internal.example' })).toBe(404);
     expect(await status({ host: 'NR-MCP.t.ts.net' })).toBe(404);
-    // Only the stamped header is authoritative when the forwarded host names another host.
-    expect(await status({ host: PUBLIC_HOST, 'x-forwarded-host': 'internal.example' })).toBe(401);
-    expect(await status({ host: PUBLIC_HOST, 'x-forwarded-host': 'internal.example', 'x-notreclaim-surface': 'public' })).toBe(404);
+    expect(await status({ 'x-forwarded-host': 'NR-MCP.T.TS.NET, internal.example' })).toBe(404);
+    expect(await status({ 'x-forwarded-host': 'internal.example, nr-mcp.t.ts.net' })).toBe(404);
     expect(await status({ 'x-notreclaim-surface': 'tailnet' })).toBe(401);
+    expect(await status({ host: 'internal.example', 'x-forwarded-host': 'internal.example' })).toBe(401);
+  });
+
+  it('a public Host with a different X-Forwarded-Host is still gated', async () => {
+    const { app } = buildTestApp({ mcp: true });
+    const res = await app.inject({ method: 'GET', url: '/tasks', headers: { host: PUBLIC_HOST, 'x-forwarded-host': 'internal.example' } });
+    expect(res.statusCode).toBe(404);
+  });
+
+  it('a public X-Forwarded-Host with a different Host is still gated', async () => {
+    const { app } = buildTestApp({ mcp: true });
+    const res = await app.inject({ method: 'GET', url: '/tasks', headers: { host: 'internal.example', 'x-forwarded-host': PUBLIC_HOST } });
+    expect(res.statusCode).toBe(404);
   });
 
   it('with MCP on, the tailnet app is not gated', async () => {
@@ -187,6 +198,16 @@ describe('MCP public surface', () => {
     expect((await from('198.51.100.9')).statusCode).toBe(404);
   });
 
+  it('the /oauth/* limiter counts percent-encoded and semicolon aliases', async () => {
+    const { app } = buildTestApp({ mcp: true });
+    // Tailnet requests (the public gate already 404s non-exact paths before the limiter).
+    for (let i = 0; i < 120; i++) {
+      const url = i % 2 ? '/%6Fauth/token' : '/oauth/authorize;x=1';
+      expect((await app.inject({ method: 'GET', url })).statusCode, url).toBe(404);
+    }
+    expect((await app.inject({ method: 'GET', url: '/%6Fauth/authorize' })).statusCode).toBe(429);
+  });
+
   it('without a client-IP header there is no per-IP limit', async () => {
     const { app } = buildTestApp({ mcp: true });
     for (let i = 0; i < 31; i++) {
@@ -205,6 +226,27 @@ describe('MCP public surface', () => {
     const text = logs.text();
     expect(text).toContain('/oauth/google/callback');
     expect(text).not.toContain('SECRETCODE');
+  });
+
+  it('request logs never carry the code from an encoded or semicolon alias of /oauth/*', async () => {
+    const logs = captureLogs();
+    const { app } = buildTestApp({ mcp: true, logStream: logs.stream });
+    await app.inject({ method: 'GET', url: '/%6Fauth/google/callback?code=SECRETCODE&state=x' });
+    await app.inject({ method: 'GET', url: '/oauth/google/callback;code=SECRETCODE&state=x' });
+    await app.inject({ method: 'GET', url: '/x/../oauth//google/callback?code=SECRETCODE' });
+    const text = logs.text();
+    expect(text).toContain('/%6Fauth/google/callback');
+    expect(text).not.toContain('SECRETCODE');
+  });
+
+  it('request logs never carry the /ws session token', async () => {
+    const logs = captureLogs();
+    const { app } = buildTestApp({ logStream: logs.stream });
+    await app.inject({ method: 'GET', url: '/ws?token=SECRETJWT' });
+    await app.inject({ method: 'GET', url: '/ws?tok%65n=SECRETJWT' });
+    const text = logs.text();
+    expect(text).toContain('/ws?token=[redacted]');
+    expect(text).not.toContain('SECRETJWT');
   });
 
   it('request logs drop the /auth/google/callback query string, with MCP off too', async () => {
@@ -252,6 +294,21 @@ describe('redactReq', () => {
     expect(redactReq(req('/auth/google/callback?code=c')).url).toBe('/auth/google/callback');
     expect(redactReq(req('/tasks?status=done')).url).toBe('/tasks?status=done');
     expect(redactReq(req('/oauthx?code=c')).url).toBe('/oauthx?code=c');
+  });
+
+  it('classifies the decoded, normalized path; an undecodable path loses its whole query', () => {
+    expect(redactReq(req('/%6Fauth/token?code=c')).url).toBe('/%6Fauth/token');
+    expect(redactReq(req('/oauth/token;code=c')).url).toBe('/oauth/token');
+    expect(redactReq(req('/%2Fauth/google/callback?code=c')).url).toBe('/%2Fauth/google/callback');
+    expect(redactReq(req('/tasks%zz?code=c')).url).toBe('/tasks%zz');
+  });
+
+  it('redacts only the token param on /ws, matching decoded keys', () => {
+    expect(redactReq(req('/ws?token=abc&x=1')).url).toBe('/ws?token=[redacted]&x=1');
+    expect(redactReq(req('/ws?x=1&tok%65n=abc')).url).toBe('/ws?x=1&tok%65n=[redacted]');
+    expect(redactReq(req('/ws;token=abc')).url).toBe('/ws;token=[redacted]');
+    expect(redactReq(req('/ws')).url).toBe('/ws');
+    expect(redactReq(req('/wsx?token=abc')).url).toBe('/wsx?token=abc');
   });
 });
 

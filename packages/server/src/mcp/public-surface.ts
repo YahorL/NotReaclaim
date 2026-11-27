@@ -3,7 +3,7 @@ import formbody from '@fastify/formbody';
 import cookie from '@fastify/cookie';
 import type { AppDeps, McpDeps } from '../app.js';
 import type { ServiceContext } from '../services/context.js';
-import { pathOf } from '../log-redaction.js';
+import { classifyPath, withoutQuery } from '../log-redaction.js';
 import { firstHeaderValue, forwardingHeaders, isPublicPath, isPublicRequest } from './host-gate.js';
 import { authorizationServerMetadata, protectedResourceMetadata } from './metadata.js';
 import { createRateLimiter } from './rate-limit.js';
@@ -53,18 +53,20 @@ export function registerPublicSurface(app: FastifyInstance, deps: AppDeps & { mc
     }
     : undefined;
   app.addHook('onRequest', async (request, reply) => {
-    if (!pathOf(request.url).startsWith('/oauth/')) return;
+    // Classified on the decoded path, so `/%6Fauth/...` counts too; a path that does not decode counts.
+    const path = classifyPath(request.url);
+    if (path !== undefined && !path.startsWith('/oauth/')) return;
     // Per IP first, so an IP over its own limit never spends the shared ceiling.
     const ipAllowed = !perIp || perIp.limiter.hit(clientIpKey(request, perIp.header));
     if (ipAllowed && global.hit('global')) return;
-    request.log.warn({ path: pathOf(request.url), scope: ipAllowed ? 'global' : 'ip' }, 'oauth rate limit exceeded');
+    request.log.warn({ path: withoutQuery(request.url), scope: ipAllowed ? 'global' : 'ip' }, 'oauth rate limit exceeded');
     return replyEarly(request, reply, 429, { error: 'rate_limited' });
   });
 
   // Fastify's default 404 logs and echoes the full URL, query string included (an OAuth code on
   // /oauth/*). This one echoes nothing and logs only the path.
   app.setNotFoundHandler((request, reply) => {
-    request.log.info({ method: request.method, path: pathOf(request.url) }, 'route not found');
+    request.log.info({ method: request.method, path: withoutQuery(request.url) }, 'route not found');
     return reply.code(404).send({ code: 'not_found' });
   });
 
