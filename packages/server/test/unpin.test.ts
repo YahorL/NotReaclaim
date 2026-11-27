@@ -134,6 +134,13 @@ describe('PATCH /schedule/:id {pinned:false} on a hand-placed block that has not
     const { inject, scheduledBlocks, deleteEvent } = setup({
       blocks: [block({ googleEventId: null, googleCalendarId: null })], localReplan: false, withUserLock, getAccessToken,
     });
+    // Detached copies, like rows off the wire: with live references a route that decided from
+    // its unlocked peek would still see the replan's ids and pass for the wrong reason.
+    const findById = scheduledBlocks.findById;
+    scheduledBlocks.findById = async (userId, id) => {
+      const row = await findById(userId, id);
+      return row && { ...row };
+    };
     // Hold the lock like a replan's compute + apply.
     let open!: () => void;
     const gate = new Promise<void>((resolve) => { open = resolve; });
