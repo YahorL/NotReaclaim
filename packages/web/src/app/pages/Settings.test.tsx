@@ -105,6 +105,14 @@ describe('Settings page', () => {
     expect(screen.getByTestId('account-section').nextElementSibling).toBe(connected);
   });
 
+  it('dates Connected apps in settings.timezone, not the browser zone', async () => {
+    // Tests run in UTC; 23:30 UTC on Nov 26 is already Nov 27 in Tokyo.
+    const app = { id: 'g1', clientName: 'Claude', clientHost: 'claude.ai', createdAt: '2026-11-26T23:30:00.000Z', lastUsedAt: null };
+    const api = fakeApiClient({ getSettings: async () => settings({ timezone: 'Asia/Tokyo' }), listConnectedApps: async () => [app] } as never);
+    renderWithProviders(<SettingsPage />, { api });
+    expect(await screen.findByText('Connected Nov 27, 2026')).toBeInTheDocument();
+  });
+
   it('shows the build version footer with the injected sha and date', async () => {
     const api = fakeApiClient({ getSettings: async () => settings() } as never);
     renderWithProviders(<SettingsPage version={{ version: 'a1b2c3d', buildDate: '2026-08-12' }} />, { api });
