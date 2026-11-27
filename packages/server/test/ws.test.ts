@@ -27,6 +27,12 @@ describe('parseWsAuth', () => {
     expect(parseWsAuth(app, { token: 'garbage' })).toBeNull();
   });
 
+  it('parseWsAuth rejects a JWT carrying mt', async () => {
+    const app = await appWithJwt();
+    const token = app.jwt.sign({ sub: 'u1', mt: {} });
+    expect(parseWsAuth(app, { token })).toBeNull();
+  });
+
   it('returns null for a token with an empty sub', async () => {
     const app = await appWithJwt();
     const token = app.jwt.sign({ sub: '' });
