@@ -42,7 +42,10 @@ export interface AppDeps {
     invites: Pick<InviteCodeRepository, 'tryConsume'>;
   };
   google: {
-    client: Pick<GoogleClient, 'getConsentUrl' | 'insertEvent' | 'deleteEvent' | 'patchEvent'>;
+    client: Pick<
+      GoogleClient,
+      'getConsentUrl' | 'insertEvent' | 'deleteEvent' | 'patchEvent' | 'getIdentityConsentUrl' | 'exchangeIdentityCode'
+    >;
     tokens: Pick<TokenService, 'exchangeCodeForLink' | 'getAccessToken'>;
   };
   replan: (userId: string, now: number) => Promise<ReconcileResult>;

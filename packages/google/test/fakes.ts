@@ -13,6 +13,7 @@ import type { SchedulingRepositories } from '@notreclaim/core';
 import type {
   GoogleClient,
   GoogleEventWrite,
+  GoogleIdentity,
   GoogleTokens,
   ListEventsArgs,
   ListEventsResult,
@@ -59,6 +60,14 @@ export class FakeGoogleClient implements GoogleClient {
       email: 'a@example.com',
       emailVerified: true,
     };
+  }
+
+  getIdentityConsentUrl(): string {
+    return 'https://consent.example/identity';
+  }
+
+  async exchangeIdentityCode(): Promise<GoogleIdentity> {
+    return { googleUserId: 'g-123', email: 'a@example.com', emailVerified: true };
   }
 
   async refreshAccessToken(): Promise<{ accessToken: string; expiresAt: number }> {

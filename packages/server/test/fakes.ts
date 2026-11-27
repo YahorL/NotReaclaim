@@ -5,6 +5,7 @@ import type {
   CreateScheduledBlockInput, UpdateScheduledBlockInput, CreateCalendarEventInput, UpdateCalendarEventInput,
   CreateCategoryInput, UpdateCategoryInput, CreateSubtaskInput, UpdateSubtaskInput,
 } from '@notreclaim/db';
+import type { GoogleIdentity } from '@notreclaim/google';
 import { buildApp, makeAfterMutation, type AppDeps } from '../src/app.js';
 import type { ServiceContext } from '../src/services/context.js';
 import { createEventBus } from '../src/events.js';
@@ -323,6 +324,11 @@ export interface TestAppOptions {
   registrationMode?: 'closed' | 'invite' | 'open';
   validInvites?: string[];
   googleEmailVerified?: boolean;
+  /**
+   * Who the identity-only Google sign-in (MCP) says signed in; an Error makes the exchange throw
+   * it. Only the initial value: change it per call with the returned `setIdentity`.
+   */
+  identity?: GoogleIdentity | Error;
   /** Awaited on every OAuth code exchange — lets a test hold two link callbacks in flight. */
   exchangeGate?: () => Promise<void>;
   /** Awaited inside the default fake replan, after it records the call — lets a test hold a replan in flight. */
@@ -349,6 +355,10 @@ export function buildTestApp(opts: TestAppOptions = {}) {
   const invites = fakeInviteRepo({ valid: new Set(opts.validInvites ?? []) });
   const reconcileCalls: Array<{ userId: string; now: number }> = [];
   const withUserLock = opts.withUserLock ?? createUserLock();
+  // Read at exchange time, not captured at build: a helper holding only the built app can sign in as another user.
+  let identity: GoogleIdentity | Error = opts.identity ?? { googleUserId: 'g-1', email: 'a@example.com', emailVerified: true };
+  const setIdentity = (next: GoogleIdentity | Error): void => { identity = next; };
+  const identityCalls: Array<{ code: string; redirectUri: string }> = [];
 
   const events = createEventBus();
   const emitted: ServerEvent[] = [];
@@ -362,6 +372,13 @@ export function buildTestApp(opts: TestAppOptions = {}) {
         insertEvent: opts.insertEvent ?? (async () => { throw new Error('not connected'); }),
         deleteEvent: opts.deleteEvent ?? (async () => { throw new Error('not connected'); }),
         patchEvent: opts.patchEvent ?? (async () => { throw new Error('not connected'); }),
+        getIdentityConsentUrl: (redirectUri, state) =>
+          `https://consent.example/identity?redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(state)}`,
+        exchangeIdentityCode: async (code, redirectUri) => {
+          identityCalls.push({ code, redirectUri });
+          if (identity instanceof Error) throw identity;
+          return { ...identity };
+        },
       },
       tokens: {
         exchangeCodeForLink: async () => {
@@ -387,7 +404,10 @@ export function buildTestApp(opts: TestAppOptions = {}) {
   };
   const app = buildApp(deps);
 
-  return { app, deps, settings, scheduledBlocks, calendarEvents, categories, users, invites, reconcileCalls, emitted, events, withUserLock, FIXED_NOW };
+  return {
+    app, deps, settings, scheduledBlocks, calendarEvents, categories, users, invites, reconcileCalls, emitted, events, withUserLock,
+    identityCalls, setIdentity, FIXED_NOW,
+  };
 }
 
 /** The context the services run with, over the test app's own deps (lock, replan, event bus). */
