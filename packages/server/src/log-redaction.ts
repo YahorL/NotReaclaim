@@ -18,10 +18,13 @@ export function withoutQuery(url: string): string {
 /**
  * The percent-decoded, normalized route path a request is classified by (redaction, rate
  * limits), so an alias such as `/%6Fauth/...` counts as `/oauth/...`. Over-normalizing (dot
- * segments, duplicate slashes) only classifies more requests as sensitive. Undefined when the
- * path does not decode.
+ * segments, duplicate slashes) only classifies more requests as sensitive. Undefined (treat as
+ * sensitive) when the path does not decode, or for an absolute-form target (`GET http://h/...`):
+ * the router strips its scheme and host with its own lazy pattern, which no parser here mirrors
+ * reliably.
  */
 export function classifyPath(url: string): string | undefined {
+  if (!url.startsWith('/')) return undefined;
   try {
     return posix.normalize(decodeURIComponent(withoutQuery(url)));
   } catch {

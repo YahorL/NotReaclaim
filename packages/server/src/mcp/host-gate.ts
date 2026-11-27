@@ -36,14 +36,29 @@ function headerValues(value: string | string[] | undefined): string[] {
 }
 
 /**
+ * A canonical `host[:port]` for comparison: lowercased, one trailing dot dropped from the name,
+ * and the scheme's default port (443 for https, 80 for http) dropped. A non-default port is kept
+ * (as a plain number), so an explicit port in MCP_PUBLIC_URL still has to match.
+ */
+export function canonicalHost(value: string, secure: boolean): string {
+  const match = /^(\[[^\]]*\]|[^:]*)(?::(\d*))?$/.exec(value.trim().toLowerCase());
+  if (!match) return value.trim().toLowerCase();
+  const name = match[1]!.endsWith('.') ? match[1]!.slice(0, -1) : match[1]!;
+  const port = match[2];
+  if (port === undefined || port === '' || Number(port) === (secure ? 443 : 80)) return name;
+  return `${name}:${Number(port)}`;
+}
+
+/**
  * True when the request may have come in through the public host. Fails closed: ANY signal makes
  * it public — the ingress's `X-NotReclaim-Surface: public` stamp, a `Host` naming the public host,
- * or any `X-Forwarded-Host` value naming it.
+ * or any `X-Forwarded-Host` value naming it (compared in `canonicalHost` form).
  */
 export function isPublicRequest(req: FastifyRequest, config: McpConfig): boolean {
   if (headerValues(req.headers['x-notreclaim-surface']).includes('public')) return true;
+  const publicHost = canonicalHost(config.publicHost, config.secure);
   const hosts = [...headerValues(req.headers.host), ...headerValues(req.headers['x-forwarded-host'])];
-  return hosts.includes(config.publicHost);
+  return hosts.some((h) => canonicalHost(h, config.secure) === publicHost);
 }
 
 const FORWARDING_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'tailscale-funnel-request'];

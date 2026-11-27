@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Writable } from 'node:stream';
+import { connect } from 'node:net';
 import { WebSocket } from 'ws';
 import { buildTestApp, tokenFor, TEST_MCP_PUBLIC_URL } from '../fakes.js';
 import { createRateLimiter } from '../../src/mcp/rate-limit.js';
@@ -139,6 +140,22 @@ describe('MCP public surface', () => {
     expect(res.statusCode).toBe(404);
   });
 
+  it.each(['host', 'x-forwarded-host'])('equivalent spellings of the public host in %s are gated (:443, trailing dot)', async (header) => {
+    const { app } = buildTestApp({ mcp: true });
+    for (const value of ['nr-mcp.t.ts.net:443', 'nr-mcp.t.ts.net.', 'NR-MCP.t.ts.net.:443', 'nr-mcp.t.ts.net:0443']) {
+      const headers = header === 'host' ? { host: value } : { host: 'internal.example', 'x-forwarded-host': value };
+      expect((await app.inject({ method: 'GET', url: '/tasks', headers })).statusCode, value).toBe(404);
+    }
+  });
+
+  it('an explicit non-default port in MCP_PUBLIC_URL must match', async () => {
+    const { app } = buildTestApp({ mcp: { publicHost: 'nr-mcp.t.ts.net:8443' } });
+    const status = async (host: string) => (await app.inject({ method: 'GET', url: '/tasks', headers: { host } })).statusCode;
+    expect(await status('nr-mcp.t.ts.net:8443')).toBe(404);
+    expect(await status('nr-mcp.t.ts.net.:8443')).toBe(404);
+    expect(await status('nr-mcp.t.ts.net')).toBe(401);
+  });
+
   it('with MCP on, the tailnet app is not gated', async () => {
     const { app } = buildTestApp({ mcp: true });
     expect((await app.inject({ method: 'GET', url: '/tasks' })).statusCode).toBe(401);
@@ -171,26 +188,40 @@ describe('MCP public surface', () => {
     expect(res.body).not.toContain('evil.example');
   });
 
-  it('/oauth/* beyond 120 requests a minute → 429; the window resets', async () => {
+  it('the /oauth/* browser legs beyond 120 requests a minute → 429; the window resets', async () => {
     let t = Date.parse('2026-11-27T12:00:00Z');
     const { app } = buildTestApp({ mcp: true, now: () => t });
     const hit = (url = '/oauth/authorize') => app.inject({ method: 'GET', url, headers: { 'x-notreclaim-surface': 'public' } });
+    const legs = ['/oauth/authorize', '/oauth/google/callback', '/oauth/consent'];
 
-    for (let i = 0; i < 120; i++) expect((await hit(i % 2 ? '/oauth/token' : '/oauth/authorize')).statusCode).toBe(404);
+    for (let i = 0; i < 120; i++) expect((await hit(legs[i % 3])).statusCode).toBe(404);
     const limited = await hit();
     expect(limited.statusCode).toBe(429);
     expect(limited.json()).toEqual({ error: 'rate_limited' });
-    // The ceiling is for /oauth/* only.
+    // The ceiling covers neither the token endpoint nor non-OAuth paths.
+    expect((await hit('/oauth/token')).statusCode).toBe(404);
     expect((await hit('/.well-known/oauth-authorization-server')).statusCode).toBe(200);
 
     t += 60_000;
     expect((await hit()).statusCode).toBe(404);
   });
 
-  it('with a client-IP header: 30/min per IP, and a limited IP does not burn the global ceiling', async () => {
+  it('flooding /oauth/token past 120 a minute never yields a 429 from the global key', async () => {
+    const { app } = buildTestApp({ mcp: true });
+    for (let i = 0; i < 200; i++) {
+      expect((await app.inject({ method: 'POST', url: '/oauth/token', headers: { 'x-notreclaim-surface': 'public' } })).statusCode).toBe(404);
+    }
+    // ...and spent none of the browser legs' ceiling.
+    expect((await app.inject({ method: 'GET', url: '/oauth/authorize' })).statusCode).toBe(404);
+  });
+
+  it('with a client-IP header: 30/min per IP (token included), and a limited IP does not burn the global ceiling', async () => {
     const { app } = buildTestApp({ mcp: { clientIpHeader: 'x-notreclaim-client-ip' } });
-    const from = (ip: string) =>
-      app.inject({ method: 'POST', url: '/oauth/token', headers: { 'x-notreclaim-surface': 'public', 'x-notreclaim-client-ip': ip } });
+    const from = (ip: string, url = '/oauth/authorize') =>
+      app.inject({ method: 'GET', url, headers: { 'x-notreclaim-surface': 'public', 'x-notreclaim-client-ip': ip } });
+
+    for (let i = 0; i < 30; i++) expect((await from('192.0.2.1', '/oauth/token')).statusCode).toBe(404);
+    expect((await from('192.0.2.1', '/oauth/token')).statusCode).toBe(429);
 
     for (let i = 0; i < 30; i++) expect((await from('203.0.113.7')).statusCode).toBe(404);
     for (let i = 0; i < 120; i++) expect((await from('203.0.113.7')).statusCode).toBe(429);
@@ -202,10 +233,37 @@ describe('MCP public surface', () => {
     const { app } = buildTestApp({ mcp: true });
     // Tailnet requests (the public gate already 404s non-exact paths before the limiter).
     for (let i = 0; i < 120; i++) {
-      const url = i % 2 ? '/%6Fauth/token' : '/oauth/authorize;x=1';
+      const url = i % 2 ? '/%6Fauth/consent' : '/oauth/authorize;x=1';
       expect((await app.inject({ method: 'GET', url })).statusCode, url).toBe(404);
     }
-    expect((await app.inject({ method: 'GET', url: '/%6Fauth/authorize' })).statusCode).toBe(429);
+    expect((await app.inject({ method: 'GET', url: '/%6Fauth/google/callback' })).statusCode).toBe(429);
+  });
+
+  // app.inject normalises URLs, so an absolute-form target needs a real socket.
+  it('an absolute-form request target is neither logged with its query nor exempt from the limiter', async () => {
+    const logs = captureLogs();
+    const { app } = buildTestApp({ mcp: true, logStream: logs.stream });
+    for (let i = 0; i < 120; i++) expect((await app.inject({ method: 'GET', url: '/oauth/authorize' })).statusCode).toBe(404);
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    try {
+      const addr = app.server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const response = await new Promise<string>((resolve, reject) => {
+        const socket = connect(port, '127.0.0.1', () => {
+          socket.write('GET http://h/oauth/google/callback?code=SECRETCODE HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n');
+        });
+        let data = '';
+        socket.on('data', (chunk) => { data += String(chunk); });
+        socket.on('end', () => resolve(data));
+        socket.on('error', reject);
+      });
+      expect(response.split('\r\n')[0]).toBe('HTTP/1.1 429 Too Many Requests');
+    } finally {
+      await app.close();
+    }
+    const text = logs.text();
+    expect(text).toContain('http://h/oauth/google/callback');
+    expect(text).not.toContain('SECRETCODE');
   });
 
   it('without a client-IP header there is no per-IP limit', async () => {
@@ -301,6 +359,8 @@ describe('redactReq', () => {
     expect(redactReq(req('/oauth/token;code=c')).url).toBe('/oauth/token');
     expect(redactReq(req('/%2Fauth/google/callback?code=c')).url).toBe('/%2Fauth/google/callback');
     expect(redactReq(req('/tasks%zz?code=c')).url).toBe('/tasks%zz');
+    expect(redactReq(req('http://h/oauth/google/callback?code=c')).url).toBe('http://h/oauth/google/callback');
+    expect(redactReq(req('http://h/ws?token=t')).url).toBe('http://h/ws');
   });
 
   it('redacts only the token param on /ws, matching decoded keys', () => {

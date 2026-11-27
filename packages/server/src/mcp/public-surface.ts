@@ -9,10 +9,26 @@ import { authorizationServerMetadata, protectedResourceMetadata } from './metada
 import { createRateLimiter } from './rate-limit.js';
 
 const OAUTH_WINDOW_MS = 60_000;
-/** Global ceiling on `/oauth/*`, shared by every client. */
+/**
+ * Global ceiling shared by every client, on the browser legs only (authorize, Google callback,
+ * consent). `/oauth/token` is exempt: it is guarded by 256-bit secrets, and a shared ceiling would
+ * let an anonymous sender break Duet's token refresh.
+ */
 const OAUTH_GLOBAL_LIMIT = 120;
-/** Per client IP on `/oauth/*`; only once `MCP_CLIENT_IP_HEADER` names a verified header. */
+const OAUTH_BROWSER_LEGS = ['/oauth/authorize', '/oauth/google/callback', '/oauth/consent'];
+/** Per client IP on every `/oauth/*` path, token included; only once `MCP_CLIENT_IP_HEADER` names a verified header. */
 const OAUTH_PER_IP_LIMIT = 30;
+
+/**
+ * Which `/oauth/*` limits a request counts toward. Classified by the same `classifyPath` as log
+ * redaction; an unclassifiable request (undecodable or absolute-form) counts toward both.
+ */
+function oauthLimits(url: string): { perIp: boolean; global: boolean } {
+  const path = classifyPath(url);
+  if (path === undefined) return { perIp: true, global: true };
+  if (!path.startsWith('/oauth/')) return { perIp: false, global: false };
+  return { perIp: true, global: OAUTH_BROWSER_LEGS.includes(path) };
+}
 
 /**
  * Answer from a root `onRequest` hook. A WebSocket upgrade's socket is detached from the HTTP
@@ -33,7 +49,8 @@ function clientIpKey(req: FastifyRequest, header: string): string {
  * The MCP public surface, registered only when MCP_PUBLIC_URL is set. Call it before any other
  * route is registered: its root hooks then cover every route and the not-found handler.
  * - Gate: a public-host request outside PUBLIC_PATHS → 404 before any auth.
- * - `/oauth/*` limits (also on paths with no route), then the metadata documents and an
+ * - `/oauth/*` limits (also on paths with no route): per IP on all of them, the global ceiling on
+ *   the browser legs only. Then the metadata documents and an
  *   encapsulated scope (formbody, cookie) for the OAuth and MCP routes.
  */
 export function registerPublicSurface(app: FastifyInstance, deps: AppDeps & { mcp: McpDeps }, _ctx: ServiceContext): void {
@@ -53,12 +70,12 @@ export function registerPublicSurface(app: FastifyInstance, deps: AppDeps & { mc
     }
     : undefined;
   app.addHook('onRequest', async (request, reply) => {
-    // Classified on the decoded path, so `/%6Fauth/...` counts too; a path that does not decode counts.
-    const path = classifyPath(request.url);
-    if (path !== undefined && !path.startsWith('/oauth/')) return;
+    // On the decoded path, so `/%6Fauth/...` counts too.
+    const limits = oauthLimits(request.url);
+    if (!limits.perIp && !limits.global) return;
     // Per IP first, so an IP over its own limit never spends the shared ceiling.
-    const ipAllowed = !perIp || perIp.limiter.hit(clientIpKey(request, perIp.header));
-    if (ipAllowed && global.hit('global')) return;
+    const ipAllowed = !perIp || !limits.perIp || perIp.limiter.hit(clientIpKey(request, perIp.header));
+    if (ipAllowed && (!limits.global || global.hit('global'))) return;
     request.log.warn({ path: withoutQuery(request.url), scope: ipAllowed ? 'global' : 'ip' }, 'oauth rate limit exceeded');
     return replyEarly(request, reply, 429, { error: 'rate_limited' });
   });
