@@ -56,9 +56,25 @@ describe('MCP public surface', () => {
       method: 'POST', url: '/oauth/token', payload: 'grant_type=refresh_token&refresh_token=x&client_id=y',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
     })).statusCode).toBe(404);
-    for (const headers of [{ 'x-notreclaim-surface': 'public' }, { host: PUBLIC_HOST }]) {
-      expect((await app.inject({ method: 'GET', url: '/tasks', headers })).statusCode).toBe(401);
+    // With MCP off there is no public host to recognise, so only the ingress stamp can flag a request.
+    expect((await app.inject({ method: 'GET', url: '/tasks' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/tasks', headers: { host: PUBLIC_HOST } })).statusCode).toBe(401);
+  });
+
+  // Ruling T17-I1b: the ingress sidecar may run while MCP_PUBLIC_URL is blank or mistyped. Fail closed.
+  it('with MCP off, a request stamped by the ingress (X-NotReclaim-Surface: public) → quiet 404 before any auth', async () => {
+    const { app } = buildTestApp();
+    const token = await tokenFor(app, 'u1');
+    for (const url of ['/tasks', '/settings', '/auth/login', '/', '/mcp']) {
+      for (const surface of ['public', 'PUBLIC', 'tailnet, public']) {
+        const res = await app.inject({
+          method: 'GET', url, headers: { 'x-notreclaim-surface': surface, authorization: `Bearer ${token}` },
+        });
+        expect(res.statusCode, `${url} ${surface}`).toBe(404);
+        expect(res.json(), url).toEqual({ code: 'not_found' });
+      }
     }
+    expect((await app.inject({ method: 'GET', url: '/tasks', headers: { authorization: `Bearer ${token}` } })).statusCode).not.toBe(404);
   });
 
   it('PUBLIC_PATHS is exactly the spec set', () => {
@@ -107,8 +123,8 @@ describe('MCP public surface', () => {
 
   // The client never closes its side, so `app.close()` only returns if the server closed the
   // detached upgrade socket after the 404 (a leak shows up as a test timeout).
-  it('a real WebSocket upgrade on the public surface is refused with 404 and its socket closed', async () => {
-    const { app } = buildTestApp({ mcp: true });
+  it.each([['on', true], ['off', false]] as const)('with MCP %s, a real WebSocket upgrade on the public surface is refused with 404 and its socket closed', async (_label, mcp) => {
+    const { app } = buildTestApp(mcp ? { mcp } : {});
     const token = await tokenFor(app);
     await app.listen({ port: 0, host: '127.0.0.1' });
     try {

@@ -30,7 +30,8 @@ import { registerWebSocket } from './ws.js';
 import { replanAfterMutation } from './replan.js';
 import { sessionUserId } from './auth/token.js';
 import type { WithUserLock } from './user-lock.js';
-import { registerPublicSurface } from './mcp/public-surface.js';
+import { registerPublicSurface, replyEarly } from './mcp/public-surface.js';
+import { hasPublicSurfaceStamp } from './mcp/host-gate.js';
 import { redactReq } from './log-redaction.js';
 
 /** What the MCP public surface needs; present only when MCP_PUBLIC_URL is set. */
@@ -142,7 +143,15 @@ export function buildApp(
   const afterMutation = makeAfterMutation(app, deps);
 
   // Before every route (the WebSocket included), so the public-host gate covers them all.
-  if (deps.mcp) registerPublicSurface(app, { ...deps, mcp: deps.mcp }, { app, deps, afterMutation });
+  if (deps.mcp) {
+    registerPublicSurface(app, { ...deps, mcp: deps.mcp }, { app, deps, afterMutation });
+  } else {
+    // MCP off but the ingress sidecar may still be running (MCP_PUBLIC_URL blank or mistyped):
+    // anything it stamped public gets the gate's quiet 404 before any auth. Fails closed.
+    app.addHook('onRequest', async (request, reply) => {
+      if (hasPublicSurfaceStamp(request)) return replyEarly(request, reply, 404, { code: 'not_found' });
+    });
+  }
 
   const registry = createConnectionRegistry();
   deps.events.subscribe((event) => registry.forward(event));

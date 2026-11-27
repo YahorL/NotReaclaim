@@ -43,7 +43,7 @@ function oauthLimits(url: string): { perIp: boolean; global: boolean } {
  * server, and the websocket plugin closes it only when its own later hook has run; these hooks
  * run first, so close it here once the reply is flushed, or it stays open.
  */
-function replyEarly(request: FastifyRequest, reply: FastifyReply, status: number, body: object): FastifyReply {
+export function replyEarly(request: FastifyRequest, reply: FastifyReply, status: number, body: object): FastifyReply {
   if (request.headers.upgrade) reply.raw.once('finish', () => request.raw.socket.destroy());
   return reply.code(status).send(body);
 }

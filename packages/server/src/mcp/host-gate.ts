@@ -49,13 +49,18 @@ export function canonicalHost(value: string, secure: boolean): string {
   return `${name}:${Number(port)}`;
 }
 
+/** True when the ingress stamped the request `X-NotReclaim-Surface: public` (any value of the header, any case). */
+export function hasPublicSurfaceStamp(req: FastifyRequest): boolean {
+  return headerValues(req.headers['x-notreclaim-surface']).includes('public');
+}
+
 /**
  * True when the request may have come in through the public host. Fails closed: ANY signal makes
  * it public — the ingress's `X-NotReclaim-Surface: public` stamp, a `Host` naming the public host,
  * or any `X-Forwarded-Host` value naming it (compared in `canonicalHost` form).
  */
 export function isPublicRequest(req: FastifyRequest, config: McpConfig): boolean {
-  if (headerValues(req.headers['x-notreclaim-surface']).includes('public')) return true;
+  if (hasPublicSurfaceStamp(req)) return true;
   const publicHost = canonicalHost(config.publicHost, config.secure);
   const hosts = [...headerValues(req.headers.host), ...headerValues(req.headers['x-forwarded-host'])];
   return hosts.some((h) => canonicalHost(h, config.secure) === publicHost);
