@@ -10,7 +10,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildTestApp, tokenFor, TEST_MCP_PUBLIC_URL } from '../fakes.js';
 import { signTx } from '../../src/mcp/oauth/tx.js';
 import { sha256Hex } from '../../src/mcp/oauth/crypto.js';
-import { defineTool } from '../../src/mcp/tools/registry.js';
+import { defineTool } from '../../src/mcp/tools/define.js';
 import { buildOAuthTestApp, issueTokens, PUBLIC, tokenRequest } from './oauth-flow.js';
 import { callMcp, initialize, MCP_PROTOCOL_VERSION } from './mcp-client.js';
 

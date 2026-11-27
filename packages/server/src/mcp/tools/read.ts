@@ -14,7 +14,7 @@ import { BOARD_COLUMNS, boardColumns } from '../board.js';
 import type { ToolContext } from '../context.js';
 import { formatTime, parseUserTime, type TimeView } from '../time.js';
 import { toBlockView, toTaskView, type BlockView, type TaskView } from '../views.js';
-import { defineTool } from './registry.js';
+import { defineTool } from './define.js';
 
 /** The most tasks `list_tasks` returns (spec list caps: well under ~150k chars). */
 export const TASK_CAP = 200;
