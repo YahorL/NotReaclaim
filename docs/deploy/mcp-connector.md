@@ -96,6 +96,8 @@ possibly empty. `.env.example` has the commented block.
      *includes* tagged devices. If your policy still has it, narrow its `src` to
      `autogroup:member`. That group covers your users' devices but not tagged nodes, so
      `tag:mcp` drops out.
+   - **Narrowing affects every tagged node.** Any *other* tagged nodes you have, such as
+     servers, also lose their outbound access. List those tags as sources explicitly.
    - You *may* keep rules that let your own devices reach `tag:mcp`. That's inbound, which is
      harmless, and useful when your browser is on the tailnet during Connect (step 5).
 2. **Auth key** (Settings → Keys → Generate auth key):
@@ -143,8 +145,8 @@ existing calendar link is never touched.
 ### 4. Off-tailnet check (live check 2)
 
 Run this from a machine **not** on your tailnet, for example a phone hotspot with Tailscale
-off. On the tailnet, MagicDNS resolves the name to the node's tailnet address, and you would
-not be testing Funnel.
+off. On a tailnet device, MagicDNS may resolve the name to the node's tailnet address, and
+then you would not be testing Funnel.
 
 ```sh
 H=https://notreclaim-mcp.<tailnet>.ts.net
@@ -222,14 +224,26 @@ the first address the sidecar itself saw, never one a client prepended. If the s
    `curl -s "$H/.well-known/oauth-authorization-server" >/dev/null`.
 3. Find that request's `public surface request` line and compare `x-notreclaim-client-ip` with
    your IP.
-   - **It matches.** Funnel forwards the client IP. Add the line below to `.env`, then run
-     `docker compose up -d`.
+4. Repeat the request with a **spoofed** forwarding header, claiming an address inside
+   Anthropic's range:
+
+   ```sh
+   curl -s -H 'X-Forwarded-For: 160.79.104.1' "$H/.well-known/oauth-authorization-server" >/dev/null
+   ```
+
+   Check the logged `x-notreclaim-client-ip` again. It must still be **your** IP, not
+   `160.79.104.1`. If the spoofed value shows up, a client can choose its own IP; leave the
+   variable unset.
+5. Decide:
+   - **Both checks show your real IP.** Funnel forwards the client IP and doesn't trust a
+     client-sent value. Add the line below to `.env`, then run `docker compose up -d`.
 
      ```sh
      MCP_CLIENT_IP_HEADER=x-notreclaim-client-ip
      ```
-   - **It's a private address** (`172.x`, `10.x` or `192.168.x`, which is the sidecar), a
-     tailnet `100.x` address, or anything else that isn't yours. Leave the variable unset. The
+   - **Either check shows something else:** a private address (`172.x`, `10.x` or `192.168.x`,
+     which is the sidecar), a tailnet `100.x` address, the spoofed value, or anything else that
+     isn't yours. Leave the variable unset. The
      connector still works: without the header there's no IP allowlist, and `/oauth/*` gets
      only the global ceiling on its browser legs.
 
@@ -344,6 +358,15 @@ claude.ai. The old grant shows as gone in Connected apps.
 Sign in to NotReclaim on your tailnet and link Google in Settings first, using the same Google
 account you chose here. Then connect again. The MCP sign-in never creates users and never
 links accounts.
+
+### The Connect page times out, but the off-tailnet curl check works
+
+Your browser is probably on the tailnet. MagicDNS can resolve `notreclaim-mcp` to its tailnet
+address, and the policy has no rule letting your device reach `tag:mcp`. There are two fixes:
+
+- Add an inbound rule from your devices to `tag:mcp:443`. That's inbound only, so `tag:mcp`
+  still has no outbound access.
+- Or turn Tailscale off on that device for the Connect step.
 
 ### "This sign-in has expired or was started in another browser."
 
