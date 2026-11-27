@@ -10,6 +10,8 @@ import { createRateLimiter } from './rate-limit.js';
 import { createCimdResolver } from './oauth/cimd.js';
 import { registerAuthorizeRoutes } from './oauth/authorize-routes.js';
 import { registerTokenRoute } from './oauth/token-route.js';
+import { makeIpAllowlist } from './ip-allowlist.js';
+import { registerMcpEndpoint } from './endpoint.js';
 
 const OAUTH_WINDOW_MS = 60_000;
 /**
@@ -21,6 +23,9 @@ const OAUTH_GLOBAL_LIMIT = 120;
 const OAUTH_BROWSER_LEGS = ['/oauth/authorize', '/oauth/google/callback', '/oauth/consent'];
 /** Per client IP on every `/oauth/*` path, token included; only once `MCP_CLIENT_IP_HEADER` names a verified header. */
 const OAUTH_PER_IP_LIMIT = 30;
+
+/** The legs Claude calls from Anthropic's servers: the only ones `MCP_IP_ALLOWLIST` applies to. */
+const IP_ALLOWLISTED_PATHS = ['/mcp', '/oauth/token'];
 
 /**
  * Which `/oauth/*` limits a request counts toward. Classified by the same `classifyPath` as log
@@ -52,11 +57,13 @@ function clientIpKey(req: FastifyRequest, header: string): string {
  * The MCP public surface, registered only when MCP_PUBLIC_URL is set. Call it before any other
  * route is registered: its root hooks then cover every route and the not-found handler.
  * - Gate: a public-host request outside PUBLIC_PATHS → 404 before any auth.
+ * - IP allowlist (only with `MCP_CLIENT_IP_HEADER`): `/mcp` and `/oauth/token` from outside
+ *   `MCP_IP_ALLOWLIST` → 403, before any limiter counts the request.
  * - `/oauth/*` limits (also on paths with no route): per IP on all of them, the global ceiling on
  *   the browser legs only. Then the metadata documents and an
  *   encapsulated scope (formbody, cookie) for the OAuth and MCP routes.
  */
-export function registerPublicSurface(app: FastifyInstance, deps: AppDeps & { mcp: McpDeps }, _ctx: ServiceContext): void {
+export function registerPublicSurface(app: FastifyInstance, deps: AppDeps & { mcp: McpDeps }, ctx: ServiceContext): void {
   const { config } = deps.mcp;
 
   app.addHook('onRequest', async (request, reply) => {
@@ -64,6 +71,18 @@ export function registerPublicSurface(app: FastifyInstance, deps: AppDeps & { mc
     request.log.info(forwardingHeaders(request), 'public surface request');
     if (!isPublicPath(request.url)) return replyEarly(request, reply, 404, { code: 'not_found' });
   });
+
+  const inIpAllowlist = makeIpAllowlist(config);
+  if (inIpAllowlist) {
+    app.addHook('onRequest', async (request, reply) => {
+      // On the decoded path; an unclassifiable target (undecodable, absolute-form) is covered too.
+      const path = classifyPath(request.url);
+      if (path !== undefined && !IP_ALLOWLISTED_PATHS.includes(path)) return;
+      if (inIpAllowlist(request)) return;
+      request.log.warn({ path: withoutQuery(request.url) }, 'client ip outside MCP_IP_ALLOWLIST');
+      return replyEarly(request, reply, 403, { error: 'forbidden' });
+    });
+  }
 
   const global = createRateLimiter({ limit: OAUTH_GLOBAL_LIMIT, windowMs: OAUTH_WINDOW_MS, now: deps.now });
   const perIp = config.clientIpHeader
@@ -105,6 +124,6 @@ export function registerPublicSurface(app: FastifyInstance, deps: AppDeps & { mc
 
     registerAuthorizeRoutes(scope, deps, config, cimdResolver);
     registerTokenRoute(scope, deps, config);
-    // Task 10 registers the /mcp route here.
+    registerMcpEndpoint(scope, ctx, config);
   });
 }

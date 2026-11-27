@@ -29,15 +29,15 @@ export function buildOAuthTestApp(opts: TestAppOptions = {}): Built {
   return buildTestApp({ mcp: true, mcpFetch: cimdFetch, ...opts });
 }
 
-/** POST /oauth/token with a form body. */
-export function tokenRequest(built: Built, form: Record<string, string | undefined>) {
+/** POST /oauth/token with a form body (plus `headers`, e.g. a client-IP header). */
+export function tokenRequest(built: Built, form: Record<string, string | undefined>, headers: Record<string, string> = {}) {
   const body = new URLSearchParams();
   for (const [k, v] of Object.entries(form)) if (v !== undefined) body.set(k, v);
   return built.app.inject({
     method: 'POST',
     url: '/oauth/token',
     payload: body.toString(),
-    headers: { ...PUBLIC, 'content-type': 'application/x-www-form-urlencoded' },
+    headers: { ...PUBLIC, 'content-type': 'application/x-www-form-urlencoded', ...headers },
   });
 }
 
@@ -89,23 +89,29 @@ export async function authorizeCode(
 }
 
 /** The `authorization_code` token request for a code from `authorizeCode`. */
-export function exchangeCode(built: Built, issued: { code: string; verifier: string; clientId: string }, overrides: Record<string, string | undefined> = {}) {
+export function exchangeCode(
+  built: Built,
+  issued: { code: string; verifier: string; clientId: string },
+  overrides: Record<string, string | undefined> = {},
+  headers: Record<string, string> = {},
+) {
   return tokenRequest(built, {
     grant_type: 'authorization_code', code: issued.code, code_verifier: issued.verifier,
     redirect_uri: REDIRECT, client_id: issued.clientId, resource: RESOURCE, ...overrides,
-  });
+  }, headers);
 }
 
 /**
  * The full flow, ending in a token pair for `userId` (default `u1`) and `clientId` (default the
  * Claude CIMD URL). `built` must come from `buildOAuthTestApp` (or carry an equivalent CIMD fetch).
+ * `tokenHeaders` go on the token request only (e.g. an allowlisted client IP).
  */
 export async function issueTokens(
   built: Built,
-  opts: { userId?: string; clientId?: string } = {},
+  opts: { userId?: string; clientId?: string; tokenHeaders?: Record<string, string> } = {},
 ): Promise<{ accessToken: string; refreshToken: string; grantId: string }> {
   const issued = await authorizeCode(built, opts);
-  const res = await exchangeCode(built, issued);
+  const res = await exchangeCode(built, issued, {}, opts.tokenHeaders);
   expect(res.statusCode, 'token').toBe(200);
   const { access_token: accessToken, refresh_token: refreshToken } = res.json<{ access_token: string; refresh_token: string }>();
   const active = await built.oauth.findActiveAccessToken(sha256Hex(accessToken), new Date(built.deps.now()));

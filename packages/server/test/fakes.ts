@@ -12,6 +12,7 @@ import type { GoogleIdentity } from '@notreclaim/google';
 import { buildApp, makeAfterMutation, type AppDeps } from '../src/app.js';
 import { loadMcpConfig, type McpConfig } from '../src/config.js';
 import type { ServiceContext } from '../src/services/context.js';
+import type { ToolContext } from '../src/mcp/context.js';
 import { createEventBus } from '../src/events.js';
 import { createUserLock } from '../src/user-lock.js';
 import type { ServerEvent } from '../src/events.js';
@@ -455,6 +456,8 @@ export interface TestAppOptions {
   mcp?: Partial<McpConfig> | true;
   /** The fetch the MCP surface uses (CIMD); the default throws, so a test never reaches the network. */
   mcpFetch?: typeof fetch;
+  /** How long an MCP write tool waits for its replan; defaults to 50 ms (production: 8 000). */
+  mcpReplanWaitMs?: number;
   /** Captures the app's log output (turns logging on). */
   logStream?: NodeJS.WritableStream;
 }
@@ -485,6 +488,7 @@ export function buildTestApp(opts: TestAppOptions = {}) {
     ? {
       config: { ...loadMcpConfig({ MCP_PUBLIC_URL: TEST_MCP_PUBLIC_URL })!, ...(opts.mcp === true ? {} : opts.mcp) },
       fetch: opts.mcpFetch ?? (async () => { throw new Error('no network in tests'); }),
+      replanWaitMs: opts.mcpReplanWaitMs ?? 50,
     }
     : undefined;
 
@@ -542,6 +546,11 @@ export function buildTestApp(opts: TestAppOptions = {}) {
 /** The context the services run with, over the test app's own deps (lock, replan, event bus). */
 export function serviceContext(built: ReturnType<typeof buildTestApp>): ServiceContext {
   return { app: built.app, deps: built.deps, afterMutation: makeAfterMutation(built.app, built.deps) };
+}
+
+/** The context an MCP tool runs with, for calling tool functions directly (no transport). */
+export function toolContext(built: ReturnType<typeof buildTestApp>, userId = 'u1', replanWaitMs = 50): ToolContext {
+  return { ...serviceContext(built), userId, replanWaitMs };
 }
 
 export async function tokenFor(app: Awaited<ReturnType<typeof buildTestApp>>['app'], userId = 'u1'): Promise<string> {

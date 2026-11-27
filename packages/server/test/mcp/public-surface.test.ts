@@ -233,8 +233,9 @@ describe('MCP public surface', () => {
     const from = (ip: string, url = '/oauth/authorize') =>
       app.inject({ method: 'GET', url, headers: { 'x-notreclaim-surface': 'public', 'x-notreclaim-client-ip': ip } });
 
-    for (let i = 0; i < 30; i++) expect((await from('192.0.2.1', '/oauth/token')).statusCode).toBe(404);
-    expect((await from('192.0.2.1', '/oauth/token')).statusCode).toBe(429);
+    // Inside the default MCP_IP_ALLOWLIST, which /oauth/token is also checked against (Task 10).
+    for (let i = 0; i < 30; i++) expect((await from('160.79.104.1', '/oauth/token')).statusCode).toBe(404);
+    expect((await from('160.79.104.1', '/oauth/token')).statusCode).toBe(429);
 
     for (let i = 0; i < 30; i++) expect((await from('203.0.113.7')).statusCode).toBe(400);
     for (let i = 0; i < 120; i++) expect((await from('203.0.113.7')).statusCode).toBe(429);
