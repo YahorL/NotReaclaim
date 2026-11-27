@@ -57,7 +57,7 @@ export async function requireSettings(ctx: ToolContext): Promise<Settings> {
 }
 
 /** The zone times are read and shown in; an invalid stored zone (legacy rows) is UTC, as the planner does. */
-function zoneOf(settings: Settings): string {
+export function zoneOf(settings: Settings): string {
   return isValidTimezone(settings.timezone) ? settings.timezone : 'UTC';
 }
 
