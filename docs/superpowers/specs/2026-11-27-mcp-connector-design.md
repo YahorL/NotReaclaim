@@ -2,6 +2,8 @@
 
 **Date:** 2026-11-27 · **Status:** approved design (owner), 2026-11-27. Branch `feat/mcp-connector`.
 
+**Amended:** the shipped departures from this text, the build rulings and the follow-ups are in [`2026-11-27-mcp-connector-decisions.md`](2026-11-27-mcp-connector-decisions.md); where they conflict, that doc wins.
+
 **Branching.** MCP builds on the unmerged tracking chain `fix/b2c-start-exact` (per-user lock
 `withUserLock`, `manual-sweep.ts`, `running-pieces.ts`, `AppDeps.replan`), and merges after it.
 `feat/mcp-connector` is rebased onto that chain; every code reference below is to the chain's
