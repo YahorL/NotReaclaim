@@ -6,7 +6,9 @@ approved spec). **Branch** `feat/mcp-connector`, complete at `125dcf8` (2026-11-
 
 This doc makes the build-time record durable. Its sources were the SDD ledger and the pre-flight
 scan, both in a git-ignored workspace. Every entry states its decision inline, so you don't
-need those files. Each one was checked against the code at `125dcf8`.
+need those files. **Section 1 was checked against the code at `125dcf8`.** Sections 2 and 3 are
+transcribed from the ledger and the pre-flight scan; only items tagged *(verified)* were
+re-checked in code.
 
 **Ids**
 - `P<n>` is a pre-flight task-pair row; `T<n>` (pre-flight) is a per-task row.
@@ -18,8 +20,8 @@ need those files. Each one was checked against the code at `125dcf8`.
 
 ## 1. Amendments to the approved spec
 
-Each row is a place where the shipped behavior departs from the spec's text. The spec text
-stays as approved; this table wins over it.
+Each row records where the shipped behavior departs from the spec's text. The spec text stays
+as approved. Rows marked **not a departure** were asked about and are kept for the record.
 
 | # | Ruling | Spec text | Shipped behavior | Why |
 |---|---|---|---|---|
@@ -38,7 +40,7 @@ stays as approved; this table wins over it.
 | A13 | T17-M2 | Sidecar on the compose network | There is a dedicated `mcp-edge` network with only the sidecar and Caddy on it. The server isn't reachable from the sidecar directly. | Narrower blast radius for the public node. Residual: S6. |
 | A14 | E4 | Endpoint `POST`/`GET`/`DELETE /mcp`; `/oauth/revoke` "if built" | `/oauth/revoke` is not built: no `revocation_endpoint`, not in `PUBLIC_PATHS` or Caddy. `GET` and `DELETE /mcp` answer 405 `Allow: POST` **after** the bearer check. | The stateless SDK transport has no SSE stream and no session. Revoke lives in Settings. |
 | A15 | T9-c1 | Token endpoint: "Every failure → 400 invalid_grant" | A DB or repo failure answers 500 `server_error` (no-store). Every client-side refusal is still `invalid_grant`. | Keeps a transient outage retryable instead of forcing re-auth. Caveat: a `createGrant` 500 still burns the code (D5). |
-| A16 | T9-c2 | "A code presented twice → revoke its grant" | A **malformed** replay (a missing field or wrong `resource`) is refused without revoking. A well-formed replay still revokes. | Validating before consuming stops a malformed first use from burning a legit code. |
+| A16 | T9-c2 | "A code presented twice → revoke its grant" | Requests are validated before the credential is consumed: a missing field (either grant) or a mismatched `resource` on **refresh** is refused without consuming or revoking. On the **code** grant a wrong `resource` is checked *after* redeem, so it burns the code, and a replay carrying it still revokes. | Validating before consuming stops a malformed first use from burning a legit credential. |
 | A17 | T8 ruling | Deny → `302 redirect_uri?error=access_denied&state` | The Deny redirect also carries `iss`. | RFC 9207 puts `iss` on error responses too. |
 | A18 | T7-c2 | Host gate: "when the request's host is the MCP host" | A request is public if it carries the ingress stamp, **or** `Host` names the public host, **or** any `X-Forwarded-Host` does. Names are compared canonically (case, trailing dot, default port). | Fails closed; a spoofed public host only 404s the spoofer. |
 | A19 | E7 / P23 | Topology `sidecar → server:3000`; client IP via "a narrow `trustProxy`" | The path is sidecar → `caddy:8081` → `server:3000`. There is **no `trustProxy`**: Caddy stamps `X-NotReclaim-Client-IP {client_ip}` (strict right-to-left XFF), and `MCP_CLIENT_IP_HEADER` names the header to read. | The spec allowed Caddy. A stamped single-value header can't be spoofed by a client-prepended XFF. |
@@ -103,6 +105,7 @@ task. *(inferred)* marks a cost the sources didn't record.
 - **T11 (pre-flight)** — The DST test expects seconds (`2026-03-08T03:30:00-04:00`); the board logic is ported into the server per spec, with a header naming the web source. — *A stalled task.*
 - **T12 (pre-flight)** — Cap `get_calendar` items (400) with `truncated`; a date-only `to` is inclusive. — *An oversized result or a confusing error.*
 - **T17 (pre-flight)** — Declare the `mcp-ts-state` volume. If Inspector's Path A fails on CORS, use Path B; add **no** CORS without an owner decision. — *Path A unverified locally.*
+- **T2, T3, T4, T16 (pre-flight)** — Apply P5 (T2); P9 and P10 (T3); P12 (T4); P3, P17 and P20 (T16). Nothing beyond those rows.
 - **No-change rows** — P1, P4, P8, P11, P13, P14, P16, P21, P26, P32, P35–P39, plus per-task rows T6, T13, T14 and T15: consistent as planned.
 
 **Build (ledger)**
@@ -144,20 +147,20 @@ task. *(inferred)* marks a cost the sources didn't record.
 
 ## 3. Follow-up tickets
 
-These are open at `125dcf8`. Items the final fix wave closed are left out. "(per ledger)" means
-the item wasn't re-verified in code for this doc.
+Transcribed from the ledger; open as of `125dcf8` per the ledger. Items the final fix wave
+closed are left out. Only items tagged *(verified)* were re-checked in code for this doc.
 
 **Security**
 - S1 — Web `/auth/google/callback` never validates OAuth state (`readState` returns `{}` when it's missing or invalid), which allows login-CSRF. With MCP public, `readState` also trusts any `JWT_SECRET` token with a top-level `st`. Require state, a purpose discriminator and cookie binding. *(owner note, pre-existing)*
-- S2 — Revoke a user's MCP grants when they unlink Google. MCP sign-in needs a linked Google id, but existing grants survive an unlink. *(added by the orchestrator; not in the ledger)*
-- S3 — Validate the `MCP_ALLOWED_REDIRECT_URIS` scheme (https, or loopback http). Today only "absolute URL" is checked.
+- S2 — Revoke a user's MCP grants when their Google link goes away or changes. MCP sign-in needs a linked Google id, but nothing touches existing grants when it changes. *(verified: there is no unlink route today, only `GET /auth/google/link`, which can re-link a different `googleId`; added by the orchestrator, not in the ledger)*
+- S3 — Validate the `MCP_ALLOWED_REDIRECT_URIS` scheme (https, or loopback http). Today only "absolute URL" is checked. *(verified)*
 - S4 — Config errors echo the raw URL, userinfo included. Client-host entries aren't validated.
 - S5 — Pin the exact CIMD `client_id` (e.g. `MCP_ALLOWED_CLIENT_IDS`) once the real one is logged (OQ2, A12).
 - S6 — Bind Caddy's `:8080` site to the default network only. Today the sidecar can still reach `caddy:8080` over `mcp-edge`, and only `serve.json` limits it.
 - S7 — Consent re-checks `tx.ru` but not `tx.rs` or the client host against live config. No CIMD in-flight dedupe or negative cache.
 - S8 — `client_name`: strip bidi and control characters; truncation can split a surrogate pair.
 - S9 — Revoke-vs-rotate race leaves inert tokens (serialize via a grant row lock). The `createGrant` code-link update is unconditional and should be conditional.
-- S10 — The flag-off `basic404` still logs the full URL. Install the root not-found handler unconditionally.
+- S10 — The flag-off `basic404` still logs the full URL. Install the root not-found handler unconditionally. *(verified: `setNotFoundHandler` is only in `public-surface.ts`)*
 - S11 — `replyEarly` destroys the socket on any `Upgrade` header; check for websocket specifically.
 - S12 — Missing `Cache-Control: no-store` on the gate 404 and the root-hook 429 for `/oauth/token`.
 - S13 — Logging: distinct warn reasons for a missing, unparseable or outside IP; `endpoint.ts` error logs as `{errName, errCode}` plus SDK `onerror`; `defineTool` logs via the app logger (no reqId); sample the flood logs (about 4 lines per rejected request).
@@ -178,19 +181,19 @@ the item wasn't re-verified in code for this doc.
 
 **UI**
 - U1 — Any Settings child calling `useSettingsQuery`/`useTimezone` loops on the first-time-setup 404 path. Fix with `retryOnMount:false` or similar. *(owner note, pre-existing)*
-- U2 — Connected apps lists only non-revoked grants and doesn't show expiry. Show expired grants (refresh idle > 30 d) distinctly. *(added by the orchestrator; not in the ledger)*
+- U2 — Connected apps lists every grant with `revokedAt: null`, so a grant whose refresh token expired (idle > 30 d) still looks connected. Show expired grants distinctly, or hide them. *(verified in `oauth-repository.ts`; added by the orchestrator, not in the ledger)*
 - U3 — A revoke 404 doesn't refetch the list, and a concurrent revoke's error can be lost (per-call mutate callbacks).
 - U4 — A long unbroken client name overflows the confirm span at 390 px (`min-w-0 break-words`).
 - U5 — Minor polish: the PILL is a copy of the HabitRow pill; `queryKeys.connectedApps` naming.
 
 **Tests**
-- T-1 — Missing tests: a 404-on-unpin test (T1 M2, per ledger); HEAD/OPTIONS gate; stamped absolute-form → gate 404; the test fake's `mcp` override doesn't re-derive resource/publicHost.
-- T-2 — OAuth: pin the exact `generateAuthUrl` options with `toEqual`; verifyIdToken-rejection propagation; malformed replay of an already-used credential; 500-path log hygiene; the Pragma header; limiter bodies `{error:'invalid_request'}`; the misnamed "CIMD fetch failure" test; readTx vs web state; consent 415/413 return JSON.
-- T-3 — Bearer edge cases: lowercase scheme, duplicate headers, OPTIONS/HEAD, close cleanup, browser legs from an outside IP. The P22a test asserts scope only on the first line.
-- T-4 — Time: fall-overlap (later offset); negative priority; the invalid-date message under `reject` (check `isValid` first); `T24:00` rollover; same-column append fixtures.
-- T-5 — Tools: SDK input-schema rejection over transport (archived, 0/1.5/10081 minutes); ambiguous category; `update_task` with a foreign category; `get_calendar`/`list_tasks` cross-user; the habitId `unscheduled` branch; registration asserts `inputSchema`; budget tests measure wire text; no fractional-midpoint board test; post-write `not_found` on concurrent delete; a DST test for the block tools; calendar-event id as `blockId`; unpin when the block becomes Started while queued; `pin_task` with `start == now`.
-- T-6 — Web: prove the newest-first order of connected apps (same `createdAt` today).
-- T-7 — Test title "drops the query string on /oauth/*, /auth/google/callback and /mcp only" (`public-surface.test.ts:378`) is stale now that `/mcp/` and `/ws?token=` are covered.
+- Test-1 — Missing tests: a 404-on-unpin test (T1 M2); HEAD/OPTIONS gate; stamped absolute-form → gate 404; the test fake's `mcp` override doesn't re-derive resource/publicHost.
+- Test-2 — OAuth: pin the exact `generateAuthUrl` options with `toEqual`; verifyIdToken-rejection propagation; malformed replay of an already-used credential; 500-path log hygiene; the Pragma header; limiter bodies `{error:'invalid_request'}`; the misnamed "CIMD fetch failure" test; readTx vs web state; consent 415/413 return JSON.
+- Test-3 — Bearer edge cases: lowercase scheme, duplicate headers, OPTIONS/HEAD, close cleanup, browser legs from an outside IP. The P22a test asserts scope only on the first line.
+- Test-4 — Time: fall-overlap (later offset); negative priority; the invalid-date message under `reject` (check `isValid` first); `T24:00` rollover; same-column append fixtures.
+- Test-5 — Tools: SDK input-schema rejection over transport (archived, 0/1.5/10081 minutes); ambiguous category; `update_task` with a foreign category; `get_calendar`/`list_tasks` cross-user; the habitId `unscheduled` branch; registration asserts `inputSchema`; budget tests measure wire text; no fractional-midpoint board test; post-write `not_found` on concurrent delete; a DST test for the block tools; calendar-event id as `blockId`; unpin when the block becomes Started while queued; `pin_task` with `start == now`.
+- Test-6 — Web: prove the newest-first order of connected apps (same `createdAt` today).
+- Test-7 — Test title "drops the query string on /oauth/*, /auth/google/callback and /mcp only" (`public-surface.test.ts:378`) is stale now that `/mcp/` and `/ws?token=` are covered.
 
 **Code hygiene**
 - H1 — Subtask routes take an unused `afterMutation` (could `Pick<ServiceContext,'deps'>`); comment the `built.deps` shallow copy; the route-local `announceBlockWrite` alias.
@@ -201,7 +204,7 @@ the item wasn't re-verified in code for this doc.
 
 **Docs**
 - Doc-1 — `docs/deploy/mcp-connector.md` ~:432 ("check the host, the scheme, and that there's no path"): a wrong scheme or a path fails **startup**; it isn't a mismatch.
-- Doc-2 — The `docker/Caddyfile` `:8081` comment "reachable only from mcp-ingress" is stale (see S6).
+- Doc-2 — The `docker/Caddyfile` `:8081` comment "reachable only from mcp-ingress" is stale (the reviewer's final-re-review nit).
 - Doc-3 — With `MCP_CLIENT_IP_HEADER` set, header-less requests get 403 (A20). Make sure the troubleshooting doc says so. The doc names only `/%6Dcp` as an encoded alias; add `/oauth%2Ftoken`.
 - Doc-4 — Document that loopback http redirect URIs mean only `localhost`/`127.0.0.1`. Document orphan-unpin ignoring the time fields (T1 M1).
 
