@@ -15,18 +15,16 @@ export type RotateResult =
 
 type TokenPair = { access: TokenInput & { resource: string }; refresh: TokenInput };
 
-function createTokens(tx: Prisma.TransactionClient, grantId: string, { access, refresh }: TokenPair) {
-  return Promise.all([
-    tx.oAuthAccessToken.create({ data: { ...access, grantId } }),
-    tx.oAuthRefreshToken.create({ data: { ...refresh, grantId } }),
-  ]);
+// Sequential awaits, never Promise.all: an interactive transaction runs on one connection, and
+// Prisma does not support concurrent queries on it.
+async function createTokens(tx: Prisma.TransactionClient, grantId: string, { access, refresh }: TokenPair): Promise<void> {
+  await tx.oAuthAccessToken.create({ data: { ...access, grantId } });
+  await tx.oAuthRefreshToken.create({ data: { ...refresh, grantId } });
 }
 
-function deleteTokens(tx: Prisma.TransactionClient, grantId: string) {
-  return Promise.all([
-    tx.oAuthAccessToken.deleteMany({ where: { grantId } }),
-    tx.oAuthRefreshToken.deleteMany({ where: { grantId } }),
-  ]);
+async function deleteTokens(tx: Prisma.TransactionClient, grantId: string): Promise<void> {
+  await tx.oAuthAccessToken.deleteMany({ where: { grantId } });
+  await tx.oAuthRefreshToken.deleteMany({ where: { grantId } });
 }
 
 export function createOAuthRepository(prisma: PrismaClient) {
