@@ -1,6 +1,11 @@
 # NotReclaim — MCP connector for Claude Duet
 
-**Date:** 2026-11-27 · **Status:** approved design (owner). Branch `feat/mcp-connector`.
+**Date:** 2026-11-27 · **Status:** approved design (owner), 2026-11-27. Branch `feat/mcp-connector`.
+
+**Branching.** MCP builds on the unmerged tracking chain `fix/b2c-start-exact` (per-user lock
+`withUserLock`, `manual-sweep.ts`, `running-pieces.ts`, `AppDeps.replan`), and merges after it.
+`feat/mcp-connector` is rebased onto that chain; every code reference below is to the chain's
+code.
 
 ## Intent & why
 
@@ -23,8 +28,8 @@ accepts that the MCP endpoint is publicly reachable; the rest of the app stays
 
 **Goals**
 - A remote MCP server (Streamable HTTP + OAuth) that claude.ai accepts as a custom connector.
-- Tools run the same validation, ownership checks, replan and WS fan-out as the HTTP routes. An
-  MCP write behaves like a web write, and an open planner updates live.
+- Tools run the same validation, ownership checks, per-user lock, replan and WS fan-out as the
+  HTTP routes. An MCP write behaves like a web write, and an open planner updates live.
 - Each grant can be revoked from Settings, with immediate effect.
 
 **Non-goals** (easy to add later)
@@ -65,7 +70,8 @@ support article 11175166):
   - Requests are form-urlencoded, with a 10 s timeout (30 s for refresh).
   - A failed refresh returns `invalid_grant`.
   - Refresh tokens rotate.
-- **Anthropic egress.** `160.79.104.0/21` and `153.61.208.0/20`.
+- **Anthropic egress.** `160.79.104.0/21` (the connector docs' range). The Claude API IP page
+  also lists `153.61.208.0/20`; it is not used here.
 
 **Deploy today**
 - `docker-compose.yml` runs `db`, `server` (`expose: 3000`) and `caddy`. Caddy listens on
@@ -79,7 +85,7 @@ support article 11175166):
 
 | Axis | Option | Trade-off | Decision |
 |---|---|---|---|
-| Where MCP runs | **A: inside the Fastify server** | Reuses route validation, `assertOwnCategory`, owner-scoped repos, `afterMutation` → serialised replan (`replan-router.ts`) → WS events. One process. | **Picked** |
+| Where MCP runs | **A: inside the Fastify server** | Reuses route validation, `assertOwnCategory`, owner-scoped repos, the in-process `withUserLock`, `afterMutation` → serialised replan (`replan-router.ts`) → WS events. One process. | **Picked** |
 | | B: separate service calling the API | It must hold a **30-day web session JWT** (`auth/token.ts`): a long-lived, full-power credential in a second internet-facing process. | Rejected |
 | Ingress | **1: second Tailscale node** (compose sidecar, own hostname, Funnel :443, path-allowlisted) | Separates the public surface by host and network. Needs a tagged key and a Funnel ACL. | **Picked** |
 | | Funnel on the existing node | Funnel is per node and port, so it would publish the whole app. | Rejected |
@@ -87,7 +93,7 @@ support article 11175166):
 | Public sign-in | **Google only** | No password-guessing surface; the owner already uses Google. | **Picked** |
 | | Password form | A brute-force target on a public host. | Rejected |
 
-## Risks / findings (from reading the code)
+## Risks / findings (from reading the chain's code)
 
 1. **Latent token-confusion hazard.**
    - `sessionUserId` (`packages/server/src/auth/token.ts`) accepts **any** `JWT_SECRET`-signed
@@ -111,22 +117,29 @@ support article 11175166):
    - can create users.
 
    The MCP callback uses `users.findByGoogleId` **only** and ignores `REGISTRATION_MODE`.
-4. **Unpinning a manually pinned block orphans it.** This comes from reading `apply.ts`,
-   `assemble.ts` and `detect-drift.ts`; it has not been reproduced.
+4. **Unpinning a manually pinned block orphans it — still holds on the chain.** From reading
+   `core/apply.ts`, `core/assemble.ts`, `core/spent.ts` and `google/detect-drift.ts`; not yet
+   reproduced. The chain's "orphan" handling in `apply.ts` is about Google events of failed
+   writes, not this.
    - `POST /schedule` creates a `{pinned:true}` row with **no `engineKey`**.
    - Pinned rows can also lose their key: `apply.ts` releases it to a reissued placement, and
      `detectDrift` sets `engineKey: null` when it pins a Google-moved block.
-   - `applyDesiredSchedule` only diffs or sweeps keyed unpinned rows. `assemble.ts` treats only
-     pinned rows as busy. `detectDrift` removes a row only when its Google event is gone.
-   - So after `PATCH {pinned:false}` an unkeyed row persists forever, and so does its Google
-     event. The engine places the task's time again, which double-shows it.
-   - The web Unpin button (`WeekGrid.tsx` `onUnpin`) appears to have this bug today.
-   - → `unpin_block` handles this case itself (see the tools table); open question 1 covers a
-     fix for both.
+   - `applyDesiredSchedule` detaches pinned and frozen (`isFrozenTaskRow`) rows and diffs or
+     sweeps only **keyed** unpinned rows; `mirrorPinnedBlocks` pushes only pinned rows.
+     `assemble.ts` treats only pinned or frozen rows as busy. `detectDrift` removes a row only
+     when its Google event is gone.
+   - So after `PATCH {pinned:false}` an unkeyed, not-yet-begun row and its Google event stay
+     untouched, and the engine places the task's time again, which double-shows it. In
+     automatic tracking it gets worse once its start passes: it becomes a frozen row, so it is
+     busy and then counts as spent next to the re-placed piece.
+   - The web Unpin (`WeekGrid.tsx` and the drawer in `Planner.tsx`, both `PATCH {pinned:false}`)
+     has this bug today.
+   - → Fixed for web and MCP alike (owner decision, see "Unpin fix").
 5. **Some reads write.**
    - `GET /tasks` purges completed tasks older than 30 days.
-   - `GET /schedule` in manual mode (`requireStartToTrack`) deletes blocks and their Google
-     events.
+   - `GET /schedule` in manual mode (`requireStartToTrack`) runs `discardUnstartedPastBlocks`
+     (`manual-sweep.ts`), which deletes un-started past task blocks and their Google events
+     under the user lock (history from before `requireStartSince` is kept).
    - → MCP read tools read repos directly, so `readOnlyHint` stays true.
 6. **Plumbing gaps.**
    - There is no form-urlencoded parser and no cookie plugin (`packages/server/package.json`;
@@ -135,11 +148,30 @@ support article 11175166):
      and the Anthropic IP allowlist are meaningless until client-IP forwarding through Funnel
      is verified.**
 7. **The block routes are loose.**
-   - `PATCH /schedule/:id` accepts habit and event blocks, and checks start < end only when
-     both are sent.
+   - `PATCH /schedule/:id` is a blind `update` under the lock: it accepts habit blocks, and
+     checks start < end only when both are sent.
    - `POST /schedule` checks neither task status nor past times; the ledger has an open
      "past-slot block creation silently vanishes" bug.
-   - → MCP tools validate more strictly.
+   - → MCP tools validate more strictly, from a fresh read inside the locked section.
+8. **The per-user lock (new with the chain).** `AppDeps.withUserLock` (`user-lock.ts`; design in
+   `2026-11-25-lost-edits-per-user-lock-design.md`) is an in-process FIFO mutex, **not
+   re-entrant**. A replan holds it around compute + apply (`reconcile`/`planLocally` via
+   `exclusive`, `server.ts`).
+   - Every block route runs its read-modify-write under it. Google token lookups happen
+     outside it; `DELETE /schedule/:id` peeks, prefetches the token, re-reads under the lock
+     and retries once on `needs-token`.
+   - Task routes: `POST` and `DELETE /tasks` take no lock. `PATCH /tasks/:id` takes it through
+     `endTaskRunningPieces` when the status becomes completed, backlog or archived (it ends
+     the task's running pieces, `running-pieces.ts`).
+   - Rule: **never await a replan while holding it** — the replan takes the same lock, so it
+     deadlocks.
+   - → Every MCP tool that writes blocks (`pin_task`, `move_block`, `unpin_block`) or changes
+     a status that leaves the plan (`update_task`, `complete_task`, `move_task_on_board` to
+     backlog) runs the same locked section as its route, and calls `afterMutation` only after
+     the section returns. A block can vanish while a call waits for the lock (404): the tool
+     says so and points to `get_calendar`.
+   - `delete_task` inherits the open bug "task deletes orphan Google events" (lost-edits spec);
+     not fixed here.
 
 ## Design
 
@@ -290,16 +322,28 @@ Annotations: **R** = readOnlyHint, **D** = destructiveHint, **I** = idempotentHi
 |---|---|---|---|
 | `list_tasks` (R) | `status?: active\|backlog\|completed\|all` (active = pending+scheduled), `limit?` | id, title, priority label, status, duration/spent/left min, dueBy, notBefore, category, subtasks, board position, next stored block | `tasks.listByUser` + `computeSpentMs` (like `attachSpent`, `task-routes.ts`). **No purge.** |
 | `get_task` (R) | `taskId` | the above plus the task's upcoming blocks | `tasks.findById` + `scheduledBlocks.listByUserInRange` |
-| `get_calendar` (R) | `from?`, `to?` (default: local today 00:00 → +7 d; max ≈31 d) | time-sorted task blocks (`pinned`, `started`), habit blocks, Google/app events, blocked time; `unscheduled` warnings | block and event repos' `listByUserInRange`; warnings from `computeDesiredSchedule(...).unscheduled` (as `/schedule/preview`). **No discard sweep:** rows it would discard are filtered, not deleted. |
+| `get_calendar` (R) | `from?`, `to?` (default: local today 00:00 → +7 d; max ≈31 d) | time-sorted task blocks (`pinned`, `started`), habit blocks, Google/app events, blocked time; `unscheduled` warnings | block and event repos' `listByUserInRange`; warnings from `computeDesiredSchedule(...).unscheduled` (as `/schedule/preview`). **No discard sweep:** rows `discardUnstartedPastBlocks` would delete are filtered with core's `isDiscardableUnstarted`, not deleted. |
 | `create_task` | `title`, `durationMinutes`, `priority?` (default low = 4, like the web), `dueBy?` (omitted = no deadline), `notBefore?`, `category?` (name or id), `split?` (default true → `settings.defaultMin/MaxChunkMs`; false → min = max = duration, per `taskForm.ts`), optional chunk minutes | task | `POST /tasks` path (`createTaskSchema`, `assertOwnCategory`, `afterMutation`) |
-| `update_task` (I) | `taskId` + any of title, durationMinutes, priority, dueBy/notBefore/category (null clears), chunk minutes, `status?: pending\|backlog\|completed` | task | `PATCH /tasks/:id` path (merged chunk-order check, `completedAt`) |
+| `update_task` (I) | `taskId` + any of title, durationMinutes, priority, dueBy/notBefore/category (null clears), chunk minutes, `status?: pending\|backlog\|completed` | task | `PATCH /tasks/:id` path (merged chunk-order check, `completedAt`, `endTaskRunningPieces` under the lock when the status leaves the plan) |
 | `complete_task` (I) | `taskId` | task | `PATCH /tasks/:id {status:'completed'}` |
 | `delete_task` (D) | `taskId` | `{deleted}` | `DELETE /tasks/:id` path |
 | `add_subtask` / `update_subtask` (I) / `delete_subtask` (D) | `taskId`+`title` / `subtaskId`+`title?`+`done?` / `subtaskId` | subtask | `subtask-routes.ts` paths (no replan; `task.changed`) |
 | `move_task_on_board` (I) | `taskId`, `column: critical\|high\|medium\|low\|backlog`, `position` (1-based, clamped) or `before`/`after` a taskId | task + new column order | Port of `taskMovePatch` + `insertionSortOrder` + `sortBucket` (`web/.../priorities/boardDnd.ts`, `priorityBucket.ts`) into core/server, tested against `boardDnd.test.ts` fixtures. Columns hold active tasks by bucket; backlog = `status:'backlog'`. Result goes through the `PATCH /tasks/:id` path. A no-op move doesn't write, since every PATCH replans. |
-| `pin_task` | `taskId`, `start`, `durationMinutes?` (default task `durationMs`, ≥15 min, like `pinnedBlockTimes` in `scheduleDrop.ts`) | block | `POST /schedule` path. Rejects `start < now` and completed/archived tasks. |
-| `move_block` (I) | `blockId`, `start`, `end?` (default: keep length) | block | `PATCH /schedule/:id {startsAt, endsAt, pinned:true}`, exactly a drag commit (`InteractiveBlock.tsx`). **Task blocks only.** Always sends both ends; rejects end ≤ start and end ≤ now. |
-| `unpin_block` (I) | `blockId` | `{mode}` | Task blocks only; started blocks rejected. **Keyed** (`engineKey != null`): `PATCH {pinned:false}`. **Unkeyed** (finding 4): delete via the `DELETE /schedule/:id` path (including the Google delete), **then call `afterMutation`**, since that route doesn't replan. |
+| `pin_task` | `taskId`, `start`, `durationMinutes?` (default: the task's **remaining** time, `durationMs − spentMs`, floor 15 min) | block | `POST /schedule` path (create under `withUserLock`). Rejects `start < now`, completed/archived tasks, and — when `durationMinutes` is omitted — remaining ≤ 0, with a message asking for an explicit `durationMinutes`. The default differs on purpose from the web drag (full `durationMs`, `pinnedBlockTimes` in `scheduleDrop.ts`): an agent pinning "the task" means the rest of it (builder's/orchestrator's call). |
+| `move_block` (I) | `blockId`, `start`, `end?` (default: keep length) | block | `PATCH /schedule/:id {startsAt, endsAt, pinned:true}`, exactly a drag commit (`InteractiveBlock.tsx`). Read, check and write in one locked section (like `timerRoute`). **Task blocks only.** Always sends both ends; rejects end ≤ start and end ≤ now. |
+| `unpin_block` (I) | `blockId` | `{mode: unpinned\|removed}` | Task blocks only; started blocks rejected. The shared `PATCH /schedule/:id {pinned:false}` path, which includes the Unpin fix below. |
+
+### Unpin fix (web + MCP; owner decision)
+
+In `PATCH /schedule/:id`, when the body sets `pinned:false` and the row, re-read **under the
+lock**, is a task block with `engineKey == null`, `startedAt == null` and `startsAt > now`,
+delete it with its Google event instead of updating it. Follow the `DELETE /schedule/:id`
+pattern (peek, prefetch the token outside the lock, re-read under it, retry once on
+`needs-token`), then call `afterMutation` after the lock is released so the engine re-places
+the time. Every other unpin stays a plain update: apply reclaims a keyed row, and in automatic
+tracking a begun row is frozen history whose finished part is spent time. The builder settles
+the response for the deleted case (the web's optimistic update must cope) and **reproduces the
+bug with a failing test first**.
 
 ### Settings → "Connected apps" (tailnet-only)
 
@@ -322,7 +366,7 @@ Validated in `packages/server/src/config.ts`:
 | `MCP_PUBLIC_URL` | e.g. `https://notreclaim-mcp.<tailnet>.ts.net`. Unset → feature off. Resource = `…/mcp`; Google callback = `…/oauth/google/callback`. |
 | `MCP_ALLOWED_CLIENT_HOSTS` | CIMD host allowlist; default `claude.ai`. |
 | `MCP_ALLOWED_REDIRECT_URIS` | Exact allowlist; default `https://claude.ai/api/mcp/auth_callback`. |
-| `MCP_IP_ALLOWLIST` | Optional CIDRs for `/mcp` + `/oauth/token`; default the Anthropic ranges, active **only** if client-IP forwarding is verified. Never applied to `/oauth/authorize`, `/oauth/google/callback` or `/oauth/consent`, which come from the owner's browser. |
+| `MCP_IP_ALLOWLIST` | Optional CIDRs for `/mcp` + `/oauth/token`; default `160.79.104.0/21`, active **only** if client-IP forwarding is verified. Never applied to `/oauth/authorize`, `/oauth/google/callback` or `/oauth/consent`, which come from the owner's browser. |
 | `TS_AUTHKEY_MCP` | Sidecar auth key (`.env`). |
 
 ### Owner one-time setup
@@ -340,7 +384,7 @@ Document these steps in `docs/deploy/mcp-connector.md`.
    - `/tasks` and `/` return 404.
 5. **claude.ai.** Go to Settings → Connectors → Add custom connector.
    - URL: `https://notreclaim-mcp.<tailnet>.ts.net/mcp`.
-   - Leave Advanced empty.
+   - Leave Advanced empty (unless the open question 2 fallback is needed).
    - Connect → Google → Approve.
    - Enable the connector for Duet.
 6. **Confirm** the grant shows under Settings → Connected apps.
@@ -390,11 +434,15 @@ Document these steps in `docs/deploy/mcp-connector.md`.
 - **Revoke:** revoking a grant kills its access token immediately.
 
 **Tools:**
-- Each tool makes the same repo calls and `afterMutation`/event emissions as its route.
+- Each tool makes the same repo calls, `withUserLock` sections and `afterMutation`/event
+  emissions as its route; `afterMutation` is never called inside the lock.
 - Read tools never purge or delete.
 - `move_task_on_board` passes the `boardDnd.test.ts` fixtures.
-- `unpin_block` covers both its keyed and unkeyed branches.
-- The `pin_task`/`move_block` rejections are covered.
+- Unpin fix: first a failing route test (unpinning an unkeyed, not-begun task block leaves the
+  row and its event after a replan); then the row and event go and the replan runs after
+  release; keyed, begun (automatic tracking) and started blocks stay plain unpins.
+  `unpin_block` covers both modes.
+- The `pin_task` (incl. remaining ≤ 0) and `move_block` rejections are covered.
 - Time parsing works with and without an offset in a non-UTC zone.
 
 **Live checks:**
@@ -413,16 +461,19 @@ Document these steps in `docs/deploy/mcp-connector.md`.
   SDK's Express auth router doesn't fit Fastify, so hand-write the AS.
 - **How tools reuse route code.** Recommended: extract the route bodies into service functions
   (e.g. `packages/server/src/services/tasks.ts`, taking `(deps, userId, input,
-  afterMutation)`). Routes and MCP become thin callers, and the existing route tests stay green
+  afterMutation)`). The services own the routes' locked sections and `needs-token` retries,
+  moved unchanged. Routes and MCP become thin callers, and the existing route tests stay green
   and unchanged.
   - The alternative, `app.inject` with an internally minted short-lived session JWT, changes no
     routes.
   - But it hands MCP callers web credentials (blurring the token boundary), inherits the reads
     that write, and maps errors through HTTP codes.
 - **Awaiting the replan.** Recommended: let `afterMutation` (currently `void`, `app.ts`) return
-  its replan promise. Write tools await it with a bound of about 8 s, then append the task's
-  placement. A timeout still reports success. Replans are serialised and coalesced per user
-  (`replan-queue.ts`).
+  the `replanAfterMutation` promise (it never rejects; errors are logged). A write tool awaits
+  it, bounded at about 8 s, **only after its locked section has returned** — the replan takes
+  the same non-re-entrant lock — then appends the task's placement. A timeout still reports
+  success. Replans are serialised and coalesced per user (`serialisePerUser`,
+  `replan-queue.ts`).
 - **Token details.** Format (opaque recommended), TTLs, table names (e.g. `OAuthGrant`,
   `OAuthAuthCode`, `OAuthAccessToken`, `OAuthRefreshToken`), and pending-authorization storage
   (a signed tx plus cookie recommended, or a DB row).
@@ -440,16 +491,14 @@ Document these steps in `docs/deploy/mcp-connector.md`.
   `trustProxy` and enable `MCP_IP_ALLOWLIST`. If not, skip it and document why.
 - **Remaining details.** Exact env names, instruction text, and list caps.
 
-## Open questions
+## Open questions & decisions
 
-1. **Fix finding 4 for the web too?** The clean fix is in `PATCH /schedule/:id`: when
-   `pinned:false` is set on an unkeyed task block, delete it (with its Google event) and
-   replan. It changes web Unpin behaviour, so the owner should approve it separately. Until
-   then `unpin_block` handles the case itself.
-2. **Claude's exact CIMD `client_id` URL** is unknown beyond its claude.ai host. Log the first
-   real request and pin the allowlist to it. If Claude never uses CIMD here, the fallback is a
-   static pre-registered public client entered in the connector's Advanced settings, used only
-   if needed.
-3. **What should `pin_task` default to?** The task's *remaining* time
-   (`durationMs − spentMs`), or `durationMs`? The web drag uses `durationMs`, and this spec
-   mirrors it.
+1. **Resolved (owner): fix finding 4 for the web too.** In scope; see "Unpin fix".
+   `unpin_block` uses the shared path.
+2. **Open (builder verification): Claude's exact CIMD `client_id` URL** is unknown beyond its
+   claude.ai host. Log the first real request and pin the allowlist to it. Fallback if Claude
+   never uses CIMD here: a client ID entered in the connector's Advanced settings is used as a
+   public client (confirmed in Anthropic's support docs); the AS then also accepts that static
+   `client_id`, with the same redirect allowlist and PKCE.
+3. **Resolved (builder's/orchestrator's call): `pin_task` defaults to the remaining time**
+   (`durationMs − spentMs`, floor 15 min; remaining ≤ 0 is rejected). See the tools table.
