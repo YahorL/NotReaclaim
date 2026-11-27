@@ -9,6 +9,7 @@ import { authorizationServerMetadata, protectedResourceMetadata } from './metada
 import { createRateLimiter } from './rate-limit.js';
 import { createCimdResolver } from './oauth/cimd.js';
 import { registerAuthorizeRoutes } from './oauth/authorize-routes.js';
+import { registerTokenRoute } from './oauth/token-route.js';
 
 const OAUTH_WINDOW_MS = 60_000;
 /**
@@ -103,6 +104,7 @@ export function registerPublicSurface(app: FastifyInstance, deps: AppDeps & { mc
     scope.get('/.well-known/oauth-authorization-server', async () => asMetadata);
 
     registerAuthorizeRoutes(scope, deps, config, cimdResolver);
-    // Tasks 9–10 register the token and /mcp routes here.
+    registerTokenRoute(scope, deps, config);
+    // Task 10 registers the /mcp route here.
   });
 }

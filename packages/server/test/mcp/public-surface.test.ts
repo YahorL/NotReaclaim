@@ -52,6 +52,10 @@ describe('MCP public surface', () => {
       expect((await app.inject({ method: 'GET', url })).statusCode, url).toBe(404);
     }
     expect((await app.inject({ method: 'POST', url: '/oauth/consent', payload: { decision: 'approve' } })).statusCode).toBe(404);
+    expect((await app.inject({
+      method: 'POST', url: '/oauth/token', payload: 'grant_type=refresh_token&refresh_token=x&client_id=y',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    })).statusCode).toBe(404);
     for (const headers of [{ 'x-notreclaim-surface': 'public' }, { host: PUBLIC_HOST }]) {
       expect((await app.inject({ method: 'GET', url: '/tasks', headers })).statusCode).toBe(401);
     }
@@ -217,7 +221,8 @@ describe('MCP public surface', () => {
   it('flooding /oauth/token past 120 a minute never yields a 429 from the global key', async () => {
     const { app } = buildTestApp({ mcp: true });
     for (let i = 0; i < 200; i++) {
-      expect((await app.inject({ method: 'POST', url: '/oauth/token', headers: { 'x-notreclaim-surface': 'public' } })).statusCode).toBe(404);
+      // The route answers (an empty body is invalid_request), so the limiter let it through.
+      expect((await app.inject({ method: 'POST', url: '/oauth/token', headers: { 'x-notreclaim-surface': 'public' } })).statusCode).toBe(400);
     }
     // ...and spent none of the browser legs' ceiling.
     expect((await app.inject({ method: 'GET', url: '/oauth/authorize' })).statusCode).toBe(400);
@@ -278,7 +283,7 @@ describe('MCP public surface', () => {
   it('without a client-IP header there is no per-IP limit', async () => {
     const { app } = buildTestApp({ mcp: true });
     for (let i = 0; i < 31; i++) {
-      expect((await app.inject({ method: 'POST', url: '/oauth/token', headers: { 'x-forwarded-for': '203.0.113.7' } })).statusCode).toBe(404);
+      expect((await app.inject({ method: 'POST', url: '/oauth/token', headers: { 'x-forwarded-for': '203.0.113.7' } })).statusCode).toBe(400);
     }
   });
 
