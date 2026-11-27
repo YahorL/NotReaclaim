@@ -178,6 +178,51 @@ describe('block services', () => {
       expect(h.probe.heldAtReplan).toEqual([0]);
     });
 
+    it('updateBlock: a patch function that unpins an orphan mirrored while it waited lets go, fetches a token and retries once', async () => {
+      const getAccessToken = vi.fn(async () => 'at');
+      const deleteEvent = vi.fn(async () => {});
+      // Unmirrored at the peek: no token fetched up front.
+      const h = setup({ blocks: [blockRow()], getAccessToken, deleteEvent });
+      const { open, held } = h.holdLock();
+      const pending = updateBlock(h.ctx, 'u1', 'b1', () => ({ pinned: false }));
+      await vi.waitFor(() => expect(h.calls).toEqual(['lock']));
+      expect(getAccessToken).not.toHaveBeenCalled();
+      // First reconcile after linking Google: the replan mirrors the row while the update waits.
+      await h.scheduledBlocks.update('u1', 'b1', { googleEventId: 'ev-new', googleCalendarId: 'cal' });
+      open();
+      await held;
+      const { result, replan } = await pending;
+
+      expect(result).toEqual({ kind: 'removed', id: 'b1' });
+      expect(h.calls).toEqual(['lock', 'lock']);
+      expect(getAccessToken).toHaveBeenCalledTimes(1);
+      expect(deleteEvent).toHaveBeenCalledWith('at', 'cal', 'ev-new');
+      expect(await h.row('b1')).toBeNull();
+      expect(dataChanged(h.emitted)).toEqual([SCHEDULE_AND_TASKS]);
+      await replan;
+      expect(h.probe.heldAtReplan).toEqual([0]);
+    });
+
+    it.each([
+      ['begun', { startsAt: iso('07:30'), endsAt: iso('08:30') }],
+      ['Started', { startedAt: iso('07:55') }],
+    ] as const)('updateBlock: a patch function that unpins a %s mirrored row updates it, never removes it', async (_name, over) => {
+      const getAccessToken = vi.fn(async () => 'at');
+      const deleteEvent = vi.fn(async () => {});
+      const h = setup({ blocks: [blockRow({ googleEventId: 'ev1', googleCalendarId: 'cal', ...over })], getAccessToken, deleteEvent });
+      const remove = vi.spyOn(h.scheduledBlocks, 'delete');
+      const { result, replan } = await updateBlock(h.ctx, 'u1', 'b1', () => ({ pinned: false }));
+
+      expect(result).toEqual({ kind: 'updated', block: expect.objectContaining({ id: 'b1', pinned: false }) });
+      expect(await h.row('b1')).toMatchObject({ pinned: false, googleEventId: 'ev1' });
+      expect(remove).not.toHaveBeenCalled();
+      expect(getAccessToken).not.toHaveBeenCalled();
+      expect(deleteEvent).not.toHaveBeenCalled();
+      expect(h.calls).toEqual(['lock']);
+      await replan;
+      expect(h.probe.heldAtReplan).toEqual([0]);
+    });
+
     it('updateBlock: a patch function that moves a mirrored orphan never looks up a token', async () => {
       const getAccessToken = vi.fn(async () => 'at');
       const h = setup({ blocks: [blockRow({ googleEventId: 'ev1', googleCalendarId: 'cal' })], getAccessToken });

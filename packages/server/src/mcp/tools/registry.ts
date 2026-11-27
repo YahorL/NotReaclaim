@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolContext } from '../context.js';
+import { registerBlockTools } from './blocks.js';
 import { registerBoardTools } from './board.js';
 import { registerReadTools } from './read.js';
 import { registerTaskTools } from './tasks.js';
@@ -12,4 +13,5 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
   registerReadTools(server, ctx);
   registerTaskTools(server, ctx);
   registerBoardTools(server, ctx);
+  registerBlockTools(server, ctx);
 }

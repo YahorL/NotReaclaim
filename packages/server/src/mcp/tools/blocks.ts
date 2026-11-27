@@ -1,0 +1,233 @@
+/**
+ * The block tools: how an agent moves a task in time. Each runs the matching `/schedule` route's
+ * locked section through the shared block service (services/blocks.ts) — pin is `POST /schedule`,
+ * move is a drag commit `PATCH /schedule/:id {startsAt, endsAt, pinned: true}`, unpin is
+ * `PATCH /schedule/:id {pinned: false}` with its Unpin fix — but checks more strictly than the
+ * routes, on the rows as read under the lock: task blocks only, nothing ending in the past, start
+ * before end, no pinning a finished task. Only after the service has returned (the lock released)
+ * does a tool wait, bounded, for the replan and read the task's placement back.
+ */
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import { NotFoundError, type ScheduledBlock, type Settings, type Task } from '@notreclaim/db';
+import { BadRequestError } from '../../errors.js';
+import { createPinnedBlock, updateBlock, type BlockPatch, type UpdateBlockResult } from '../../services/blocks.js';
+import { withSpent } from '../../services/tasks.js';
+import type { ToolContext } from '../context.js';
+import { formatTime, parseUserTime } from '../time.js';
+import { toBlockView, type BlockView } from '../views.js';
+import { defineTool } from './define.js';
+import { requireSettings, zoneOf } from './read.js';
+import { awaitReplan, MAX_DURATION_MINUTES, placementFor } from './tasks.js';
+
+const MINUTE_MS = 60_000;
+/** The shortest block `pin_task` places by default, however little of the task is left. */
+const MIN_DEFAULT_PIN_MS = 15 * MINUTE_MS;
+
+/** Where the task is scheduled once the write's replan ran (`replanned: false`: still running). */
+export interface Placement {
+  replanned: boolean;
+  blocks: BlockView[];
+}
+
+/** The block's tool-facing 404: the id an agent holds may be stale after a replan. */
+function blockGone(id: string): NotFoundError {
+  return new NotFoundError(
+    `Block ${id} not found — a replan may have moved or replaced it; call get_calendar for the current blocks`,
+  );
+}
+
+/** `updateBlock`, with a missing (or another user's) block reported as `blockGone`. */
+async function updateBlockById(
+  ctx: ToolContext, id: string, patch: (row: ScheduledBlock, now: number) => BlockPatch,
+): Promise<{ result: UpdateBlockResult; replan: Promise<void> }> {
+  try {
+    return await updateBlock(ctx, ctx.userId, id, patch);
+  } catch (err) {
+    if (err instanceof NotFoundError) throw blockGone(id);
+    throw err;
+  }
+}
+
+/** After the write: wait (bounded) for its replan, then read where the task is scheduled. */
+async function placementAfter(ctx: ToolContext, taskId: string, replan: Promise<void>, settings: Settings): Promise<Placement> {
+  const replanned = await awaitReplan(replan, ctx.replanWaitMs);
+  return { replanned, blocks: await placementFor(ctx, taskId, settings) };
+}
+
+/** A completed or archived task is off the plan: nothing is pinned for it. */
+function assertPinnable(task: Pick<Task, 'id' | 'status'>): void {
+  if (task.status === 'completed' || task.status === 'archived') {
+    throw new BadRequestError(`Task ${task.id} is ${task.status}; only an active or backlog task can be pinned`);
+  }
+}
+
+export interface PinTaskInput {
+  taskId: string;
+  start: string;
+  durationMinutes?: number;
+}
+
+/**
+ * `POST /schedule`: a block for the task, placed by hand at `start` (a date and time of day).
+ * Without `durationMinutes` the block is the task's remaining time (durationMs − spentMs, at least
+ * 15 minutes) — on purpose unlike the web drag, which uses the full duration: an agent pinning
+ * "the task" means the rest of it. Rejected, on the task as read under the lock: a completed or
+ * archived task, and a start before the call arrived.
+ */
+export async function pinTaskTool(
+  ctx: ToolContext, input: PinTaskInput,
+): Promise<{ block: BlockView; placement: Placement }> {
+  const settings = await requireSettings(ctx);
+  const zone = zoneOf(settings);
+  const startMs = parseUserTime(input.start, zone, 'reject');
+  let durationMs: number;
+  if (input.durationMinutes !== undefined) {
+    durationMs = input.durationMinutes * MINUTE_MS;
+  } else {
+    // Read unlocked, as the web reads the task it shows: the default is the caller's estimate.
+    const task = await ctx.deps.repos.tasks.findById(ctx.userId, input.taskId);
+    if (!task) throw new NotFoundError(`Task ${input.taskId} not found`);
+    assertPinnable(task); // before the time-left message, which would ask for a useless retry
+    const spentMs = (await withSpent(ctx, ctx.userId, [task]))[0]!.spentMs;
+    const leftMs = task.durationMs - spentMs;
+    if (leftMs <= 0) {
+      throw new BadRequestError(
+        `Task ${task.id} (${Math.round(spentMs / MINUTE_MS)} of ${Math.round(task.durationMs / MINUTE_MS)} minutes spent) ` +
+          'has no time left — pass durationMinutes explicitly',
+      );
+    }
+    durationMs = Math.max(MIN_DEFAULT_PIN_MS, leftMs);
+  }
+  const { block, replan } = await createPinnedBlock(
+    ctx, ctx.userId,
+    { taskId: input.taskId, startsAt: new Date(startMs), endsAt: new Date(startMs + durationMs) },
+    (task, now) => {
+      assertPinnable(task);
+      if (startMs < now) {
+        throw new BadRequestError(`start ${formatTime(startMs, zone).iso} is in the past; pin the task at a time from now on`);
+      }
+    },
+  );
+  return { block: toBlockView(block, zone), placement: await placementAfter(ctx, input.taskId, replan, settings) };
+}
+
+export interface MoveBlockInput {
+  blockId: string;
+  start: string;
+  end?: string;
+}
+
+/**
+ * A drag commit, `PATCH /schedule/:id {startsAt, endsAt, pinned: true}`: both ends are always
+ * sent, `end` defaulting to `start` plus the block's current length (as read under the lock).
+ * Task blocks only; rejects end ≤ start and end ≤ now (the arrival clock).
+ */
+export async function moveBlockTool(
+  ctx: ToolContext, input: MoveBlockInput,
+): Promise<{ block: BlockView; placement: Placement }> {
+  const settings = await requireSettings(ctx);
+  const zone = zoneOf(settings);
+  const startMs = parseUserTime(input.start, zone, 'reject');
+  const endMs = input.end !== undefined ? parseUserTime(input.end, zone, 'reject') : undefined;
+  // Pure: it runs on the unlocked peek and again, authoritatively, under the lock.
+  const { result, replan } = await updateBlockById(ctx, input.blockId, (row, now) => {
+    if (row.taskId == null) throw new BadRequestError('Only task blocks can be moved');
+    const end = endMs ?? startMs + (row.endsAt.getTime() - row.startsAt.getTime());
+    if (end <= startMs) {
+      throw new BadRequestError(`end ${formatTime(end, zone).iso} must be after start ${formatTime(startMs, zone).iso}`);
+    }
+    if (end <= now) {
+      throw new BadRequestError(`end ${formatTime(end, zone).iso} is in the past; move the block to end after now`);
+    }
+    return { startsAt: new Date(startMs), endsAt: new Date(end), pinned: true };
+  });
+  // A patch with pinned: true is never an unpin, so the row is always updated, never removed.
+  if (result.kind !== 'updated' || result.block.taskId == null) throw new Error('unreachable: a move updates a task block');
+  const placement = await placementAfter(ctx, result.block.taskId, replan, settings);
+  return { block: toBlockView(result.block, zone), placement };
+}
+
+/**
+ * `PATCH /schedule/:id {pinned: false}`: hands the block back to auto-scheduling. A block placed by
+ * hand that has not begun is removed (with its Google event) and the replan re-places its time
+ * (`mode: 'removed'`); any other is kept, unpinned (`mode: 'unpinned'`). Task blocks only; a
+ * Started block is rejected (it is the user's tracked work).
+ */
+export async function unpinBlockTool(
+  ctx: ToolContext, input: { blockId: string },
+): Promise<{ mode: 'removed' | 'unpinned'; placement: Placement }> {
+  const settings = await requireSettings(ctx);
+  // The row's task, as last evaluated — the locked evaluation runs last. A removed result carries
+  // no taskId, so it is kept from the row here (a write of the same value on every evaluation).
+  // (An object, not a `let`: TS does not see a callback's assignment and would narrow it to null.)
+  const seen: { taskId?: string } = {};
+  const { result, replan } = await updateBlockById(ctx, input.blockId, (row) => {
+    if (row.taskId == null) throw new BadRequestError('Only task blocks can be unpinned');
+    if (row.startedAt != null) {
+      throw new BadRequestError(`Block ${row.id} was started; a started block is tracked work and stays where it is`);
+    }
+    seen.taskId = row.taskId;
+    return { pinned: false };
+  });
+  const { taskId } = seen;
+  if (taskId === undefined) throw new Error('unreachable: the patch ran on a task block');
+  return {
+    mode: result.kind === 'removed' ? 'removed' : 'unpinned',
+    placement: await placementAfter(ctx, taskId, replan, settings),
+  };
+}
+
+const ADDS = { destructiveHint: false, openWorldHint: false } as const;
+const IDEMPOTENT = { destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+
+const PLACEMENT_NOTE =
+  'placement: replanned is true when the schedule replanned in time and blocks are where the task is now scheduled ' +
+  '(from now to the planning horizon); false means the replan is still running — call get_calendar shortly.';
+const TIME_NOTE =
+  "Times are ISO 8601 date-times (YYYY-MM-DDTHH:MM); without an offset they are wall time in the user's timezone.";
+const blockId = z.string().min(1).describe('The block id (from get_calendar or get_task)');
+
+export function registerBlockTools(server: McpServer, ctx: ToolContext): void {
+  defineTool(server, ctx, 'pin_task', {
+    title: 'Pin a task at a time',
+    description:
+      'Place a block of a task at a fixed time, by hand: NotReclaim keeps a pinned block where it is and schedules the rest of ' +
+      'the task around it. Without durationMinutes the block is the time the task has left (at least 15 minutes); a task with ' +
+      'no time left needs an explicit durationMinutes. start must not be in the past; completed or archived tasks cannot be pinned. ' +
+      `${TIME_NOTE} Answers with the new block and the task's ${PLACEMENT_NOTE}`,
+    inputSchema: {
+      taskId: z.string().min(1).describe('The task id (from list_tasks)'),
+      start: z.string().describe('When the block starts: a date and time of day, e.g. 2026-11-28T14:00'),
+      durationMinutes: z.number().int().min(1).max(MAX_DURATION_MINUTES).optional()
+        .describe(`Block length in minutes (1–${MAX_DURATION_MINUTES}); default: the time the task has left, at least 15`),
+    },
+    annotations: ADDS,
+  }, (input) => pinTaskTool(ctx, input));
+
+  defineTool(server, ctx, 'move_block', {
+    title: 'Move a task block',
+    description:
+      'Move a scheduled task block to a new time, like dragging it on the planner: the block becomes pinned (placed by hand) and ' +
+      'NotReclaim schedules around it. end defaults to keeping the block\'s length; it must be after start and after now. ' +
+      'Task blocks only (habit blocks cannot be moved). ' +
+      `${TIME_NOTE} Answers with the moved block and the task's ${PLACEMENT_NOTE}`,
+    inputSchema: {
+      blockId,
+      start: z.string().describe('The new start: a date and time of day, e.g. 2026-11-28T14:00'),
+      end: z.string().optional().describe('The new end (default: start plus the current length)'),
+    },
+    annotations: IDEMPOTENT,
+  }, (input) => moveBlockTool(ctx, input));
+
+  defineTool(server, ctx, 'unpin_block', {
+    title: 'Unpin a task block',
+    description:
+      'Hand a pinned task block back to auto-scheduling. mode removed: the block was placed by hand and had not begun, so it is ' +
+      'gone and NotReclaim schedules that time again; mode unpinned: the block stays, no longer pinned, and NotReclaim may move it. ' +
+      'Task blocks only; a started block cannot be unpinned. ' +
+      `Answers with the mode and the task's ${PLACEMENT_NOTE}`,
+    inputSchema: { blockId },
+    annotations: IDEMPOTENT,
+  }, (input) => unpinBlockTool(ctx, input));
+}
