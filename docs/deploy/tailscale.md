@@ -29,6 +29,9 @@ Instead of host-level Tailscale, a `tailscale/tailscale` sidecar container with
 `TS_SERVE_CONFIG` can own the serve mapping. Heavier to wire up; the host approach above is
 simplest for a single box.
 
+The optional MCP connector (Claude Duet) is such a sidecar: a separate `tag:mcp` node that
+Funnels only the MCP/OAuth paths. See [mcp-connector.md](mcp-connector.md).
+
 ## Future: public access
 When you flip `REGISTRATION_MODE=open` for public signup, swap `tailscale serve` for
 `tailscale funnel 8080` (exposes to the public internet over HTTPS) or move to a public

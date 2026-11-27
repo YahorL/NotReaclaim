@@ -1,0 +1,371 @@
+# MCP connector (Claude Duet) over Tailscale Funnel
+
+The MCP connector lets claude.ai (Claude Duet) read and change your NotReclaim tasks and
+schedule. claude.ai calls it from Anthropic's servers, so it needs a **public** HTTPS endpoint.
+
+That endpoint is a separate tailnet node, `notreclaim-mcp`. It's a `tailscale/tailscale`
+sidecar in the compose stack (the `mcp-ingress` service, compose profile `mcp`), and it Funnels
+`:443` to Caddy's internal `:8081` site.
+
+The rest of the app stays tailnet-only, behind the host's `tailscale serve` on
+`127.0.0.1:8080` (see [tailscale.md](tailscale.md)).
+
+```
+claude.ai ──HTTPS (Funnel)──▶ mcp-ingress (tag:mcp) ──▶ caddy:8081 ──▶ server:3000
+                                                        path allowlist, else 404
+```
+
+## How it's kept public-but-narrow
+
+Two layers enforce the path allowlist, and both serve only these eight paths. Anything else
+returns 404 before any auth.
+
+- `/mcp`
+- `/.well-known/oauth-protected-resource`
+- `/.well-known/oauth-protected-resource/mcp`
+- `/.well-known/oauth-authorization-server`
+- `/oauth/authorize`
+- `/oauth/google/callback`
+- `/oauth/consent`
+- `/oauth/token`
+
+The two layers:
+
+1. **Caddy `:8081`** (`docker/Caddyfile`) proxies only those paths. On the way through it
+   stamps two headers:
+   - `X-NotReclaim-Surface: public`;
+   - `X-NotReclaim-Client-IP`, the client address it saw.
+
+   Both stamps *replace* any copy the client sent. `:8081` is only `expose`d on the compose
+   network and is never published to the host.
+2. **The server's public-host gate** (`packages/server/src/mcp/host-gate.ts`, `PUBLIC_PATHS`).
+   Any request stamped public, or addressed to the `MCP_PUBLIC_URL` host, is held to the same
+   list.
+
+Keep the two lists in sync.
+
+The connector is **off** unless `MCP_PUBLIC_URL` is set. Without it, the MCP and OAuth routes
+are not registered at all.
+
+### Signing in
+
+Only an existing NotReclaim user whose **Google account is linked** can authorize. Sign-in is
+via Google only: there's no password and no signup on the public surface. Every connection asks
+for an explicit Approve on a consent page.
+
+Tokens are opaque and stored hashed:
+
+- access tokens last 1 h;
+- refresh tokens rotate, and reusing an old one revokes the whole grant.
+
+### Configuration
+
+| Var (`.env`) | Default | Purpose |
+|---|---|---|
+| `COMPOSE_PROFILES` | — | `mcp` starts the `mcp-ingress` sidecar. |
+| `TS_AUTHKEY_MCP` | — | Tailscale auth key for the sidecar, tagged `tag:mcp`. |
+| `MCP_PUBLIC_URL` | unset (off) | `https://notreclaim-mcp.<tailnet>.ts.net`, an origin without a path. It must be https; plain http is accepted only for `localhost` and `127.0.0.1` (not `[::1]`), for local testing. |
+| `MCP_ALLOWED_CLIENT_HOSTS` | `claude.ai` | Hosts a CIMD `client_id` URL may live on (comma-separated). |
+| `MCP_ALLOWED_REDIRECT_URIS` | `https://claude.ai/api/mcp/auth_callback` | Exact OAuth redirect URI allowlist. |
+| `MCP_STATIC_CLIENT_ID` | unset | Fallback for open question 2 (below). |
+| `MCP_CLIENT_IP_HEADER` | unset | The header carrying the real client IP. Set it only after the [Client IP](#client-ip) check. |
+| `MCP_IP_ALLOWLIST` | `160.79.104.0/21` | CIDRs allowed on `/mcp` and `/oauth/token`. Active **only** when `MCP_CLIENT_IP_HEADER` is set. |
+
+A blank `MCP_*` value counts as unset, so its default applies. Compose always passes them all,
+possibly empty. `.env.example` has the commented block.
+
+## Owner one-time setup
+
+### 1. Tailscale admin console
+
+1. **Policy file** (Access controls). Add a tag and the `funnel` node attribute for it:
+
+   ```jsonc
+   "tagOwners": {
+     "tag:mcp": ["autogroup:admin"],
+   },
+   "nodeAttrs": [
+     { "target": ["tag:mcp"], "attr": ["funnel"] },
+   ],
+   ```
+
+   Then make sure **no** grant or ACL rule lets `tag:mcp` reach anything. Funnel is inbound
+   only, so the public node needs no outbound access.
+   - Don't add any rule with `tag:mcp` as its source.
+   - **Check for a catch-all source.** The default policy's allow-all rule (`"src": ["*"]`)
+     *includes* tagged devices. If your policy still has it, narrow its `src` to
+     `autogroup:member`. That group covers your users' devices but not tagged nodes, so
+     `tag:mcp` drops out.
+   - You *may* keep rules that let your own devices reach `tag:mcp`. That's inbound, which is
+     harmless, and useful when your browser is on the tailnet during Connect (step 5).
+2. **Auth key** (Settings → Keys → Generate auth key):
+   - Tags: `tag:mcp`.
+   - Reusable: off. Ephemeral: off. The node's state lives in the `mcp-ts-state` volume, so
+     the key is used once.
+   - If device approval is on, pre-approve it.
+
+   Copy the key; it's a secret.
+3. MagicDNS and HTTPS certificates must already be on (see [tailscale.md](tailscale.md)).
+
+### 2. `.env` on the host
+
+Add the following, then run `docker compose up -d` (the auto-deploy timer will also pick up
+`.env` on its next run).
+
+```sh
+COMPOSE_PROFILES=mcp
+TS_AUTHKEY_MCP=tskey-auth-...
+MCP_PUBLIC_URL=https://notreclaim-mcp.<tailnet>.ts.net
+```
+
+To find `<tailnet>`, check the sidecar's logs or the admin console's Machines page once it has
+joined:
+
+```sh
+docker compose logs mcp-ingress | tail -50
+```
+
+The sidecar registers as `notreclaim-mcp`, tagged `tag:mcp`. Funnel DNS and the first
+certificate can take a few minutes.
+
+### 3. Google Cloud Console
+
+This uses the same OAuth client as [google-oauth.md](google-oauth.md). Under **Authorized
+redirect URIs**, add:
+
+```
+https://notreclaim-mcp.<tailnet>.ts.net/oauth/google/callback
+```
+
+The MCP sign-in asks Google for your identity only: no Calendar scope, no offline access. Your
+existing calendar link is never touched.
+
+### 4. Off-tailnet check (live check 2)
+
+Run this from a machine **not** on your tailnet, for example a phone hotspot with Tailscale
+off. On the tailnet, MagicDNS resolves the name to the node's tailnet address, and you would
+not be testing Funnel.
+
+```sh
+H=https://notreclaim-mcp.<tailnet>.ts.net
+curl -s "$H/.well-known/oauth-authorization-server"            # 200, JSON: "issuer":"$H", "client_id_metadata_document_supported":true
+curl -s "$H/.well-known/oauth-protected-resource/mcp"          # 200, JSON: "resource":"$H/mcp"
+curl -s -o /dev/null -w '%{http_code}\n' "$H/tasks"            # 404
+curl -s -o /dev/null -w '%{http_code}\n' "$H/"                 # 404
+curl -s -o /dev/null -w '%{http_code}\n' "$H/settings"         # 404
+curl -si -X POST "$H/mcp" | grep -iE '^HTTP|^www-authenticate' # 401 and
+#   WWW-Authenticate: Bearer resource_metadata="$H/.well-known/oauth-protected-resource/mcp", error="invalid_token"
+```
+
+Any 200 on `/tasks`, `/` or `/settings` means the allowlist is broken. Stop the sidecar
+(`docker compose stop mcp-ingress`) before going further. Then do the [Client IP](#client-ip)
+check while you're off-tailnet.
+
+### 5. Add the connector in claude.ai
+
+1. claude.ai → Settings → Connectors → **Add custom connector**.
+2. URL: `https://notreclaim-mcp.<tailnet>.ts.net/mcp`. Leave **Advanced settings** empty,
+   unless you need the open question 2 fallback.
+3. **Connect.** Your browser opens NotReclaim's sign-in. Choose **Google**, using the account
+   linked to your NotReclaim user, then **Approve** on the consent page. It names the app and
+   your account.
+4. Enable the connector for Duet.
+
+### 6. Confirm
+
+On the tailnet app, go to Settings → **Connected apps**. The new grant is listed with its
+client name, when it was connected, and when it was last used.
+
+### Live check 3 (after setup)
+
+Have Duet do the following, with the planner open in another tab:
+
+1. List your tasks and create one.
+2. Pin it at a time, move the block, then unpin it.
+3. Reorder a task on the Priorities board.
+
+The planner updates live. Then revoke (below): Duet's next call gets a 401, and claude.ai
+prompts you to reconnect.
+
+## Client IP
+
+`MCP_IP_ALLOWLIST` and the per-IP rate limits need the **real** client IP. Whether Funnel passes
+it through is something to verify, not assume. Leave `MCP_CLIENT_IP_HEADER` unset until you
+have checked.
+
+### What the server logs
+
+Every request on the public surface logs a `public surface request` line. It shows the
+forwarding headers the server saw, plus the socket address:
+
+- `x-forwarded-for`, `x-forwarded-host` and `tailscale-funnel-request`;
+- the `x-notreclaim-*` stamps;
+- `socketAddress`.
+
+It never logs `authorization` or cookies.
+
+```sh
+docker compose logs server | grep '"public surface request"' | tail -5
+```
+
+### How Caddy fills the stamp
+
+Caddy fills `x-notreclaim-client-ip` from `{client_ip}`. It trusts `X-Forwarded-For` only from
+private (compose-network) peers, and parses that header strictly right to left. So the value is
+the first address the sidecar itself saw, never one a client prepended. If the sidecar sends no
+`X-Forwarded-For`, the value falls back to the sidecar's own private address.
+
+### Procedure
+
+1. From off-tailnet, note your real public IP. Any "what is my IP" service will do.
+2. Make one request, for example
+   `curl -s "$H/.well-known/oauth-authorization-server" >/dev/null`.
+3. Find that request's `public surface request` line and compare `x-notreclaim-client-ip` with
+   your IP.
+   - **It matches.** Funnel forwards the client IP. Add the line below to `.env`, then run
+     `docker compose up -d`.
+
+     ```sh
+     MCP_CLIENT_IP_HEADER=x-notreclaim-client-ip
+     ```
+   - **It's a private address** (`172.x`, `10.x` or `192.168.x`, which is the sidecar), a
+     tailnet `100.x` address, or anything else that isn't yours. Leave the variable unset. The
+     connector still works: without the header there's no IP allowlist, and `/oauth/*` gets
+     only the global ceiling on its browser legs.
+
+### Once it's set
+
+- **Allowlist.** `/mcp` and `/oauth/token` accept only addresses in `MCP_IP_ALLOWLIST` (default
+  `160.79.104.0/21`, Anthropic's outbound range). Everything else gets **403** and a
+  `client ip outside MCP_IP_ALLOWLIST` warning in the log. A request that lacks the header
+  entirely also gets 403 on those two paths, and all header-less requests share one per-IP
+  rate-limit bucket.
+- **Browser legs.** `/oauth/authorize`, `/oauth/google/callback` and `/oauth/consent` come from
+  *your* browser, so they are never IP-allowlisted.
+- **Verify** that Duet still works afterwards. If its calls start getting 403, check the
+  `client ip outside MCP_IP_ALLOWLIST` lines. Compare the logged address with Anthropic's
+  published egress ranges, then fix `MCP_IP_ALLOWLIST` or unset `MCP_CLIENT_IP_HEADER`.
+
+## Open question 2: Claude's `client_id`
+
+claude.ai is expected to identify itself with a Client ID Metadata Document (CIMD). Its
+`client_id` is an https URL whose JSON names the client and its redirect URIs. The exact URL is
+not documented beyond its `claude.ai` host.
+
+### Pin it from the first real authorize
+
+Every authorize logs the `client_id` (truncated) and its host:
+
+```sh
+docker compose logs server | grep '"oauth authorize"' | tail -5     # {"clientId":"https://claude.ai/…","clientHost":"claude.ai",…}
+```
+
+- **`clientHost` is `claude.ai`.** The default `MCP_ALLOWED_CLIENT_HOSTS` already fits. Set it
+  explicitly in `.env` to pin it, for example `MCP_ALLOWED_CLIENT_HOSTS=claude.ai`. The
+  allowlist matches hosts, not whole URLs.
+- **It's another Anthropic host.** Add that host to `MCP_ALLOWED_CLIENT_HOSTS`.
+
+If the authorize page says *"This app is not allowed to connect, or its client metadata could
+not be loaded."*, find the matching `oauth client rejected` log line; its `reason` says why.
+
+The redirect URI is checked twice:
+
+- against `MCP_ALLOWED_REDIRECT_URIS`, giving *"This redirect_uri is not allowed."*;
+- against the CIMD's own `redirect_uris`, giving *"This redirect_uri is not registered for the
+  app."*
+
+The authorize URL in your browser's address bar shows the `redirect_uri` Claude sent. Add it to
+`MCP_ALLOWED_REDIRECT_URIS` only if it is a claude.ai URL.
+
+### Fallback if Claude never sends a CIMD URL
+
+This applies when the logged `clientId` is not an https URL.
+
+1. Choose an id, for example `notreclaim-duet`. Set `MCP_STATIC_CLIENT_ID=notreclaim-duet` and
+   run `docker compose up -d`.
+2. In claude.ai, edit the connector (or re-add it) and enter the **same id** as the OAuth
+   Client ID under **Advanced settings**. Leave the client secret empty: it is a public
+   client.
+
+The static client gets the same treatment as a CIMD client:
+
+- the same `MCP_ALLOWED_REDIRECT_URIS` allowlist;
+- PKCE S256;
+- consent.
+
+## Tools
+
+The connector exposes 14 tools. All times are in your NotReclaim timezone, and every change
+replans like the web app does.
+
+| Tool | What it does |
+|---|---|
+| `list_tasks` | Lists tasks with priority, status, time spent and left, due date, category, subtasks, board position and next block. Filter: active (default), backlog, completed or all. |
+| `get_task` | Returns one task with the same fields, plus its upcoming scheduled blocks. |
+| `get_calendar` | Returns the schedule between two times: task and habit blocks, calendar events, blocked time, and what couldn't be fitted. |
+| `create_task` | Adds a task with priority, duration, deadline, earliest start, category and split. NotReclaim schedules it. |
+| `update_task` | Changes any task fields, including status (pending, backlog or completed). `null` clears dueBy, notBefore or category. |
+| `complete_task` | Marks a task completed. A piece running now ends now. |
+| `delete_task` | Deletes a task with its subtasks and blocks. |
+| `add_subtask` | Adds a checklist item to a task. |
+| `update_subtask` | Renames a checklist item and/or ticks it. |
+| `delete_subtask` | Deletes a checklist item. |
+| `move_task_on_board` | Moves a task on the Priorities board: to another priority column, within its column, or to or from backlog. |
+| `pin_task` | Pins a block of a task at a fixed future time. The duration defaults to the time it has left. |
+| `move_block` | Moves an upcoming task block to a new time, which pins it, as a planner drag does. |
+| `unpin_block` | Hands a pinned task block back to auto-scheduling. A hand-placed one is removed and re-planned; others just unpin. |
+
+Habits, settings and calendar events are out of scope. A block that has begun or been started
+is tracked time: `move_block` and `unpin_block` refuse it.
+
+## Revoke
+
+On the tailnet app, go to Settings → **Connected apps** → **Revoke**. The grant's access and
+refresh tokens are deleted at once, so Duet's next call gets a 401 and claude.ai offers to
+reconnect.
+
+To take the whole connector offline:
+
+1. Remove `COMPOSE_PROFILES=mcp` and `MCP_PUBLIC_URL` from `.env`.
+2. Run `docker compose stop mcp-ingress`. Then run `docker compose up -d`; a running sidecar is
+   not stopped just because its profile was removed.
+
+## Troubleshooting
+
+### Duet loops on 401, or says it needs to reconnect
+
+Refresh tokens rotate. If claude.ai lost a refresh response and retries with the old token,
+reuse detection revokes the whole grant, which is deliberate: it is what a stolen token looks
+like. The log shows `oauth refresh token reused; grant revoked`. **Reconnect** the connector in
+claude.ai. The old grant shows as gone in Connected apps.
+
+### "This Google account is not linked to a NotReclaim user."
+
+Sign in to NotReclaim on your tailnet and link Google in Settings first, using the same Google
+account you chose here. Then connect again. The MCP sign-in never creates users and never
+links accounts.
+
+### "This sign-in has expired or was started in another browser."
+
+The sign-in is bound by a cookie to the browser that started it, and it expires. Start again
+from claude.ai, and finish in the same browser.
+
+### Every public path returns 404, including the metadata
+
+`MCP_PUBLIC_URL` is unset or blank, so the routes aren't registered. It may also not match the
+Funnel host exactly; check the scheme and that there's no path.
+
+### 403 `{"error":"forbidden"}` on `/mcp` or `/oauth/token`
+
+The IP allowlist is active. See [Client IP](#client-ip).
+
+### 429 `{"error":"rate_limited"}` on `/oauth/*`
+
+Too many sign-in attempts in a minute. Wait a minute.
+
+### The connector can't reach the server at all
+
+1. Check `docker compose ps mcp-ingress` and `docker compose logs mcp-ingress`. Look for auth key
+   errors, and for whether the `funnel` attribute was granted.
+2. Check that `COMPOSE_PROFILES=mcp` is in `.env`.
+3. Check that the node shows the Funnel badge in the admin console.

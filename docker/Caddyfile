@@ -2,6 +2,15 @@
 	admin off
 	# TLS is terminated by Tailscale Serve on the host; Caddy serves plain HTTP.
 	auto_https off
+
+	# The MCP site only: trust X-Forwarded-For from the mcp-ingress sidecar (a private compose
+	# address) and parse it strictly right to left, so {client_ip} is the first untrusted hop
+	# (the address the sidecar saw), never a value a client prepended. :8080 is unaffected.
+	servers :8081 {
+		trusted_proxies static private_ranges
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+	}
 }
 
 :8080 {
@@ -36,5 +45,25 @@
 		root * /srv
 		try_files {path} /index.html
 		file_server
+	}
+}
+
+# The public MCP connector site: reachable only from mcp-ingress (Tailscale Funnel) on the compose
+# network; never published to the host. Path allowlist first, everything else 404.
+# Keep in sync with packages/server/src/mcp/host-gate.ts PUBLIC_PATHS.
+:8081 {
+	@public path /mcp /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server /oauth/authorize /oauth/google/callback /oauth/consent /oauth/token
+	handle @public {
+		reverse_proxy server:3000 {
+			# header_up with a value REPLACES any client-sent copy: both are ingress-stamped.
+			# The server's public-host gate keys on the surface stamp; MCP_CLIENT_IP_HEADER may
+			# name x-notreclaim-client-ip once the live check shows it carries the real client IP.
+			header_up X-NotReclaim-Surface public
+			header_up X-NotReclaim-Client-IP {client_ip}
+		}
+	}
+
+	handle {
+		respond 404
 	}
 }
