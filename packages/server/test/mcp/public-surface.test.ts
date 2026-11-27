@@ -45,9 +45,13 @@ describe('MCP public surface', () => {
   // Characterisation: this already holds before the surface exists; it guards the flag-off contract.
   it('with MCP off, no MCP/OAuth route exists and nothing is gated', async () => {
     const { app } = buildTestApp();
-    for (const url of ['/.well-known/oauth-authorization-server', '/.well-known/oauth-protected-resource', '/oauth/token']) {
+    for (const url of [
+      '/.well-known/oauth-authorization-server', '/.well-known/oauth-protected-resource', '/oauth/token',
+      '/oauth/authorize?response_type=code', '/oauth/google/callback?code=c',
+    ]) {
       expect((await app.inject({ method: 'GET', url })).statusCode, url).toBe(404);
     }
+    expect((await app.inject({ method: 'POST', url: '/oauth/consent', payload: { decision: 'approve' } })).statusCode).toBe(404);
     for (const headers of [{ 'x-notreclaim-surface': 'public' }, { host: PUBLIC_HOST }]) {
       expect((await app.inject({ method: 'GET', url: '/tasks', headers })).statusCode).toBe(401);
     }

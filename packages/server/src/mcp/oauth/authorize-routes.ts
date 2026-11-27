@@ -188,12 +188,13 @@ export function registerAuthorizeRoutes(
         expiresAt: new Date(deps.now() + CODE_TTL_MS),
       });
       target.searchParams.set('code', code);
+      if (tx.st !== undefined) target.searchParams.set('state', tx.st);
+      target.searchParams.set('iss', config.publicUrl);
     } else {
+      // As the spec's flow gives it: error and state only.
       target.searchParams.set('error', 'access_denied');
+      if (tx.st !== undefined) target.searchParams.set('state', tx.st);
     }
-    if (tx.st !== undefined) target.searchParams.set('state', tx.st);
-    // RFC 9207: the issuer on success and error responses alike.
-    target.searchParams.set('iss', config.publicUrl);
     reply.clearCookie(cookieName, cookieOptions);
     return redirect(reply, target.href);
   }));

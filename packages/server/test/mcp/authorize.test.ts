@@ -366,6 +366,7 @@ describe('POST /oauth/consent', () => {
     expect(location.searchParams.get('error')).toBe('access_denied');
     expect(location.searchParams.get('state')).toBe('client-state');
     expect(location.searchParams.get('code')).toBeNull();
+    expect(location.searchParams.has('iss')).toBe(false);
     expect(built.oauth.authCodes).toEqual([]);
     expect(res.cookies.find((c) => c.name === COOKIE)).toMatchObject({ value: '', path: '/', secure: true });
   });
