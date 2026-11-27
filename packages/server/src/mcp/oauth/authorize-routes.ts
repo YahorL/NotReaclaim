@@ -16,7 +16,7 @@ const GOOGLE_FAILED = 'Google sign-in was cancelled or failed. Start again from 
 /** A PKCE S256 challenge is base64url(SHA-256): exactly 43 characters. */
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 /** The client's state rides inside the tx, which travels as Google's `state` in a URL. */
-const MAX_STATE_LENGTH = 1024;
+const MAX_STATE_LENGTH = 4096;
 /** Bound for the logged client_id (an anonymous request's text). */
 const MAX_LOGGED_CLIENT_ID = 512;
 
@@ -188,13 +188,12 @@ export function registerAuthorizeRoutes(
         expiresAt: new Date(deps.now() + CODE_TTL_MS),
       });
       target.searchParams.set('code', code);
-      if (tx.st !== undefined) target.searchParams.set('state', tx.st);
-      target.searchParams.set('iss', config.publicUrl);
     } else {
-      // As the spec's flow gives it: error and state only.
       target.searchParams.set('error', 'access_denied');
-      if (tx.st !== undefined) target.searchParams.set('state', tx.st);
     }
+    if (tx.st !== undefined) target.searchParams.set('state', tx.st);
+    // RFC 9207: the issuer on success and error responses alike.
+    target.searchParams.set('iss', config.publicUrl);
     reply.clearCookie(cookieName, cookieOptions);
     return redirect(reply, target.href);
   }));

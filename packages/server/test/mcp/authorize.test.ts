@@ -210,9 +210,11 @@ describe('GET /oauth/authorize', () => {
     expect(built.app.jwt.verify<{ mt: { rs: string } }>(state).mt.rs).toBe(RESOURCE);
   });
 
-  it('an over-long client state → 400 page', async () => {
+  it('a client state up to 4096 characters is carried; longer → 400 page', async () => {
     const built = setup();
-    expectErrorPage(await authorize(built, { state: 's'.repeat(1025) }));
+    const { state } = await startFlow(built, { state: 's'.repeat(4096) });
+    expect(built.app.jwt.verify<{ mt: { st: string } }>(state).mt.st).toHaveLength(4096);
+    expectErrorPage(await authorize(built, { state: 's'.repeat(4097) }));
   });
 
   it('MCP_STATIC_CLIENT_ID skips CIMD but still needs an allowlisted redirect', async () => {
@@ -356,7 +358,7 @@ describe('GET /oauth/google/callback', () => {
 });
 
 describe('POST /oauth/consent', () => {
-  it('deny → 302 redirect_uri?error=access_denied&state=…', async () => {
+  it('deny → 302 redirect_uri?error=access_denied&state=…&iss=…', async () => {
     const built = setup();
     const { nonce, tx, csrf } = await toConsent(built);
     const res = await consent(built, { tx, csrf, decision: 'deny' }, nonce);
@@ -366,7 +368,7 @@ describe('POST /oauth/consent', () => {
     expect(location.searchParams.get('error')).toBe('access_denied');
     expect(location.searchParams.get('state')).toBe('client-state');
     expect(location.searchParams.get('code')).toBeNull();
-    expect(location.searchParams.has('iss')).toBe(false);
+    expect(location.searchParams.get('iss')).toBe(TEST_MCP_PUBLIC_URL);
     expect(built.oauth.authCodes).toEqual([]);
     expect(res.cookies.find((c) => c.name === COOKIE)).toMatchObject({ value: '', path: '/', secure: true });
   });
