@@ -125,8 +125,31 @@ async function calendarFetch(
     if (signal.aborted) throw new GoogleTimeoutError(timeoutMs);
     throw error;
   }
-  if (!res.ok && !handled.includes(res.status)) throw new GoogleApiError(res.status, body);
+  if (!res.ok && !handled.includes(res.status)) {
+    const { reason, domain } = googleErrorDetail(body);
+    throw new GoogleApiError(res.status, body, reason, domain);
+  }
   return { status: res.status, json: <T>() => JSON.parse(body) as T };
+}
+
+/**
+ * Google's classification of an error answer, `error.errors[0].reason` / `.domain` of its JSON
+ * body (see "Handle API errors" in the Calendar docs). Any other body — not JSON, another shape,
+ * non-string fields — yields undefined: the status alone then decides.
+ */
+function googleErrorDetail(body: string): { reason?: string; domain?: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return {};
+  }
+  const first = (parsed as { error?: { errors?: unknown } } | null)?.error?.errors;
+  const entry = Array.isArray(first) ? (first[0] as { reason?: unknown; domain?: unknown } | undefined) : undefined;
+  return {
+    ...(typeof entry?.reason === 'string' ? { reason: entry.reason } : {}),
+    ...(typeof entry?.domain === 'string' ? { domain: entry.domain } : {}),
+  };
 }
 
 async function writeEvent(

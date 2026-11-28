@@ -564,6 +564,42 @@ describe('reconcile: an error about one event is isolated to its row; anything e
     expect(reports.find((r) => r.kind === 'circuit-open')?.error).toBe(third);
   });
 
+  // Google's 403 usage limits (domain "usageLimits") are rate limits, not a permission answer:
+  // like a 429 they may be Google-wide, so three in a row open the circuit.
+  const usageLimit = (reason: string, domain?: string) =>
+    new GoogleApiError(403, `{"error":{"errors":[{"reason":"${reason}"}]}}`, reason, domain);
+  it.each([
+    ['rateLimitExceeded', usageLimit('rateLimitExceeded', 'usageLimits')],
+    ['userRateLimitExceeded', usageLimit('userRateLimitExceeded', 'usageLimits')],
+    ['quotaExceeded', usageLimit('quotaExceeded', 'usageLimits')],
+    ['a usage-limit reason with no domain', usageLimit('userRateLimitExceeded')],
+    ['any reason in domain usageLimits', usageLimit('dailyLimitExceeded', 'usageLimits')],
+  ])('three 403 %s in a row open the circuit', async (_name, err) => {
+    const { client, deps } = seeded();
+    client.onUpdateEvent = () => { throw err; };
+    const reports: Array<{ kind: string; error: unknown }> = [];
+
+    const result = await reconcile({ ...deps, onRowFailure: (f) => reports.push(f) }, 'u1', NOW);
+
+    expect(result).toMatchObject({ updated: 0, updateFailed: 3 });
+    expect(reports.filter((r) => r.kind === 'circuit-open')).toEqual([expect.objectContaining({ error: err })]);
+  });
+
+  it.each([
+    ['forbiddenForNonOrganizer', new GoogleApiError(403, 'forbidden', 'forbiddenForNonOrganizer', 'calendar')],
+    ['an unknown reason', new GoogleApiError(403, 'forbidden', 'somethingNew', 'global')],
+    ['no parsed reason at all', new GoogleApiError(403, 'forbidden')],
+  ])('three 403 %s in a row stay isolated: no circuit', async (_name, err) => {
+    const { client, deps } = seeded();
+    client.onUpdateEvent = () => { throw err; };
+    const reports: Array<{ kind: string; error: unknown }> = [];
+
+    const result = await reconcile({ ...deps, onRowFailure: (f) => reports.push(f) }, 'u1', NOW);
+
+    expect(result).toMatchObject({ updated: 0, updateFailed: 3 });
+    expect(reports.map((r) => r.kind)).toEqual(['update', 'update', 'update']);
+  });
+
   it('reports the isolated failure (row and error) through onRowFailure', async () => {
     const { client, deps } = seeded();
     const err = new GoogleApiError(403, 'forbidden');

@@ -142,6 +142,9 @@ export function buildApp(
   app.setErrorHandler((error, _request, reply) => {
     const mapped = mapDomainError(error);
     if (mapped.status === 500) app.log.error(error);
+    // A failed Google call (502): the reply carries a generic line only, so the detail (status,
+    // Google's own body) is kept here.
+    if (mapped.status === 502) app.log.warn({ err: error }, 'Google Calendar request failed');
     reply.code(mapped.status).send({ code: mapped.code, message: mapped.message });
   });
 

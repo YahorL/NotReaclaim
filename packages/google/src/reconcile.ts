@@ -22,8 +22,8 @@ import { GoogleApiError, GoogleTimeoutError } from './errors.js';
  * A Google error that belongs to the one event being written, so apply may skip that row and
  * carry on (on top of the row-scoped DB errors core already knows): Google ANSWERED, about
  * this event — any 4xx/5xx GoogleApiError except a 401 and a timeout.
- * - 429 and 5xx count as answers too: the row is retried next cycle either way, and
- *   isolating them is the long-standing rule for first inserts (a rate-limited insert must
+ * - 429, 5xx and 403 usage limits count as answers too: the row is retried next cycle either
+ *   way, and isolating them is the long-standing rule for first inserts (a rate-limited insert must
  *   not abort a first link's mass attach). But they may be Google-wide, so they are also
  *   transient (isTransientGoogleError): three in a row open apply's circuit (no further
  *   Google call in that apply; it still finishes).
@@ -37,12 +37,24 @@ function isRowScopedGoogleError(err: unknown): boolean {
 }
 
 /**
- * A row-scoped Google answer that may say Google itself is struggling: 429 or 5xx. Each takes
- * up to the client's 15 s timeout and a 5xx write may even have been applied, so apply
- * stops calling Google after three in a row (any successful call resets the run).
+ * A row-scoped Google answer that may say Google itself is struggling: 429, 5xx, or a 403 usage
+ * limit. Each takes up to the client's 15 s timeout and a 5xx write may even have been applied,
+ * so apply stops calling Google after three in a row (any successful call resets the run).
  */
 function isTransientGoogleError(err: unknown): boolean {
-  return err instanceof GoogleApiError && (err.status === 429 || err.status >= 500);
+  return err instanceof GoogleApiError && (err.status === 429 || err.status >= 500 || isUsageLimit(err));
+}
+
+/**
+ * Google's documented 403 usage limits (domain "usageLimits"): the two rate limits ("use
+ * exponential backoff") and `quotaExceeded`, an anti-abuse limit that can last longer — a later
+ * cycle retries all three either way. A listed reason counts even without its domain. Every
+ * other 403 (`forbiddenForNonOrganizer`, an unknown or unparsed reason) is a real refusal of
+ * that one event: isolated, but not transient.
+ */
+const USAGE_LIMIT_REASONS: ReadonlySet<string> = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded']);
+function isUsageLimit(err: GoogleApiError): boolean {
+  return err.status === 403 && (err.domain === 'usageLimits' || (err.reason != null && USAGE_LIMIT_REASONS.has(err.reason)));
 }
 
 export interface ReconcileDeps {

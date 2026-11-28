@@ -1194,6 +1194,22 @@ describe('POST /schedule/replan realtime', () => {
   });
 });
 
+describe('POST /schedule/replan failing on Google', () => {
+  it('answers 502 with a generic message (no Google body) and logs the error itself at warn', async () => {
+    const raw = '{"error":{"code":500,"message":"Backend Error: private detail"}}';
+    const failure = new GoogleApiError(500, raw);
+    const { app } = buildTestApp({ reconcileError: failure });
+    const token = await tokenFor(app);
+    const warn = vi.spyOn(app.log, 'warn');
+    const res = await app.inject({ method: 'POST', url: '/schedule/replan', headers: { authorization: `Bearer ${token}` } });
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({ code: 'google_api_error', message: 'Google Calendar request failed (HTTP 500)' });
+    expect(res.body).not.toContain('private detail');
+    expect(warn.mock.calls).toEqual([[{ err: failure }, 'Google Calendar request failed']]);
+    warn.mockRestore();
+  });
+});
+
 describe('POST /schedule/replan with a row that fails to save', () => {
   it('still answers 200, the per-row failure count reaches the reply and schedule.updated (counts only), and the error is logged', async () => {
     let ctx!: ReturnType<typeof buildTestApp>;

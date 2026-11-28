@@ -55,6 +55,17 @@ describe('mapDomainError', () => {
     expect(mapDomainError(new GoogleTimeoutError(15_000))).toMatchObject({ status: 502, code: 'google_api_error' });
   });
 
+  it('never sends Google\'s raw response body to the client: a generic line with the status', () => {
+    const raw = '{"error":{"code":403,"message":"Calendar usage limits exceeded.","errors":[{"domain":"usageLimits","reason":"quotaExceeded"}]}}';
+    expect(mapDomainError(new GoogleApiError(403, raw, 'quotaExceeded', 'usageLimits'))).toEqual({
+      status: 502, code: 'google_api_error', message: 'Google Calendar request failed (HTTP 403)',
+    });
+    // A timeout got no answer at all: no made-up HTTP status in the user's message.
+    expect(mapDomainError(new GoogleTimeoutError(15_000))).toEqual({
+      status: 502, code: 'google_api_error', message: 'Google Calendar did not respond in time',
+    });
+  });
+
   it('replaces Google\'s raw auth message with an actionable one', () => {
     // The raw text ("invalid_grant", a gaxios stack line) is for the logs, not for a user
     // staring at a failed replan.

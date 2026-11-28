@@ -47,6 +47,29 @@ describe('googleClient.patchEvent', () => {
   });
 });
 
+describe('GoogleApiError reason and domain', () => {
+  it('are parsed from Google\'s JSON error body', async () => {
+    const body = JSON.stringify({ error: { errors: [{ domain: 'usageLimits', reason: 'rateLimitExceeded', message: 'Rate Limit Exceeded' }], code: 403, message: 'Rate Limit Exceeded' } });
+    fetchMock.mockResolvedValueOnce(new Response(body, { status: 403 }));
+    const err = await client.patchEvent('at-1', 'cal one', 'g:1', write).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GoogleApiError);
+    expect(err).toMatchObject({ status: 403, reason: 'rateLimitExceeded', domain: 'usageLimits' });
+  });
+
+  it.each([
+    ['a non-JSON body', 'nope'],
+    ['JSON without an errors list', '{"error":{"code":403}}'],
+    ['a non-string reason', '{"error":{"errors":[{"reason":42,"domain":null}]}}'],
+    ['JSON null', 'null'],
+  ])('are undefined for %s', async (_name, body) => {
+    fetchMock.mockResolvedValueOnce(new Response(body, { status: 403 }));
+    const err = await client.patchEvent('at-1', 'cal one', 'g:1', write).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GoogleApiError);
+    expect((err as GoogleApiError).reason).toBeUndefined();
+    expect((err as GoogleApiError).domain).toBeUndefined();
+  });
+});
+
 describe('googleClient.updateEvent', () => {
   it('still PUTs (full replace) — used for wholly app-owned scheduled blocks', async () => {
     await client.updateEvent('at-1', 'cal one', 'g:1', write);
