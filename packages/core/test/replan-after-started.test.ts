@@ -193,11 +193,11 @@ describe('assemble: which tasks are held, and how much the engine gets', () => {
     expect(input.pinnedBlocks).toEqual([]); // beyond the horizon: coverage only, never echoed to the engine
   });
 
-  it.each([
+  it.each<[number, number[], number, string]>([
     // [far Started minutes, planned-ahead rows (minutes), expected engine minutes, what it proves]
     [30, [60], 60, 'it HOLDS the task: capped to the 60 planned ahead (not 120 − 30 = 90)'],
     [60, [60, 30], 60, 'it COVERS its length: 120 − 60 = 60 (not the 90 planned ahead)'],
-  ] as const)('beyond the horizon, %i Started minutes with %j planned ahead → %i: %s', async (farMin, aheadMin, expected) => {
+  ])('beyond the horizon, %i Started minutes with %j planned ahead → %i: %s', async (farMin, aheadMin, expected) => {
     const far = startedBlock('09:00', '09:00', {
       startsAt: new Date('2026-01-09T09:00:00.000Z'), endsAt: new Date(Date.parse('2026-01-09T09:00:00.000Z') + farMin * M),
       startedAt: new Date('2026-01-05T11:00:00.000Z'), engineKey: null,
