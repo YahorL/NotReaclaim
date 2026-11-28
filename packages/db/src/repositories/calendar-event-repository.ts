@@ -36,6 +36,18 @@ export function createCalendarEventRepository(prisma: PrismaClient) {
       );
     },
 
+    /**
+     * Write `data` only while the row still carries `expectedUpdatedAt` — i.e. no other write
+     * happened since the caller's own (compare-and-set on the last-write stamp). Null when it did,
+     * or for another user's row. Prisma moves `updatedAt` forward on a write that applies.
+     */
+    async updateIfUnchanged(
+      userId: string, id: string, expectedUpdatedAt: Date, data: UpdateCalendarEventInput,
+    ): Promise<CalendarEvent | null> {
+      const { count } = await prisma.calendarEvent.updateMany({ where: { id, userId, updatedAt: expectedUpdatedAt }, data });
+      return count === 0 ? null : prisma.calendarEvent.findFirst({ where: { id, userId } });
+    },
+
     /** Attach Google ids after a successful write-back. Throws NotFound for other users' events. */
     setGoogleIds(userId: string, id: string, googleCalendarId: string, googleEventId: string): Promise<CalendarEvent> {
       return updateOwned(

@@ -101,7 +101,7 @@ function harness(opts: TestAppOptions & { onGoogle?: (googleEventId: string) => 
     if (e.type === 'data.changed') trace.push(`emit data.changed [${e.resources.join(',')}] | replans=${ctx.reconcileCalls.length}`);
   });
   traceCalls(ctx.scheduledBlocks, 'blocks', ['listByUserInRange', 'findById', 'create', 'update', 'delete'], trace);
-  traceCalls(ctx.calendarEvents, 'events', ['create', 'findById', 'update', 'setGoogleIds', 'clearGoogleIds', 'delete'], trace);
+  traceCalls(ctx.calendarEvents, 'events', ['create', 'findById', 'update', 'updateIfUnchanged', 'setGoogleIds', 'clearGoogleIds', 'delete'], trace);
   const send = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: Record<string, unknown>) => {
     const token = await tokenFor(ctx.app);
     return ctx.app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, ...(payload ? { payload } : {}) });
@@ -493,14 +493,18 @@ describe('PATCH /calendar/events/:id: order', () => {
       'token',
       'google.patchEvent primary/g1 Renamed 2026-01-05T09:00:00.000Z..2026-01-05T10:30:00.000Z | blocks=[] events=[e1:Renamed] announced=0 replans=0',
       // After a successful patch: the same merged values again, so the row's updatedAt is later
-      // than any sync listing that could predate the patch (and a stale upsert in between is undone).
-      'events.update e1',
+      // than any sync listing that could predate the patch — only while the row still holds
+      // this request's write (compare-and-set; Review B).
+      'events.updateIfUnchanged e1',
       'emit data.changed [calendarEvents,schedule] | replans=0',
     ]);
     expect(h.reconcileCalls).toHaveLength(1);
   });
 
-  it('a stale sync upsert landing between the update and the patch is undone by the re-write', async () => {
+  // Review B: the re-write is a compare-and-set on this request's own write, so it cannot tell a
+  // stale sync upsert from a newer app edit and leaves the row alone either way. The upsert's
+  // values then stay until the next listing, which carries the patch and is newer than the row.
+  it('a stale sync upsert landing between the update and the patch is NOT re-written over (the set misses; the next listing restores the patched values)', async () => {
     let ctx!: ReturnType<typeof harness>;
     const h = harness({
       settings: settings(), calendarEvents: [event()],
@@ -512,7 +516,27 @@ describe('PATCH /calendar/events/:id: order', () => {
     });
     ctx = h;
     await h.send('PATCH', '/calendar/events/e1', { title: 'Renamed', startsAt: '2026-01-05T09:00:00Z' });
-    expect(await h.raw.events.findById('u1', 'e1')).toMatchObject({ title: 'Renamed', startsAt: T('2026-01-05T09:00:00.000Z') });
+    expect(await h.raw.events.findById('u1', 'e1')).toMatchObject({ title: 'Standup', startsAt: T('2026-01-05T10:00:00.000Z') });
+  });
+
+  it('two overlapping edits (A, then B while A\'s Google call is pending; Google answers A last): A does not re-write over B — row and Google both say B', async () => {
+    let releaseA!: () => void;
+    const aPending = new Promise<void>((resolve) => { releaseA = resolve; });
+    const googleTitles: string[] = [];
+    const h = harness({
+      settings: settings(), calendarEvents: [event()],
+      patchEvent: async (_t, _c, _id, ev) => {
+        googleTitles.push(ev.summary); // Google applies A, then B …
+        if (ev.summary === 'A') await aPending; // … but answers A last
+      },
+    });
+    const a = h.send('PATCH', '/calendar/events/e1', { title: 'A' });
+    for (let i = 0; i < 20; i++) await tick();
+    expect((await h.send('PATCH', '/calendar/events/e1', { title: 'B' })).statusCode).toBe(200);
+    releaseA();
+    expect((await a).statusCode).toBe(200);
+    expect(googleTitles).toEqual(['A', 'B']);
+    expect(await h.raw.events.findById('u1', 'e1')).toMatchObject({ title: 'B' });
   });
 
   it.each([

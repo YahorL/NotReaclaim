@@ -303,3 +303,24 @@ describe('CalendarEventRepository.upsertMany with listedAt (the app\'s edit wins
     expect(again.updatedAt.getTime()).toBeGreaterThan(0);
   });
 });
+
+describe('CalendarEventRepository.updateIfUnchanged (the PATCH route re-writes only its own write)', () => {
+  it('writes when the row still carries the expected updatedAt, and moves updatedAt forward', async () => {
+    const user = await users.create({ email: 'cas-hit@example.com' });
+    const row = await repo.create(user.id, { title: 'A', startsAt: new Date('2026-01-01T09:00:00.000Z'), endsAt: new Date('2026-01-01T09:30:00.000Z') });
+    await prisma.calendarEvent.update({ where: { id: row.id }, data: { updatedAt: new Date(1000) } });
+    const out = await repo.updateIfUnchanged(user.id, row.id, new Date(1000), { title: 'A', startsAt: row.startsAt, endsAt: row.endsAt });
+    expect(out).toMatchObject({ id: row.id, title: 'A' });
+    expect(out!.updatedAt.getTime()).toBeGreaterThan(1000);
+  });
+
+  it("does nothing (null) when a newer write changed the row, or for another user's row", async () => {
+    const user = await users.create({ email: 'cas-miss@example.com' });
+    const other = await users.create({ email: 'cas-other@example.com' });
+    const row = await repo.create(user.id, { title: 'B', startsAt: new Date('2026-01-01T09:00:00.000Z'), endsAt: new Date('2026-01-01T09:30:00.000Z') });
+    await prisma.calendarEvent.update({ where: { id: row.id }, data: { updatedAt: new Date(2000) } });
+    expect(await repo.updateIfUnchanged(user.id, row.id, new Date(1000), { title: 'A' })).toBeNull();
+    expect(await repo.updateIfUnchanged(other.id, row.id, new Date(2000), { title: 'A' })).toBeNull();
+    expect((await repo.findById(user.id, row.id))!.title).toBe('B');
+  });
+});

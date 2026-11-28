@@ -55,10 +55,13 @@ export function registerCalendarRoutes(app: FastifyInstance, deps: AppDeps, afte
     let updated = await deps.repos.calendarEvents.update(request.userId, id, { title, startsAt, endsAt });
     if (await mirrorAppEventEdit(app, deps, request.userId, event, { title, startsAt, endsAt })) {
       // The app's edit wins (owner decision 2026-11-27): write the same values once more, AFTER
-      // Google took the patch. The row's updatedAt is then later than any sync listing that could
-      // predate the patch, which upsertMany(listedAt) therefore never applies to it; and a stale
-      // upsert that landed in between is undone.
-      updated = await deps.repos.calendarEvents.update(request.userId, id, { title, startsAt, endsAt });
+      // Google took the patch, so the row's updatedAt is later than any sync listing that could
+      // predate the patch (upsertMany(listedAt) then never applies it). Only while the row still
+      // holds THIS request's write (compare-and-set on its updatedAt): if a newer edit landed
+      // meanwhile, that request re-writes for itself — re-writing here would put this older edit
+      // back over it while Google holds the newer one. A stale sync upsert in between also makes
+      // the set miss; the next listing (which carries the patch) brings the values back.
+      updated = (await deps.repos.calendarEvents.updateIfUnchanged(request.userId, id, updated.updatedAt, { title, startsAt, endsAt })) ?? updated;
     }
     announce(request.userId);
     afterMutation(request.userId);

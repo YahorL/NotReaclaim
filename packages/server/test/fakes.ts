@@ -170,6 +170,10 @@ export function fakeScheduledBlockRepo(seed: ScheduledBlock[] = []) {
 export function fakeCalendarEventRepo(seed: CalendarEvent[] = []) {
   let rows = [...seed];
   let n = seed.length;
+  // Every write gets a later stamp than the one before, like Prisma's @updatedAt (the PATCH route
+  // compares it); handed-out rows are copies, like rows off the wire.
+  let last = 1_000_000;
+  const stamp = () => new Date(++last);
   return {
     async listByUserInRange(userId: string, start: Date, end: Date): Promise<CalendarEvent[]> {
       return rows.filter(
@@ -189,8 +193,15 @@ export function fakeCalendarEventRepo(seed: CalendarEvent[] = []) {
     async update(userId: string, id: string, data: UpdateCalendarEventInput): Promise<CalendarEvent> {
       const row = rows.find((r) => r.id === id && r.userId === userId);
       if (!row) throw new NotFoundError(`CalendarEvent ${id}`);
-      Object.assign(row, data);
-      return row;
+      Object.assign(row, data, { updatedAt: stamp() });
+      return { ...row };
+    },
+    /** Like the repository: a compare-and-set on the last-write stamp. */
+    async updateIfUnchanged(userId: string, id: string, expectedUpdatedAt: Date, data: UpdateCalendarEventInput): Promise<CalendarEvent | null> {
+      const row = rows.find((r) => r.id === id && r.userId === userId);
+      if (!row || row.updatedAt.getTime() !== expectedUpdatedAt.getTime()) return null;
+      Object.assign(row, data, { updatedAt: stamp() });
+      return { ...row };
     },
     async setGoogleIds(userId: string, id: string, googleCalendarId: string, googleEventId: string): Promise<CalendarEvent> {
       const row = rows.find((r) => r.id === id && r.userId === userId);
