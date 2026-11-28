@@ -1,7 +1,7 @@
 # Google Calendar and Sync Fixes (B2c) — Design
 
-**Status:** phase 1 (C1–C5) implemented on `fix/b2c-google-sync`. Phase 2 (C6–C10 and the lost-calendar fix) is **designed, not yet implemented**.
-**Scope:** `packages/core`, `packages/google`, `packages/server`. Phase 1 has no scheduler, schema, migration or web change.
+**Status:** implemented on `fix/b2c-google-sync`: phase 1 (C1–C5) and phase 2 (C6–C11).
+**Scope:** `packages/db` (repository methods only), `packages/core`, `packages/google`, `packages/server`. No scheduler, schema, migration or web change.
 **Source:** the scoping pass of 2026-11-27 against `b93ae23` (every claim re-checked against the code before implementing).
 
 ## Owner decisions (2026-11-27)
@@ -11,9 +11,10 @@
 | Deleting a task or habit: what happens to its entries in Google Calendar? | **"Remove upcoming, keep past"**: upcoming and in-progress entries go, past ones stay as a record of the time spent. |
 | Entries already left behind by deletes made before the fix | Left alone (deleted by hand). No sweep for "an event with no row": on the NotReclaim calendar it cannot tell leftovers from events the user typed there. |
 | Unpinning a block that has already begun, or was Started | It **stays** where it is (its tracked time is safe). Only blocks that have not begun are removed and re-planned (extends F14 "unpin removes it + replans"). |
-| When Google is failing, should newly planned blocks still appear in the app at once? | **"App first"**: yes; they reach Google when it recovers (phase 2, C7). |
-| An app-created event edited in the app and in Google within minutes | **"The app's edit wins"** (phase 2, C10). |
-| A deleted NotReclaim calendar stops every cycle for that user | **"Fix the lost calendar in this batch"** (phase 2). |
+| When Google is failing, should newly planned blocks still appear in the app at once? | **"App first"**: yes; they reach Google when it recovers (C7). |
+| An app-created event edited in the app and in Google within minutes | **"The app's edit wins"** (C10). |
+| A deleted NotReclaim calendar stops every cycle for that user | **"Fix the lost calendar in this batch"**: the app recovers by itself (C11). |
+| Usage-limit 403s | Any 403 in domain `usageLimits` (or with one of its documented reasons) is transient (accepted 2026-11-27 with phase 1). |
 
 ## Phase 1 — implemented
 
@@ -56,25 +57,41 @@
 - **A replan running at the same time** (tested against a real `reconcile`): compute + apply run under the same lock, so they either finished before the read (what they mirrored is included) or start after the delete (no owner, no rows). Drift runs outside the lock and only updates or deletes rows it already read; a write to a cascaded row fails that one cycle with NotFound, exactly as any cascade did before. Nothing re-creates a row or an event, and the next cycle is clean.
 - Supersedes the "Task deleted mid-piece … Their Google events are orphaned (pre-existing)" row of `2026-11-25-automatic-tracking-freeze-design.md`, and moves task/habit deletes inside the lock (`2026-11-25-lost-edits-per-user-lock-design.md` listed task/habit cascades among the writers outside it).
 
-## Phase 2 — designed, not yet implemented
+## Phase 2 — implemented
 
-### C6 + C7 (item 2): deterministic event ids against duplicate events
+### C6 (item 2a): event ids derived from the row; a repeated insert adopts the event
 
-- **Problem.** An insert that succeeds while storing its ids fails (a reset connection, a lost reply, a crash) leaves the row unmirrored; the next cycle inserts again: a duplicate event. Same for app events (`mirrorNewAppEvent` → `setGoogleIds`).
-- **Design.** Client-chosen ids derived from the ROW id (`eventIdFor`: `nrb`/`nre` + the uuid without dashes, base32hex-safe; a hex fallback for other ids), never from `engineKey` (keys are reissued and handed between rows). `insertOrAdopt`: insert with the id; on 409 PUT (blocks) or PATCH (app events) the desired body with `status: "confirmed"` to that id; if that answers 404/410, insert without an id (bounded escape hatch).
-- **C7, "App first":** the create branch becomes DB-first — create the row with null ids, then attach through the existing attach path. A Google failure leaves an unmirrored row (counted `attachFailed`) that the next cycle attaches, instead of no row (`createFailed`). Updates the "Google first" convention of the lost-edits spec.
+- **Problem.** An insert that succeeded while its id write failed (a reset connection, a lost reply, a crash in between) left the row unmirrored; the next cycle inserted again: a duplicate event.
+- **Ids (`google/src/event-ids.ts`, `eventIdFor`).** `nrb` (blocks) / `nre` (app events) + the row uuid's hex digits (lowercase, no dashes; 35 characters); any other id is spelled as the hex of its UTF-8 bytes. Google's rule: base32hex (`a-v`, `0-9`), 5–1024 characters, unique per calendar. Never derived from an engine key: keys are reissued and handed between rows. No migration: ids already stored stay as they are.
+- **`insertOrAdopt` (`google/src/insert-or-adopt.ts`).** Insert with the id. On 409 the calendar already holds it (our own earlier insert, or a deleted event if Google keeps deleted ids reserved): write the desired body plus `status: "confirmed"` to it — PUT for blocks, PATCH for app events — and return the id. If that write answers 404/410, insert WITHOUT an id (Google picks one): only after a 409 then a 404/410, so a row can never fail forever. Any other error is rethrown unchanged.
+- **Where.** `insertEvent(…, { id })`; reconcile's mirror inserts every block through it, under its row's id (`ScheduleMirror.create(block, row)` now receives the row). A block's id is never stored on the row before its insert succeeded: drift deletes an in-window row whose stored event is missing.
+- **Fake.** `FakeGoogleClient.eventStore` (opt-in): a Google-like store that honours ids, answers 409 on an existing id and 404 on writes to unknown ids, lists what it holds, and has switches for the two behaviours the docs leave open (below). Legacy tests keep the scripted `g-evt-N` fake.
 
-### C8 (item 7): an update answered 404/410 replaces the row
+### C7 (item 2b): app first — a new block's row is saved before its Google insert
 
-- Only reachable for rows outside drift's window (beyond a shortened horizon, or past rows moved forward by a reissued key in manual tracking): today they fail `updateFailed` on every cycle, forever. Design: the mirror throws `MirrorEventGone`; apply deletes the row and creates the block anew in the same pass (a new row, so a new event id). The pinned pass keeps a 404 as a row failure (drift then honours the Google-side delete).
+- Owner decision "App first". The create branch saves the row with no event ids and attaches it through the path a row planned before Google was linked uses (`attachEvent`): while Google fails, new blocks appear at once and are sent by a later cycle. A new block that gets its event counts `created`; one whose insert fails counts `created` + `attachFailed` (was: not saved, `createFailed`). `createFailed` now means the database refused the row.
+- "Insert landed, id write lost" and "crash between the insert and the id write" both end with ONE event next cycle (adopted under the row's id).
+- The compensating delete for refused creates (`isRejectedCreate`, `unsavedRow`) is gone: a refused create now happens before any Google call (tests pin zero mirror calls for it).
+- The lock spec's create order is updated (`2026-11-25-lost-edits-per-user-lock-design.md`, A4 and §6).
+- The counts reach the `POST /schedule/replan` reply, `schedule.updated` and `makeReplan`'s warn line (which already includes `attachFailed`); the web only types them.
 
-### C9 (item 3, hazard 6.4): duplicate row on `POST /calendar/events`
+### C8 (item 7): an update answered "event gone" replaces the row
 
-- A sync upsert landing between the insert and `setGoogleIds` creates a `source: google` row; `setGoogleIds` then hits the unique key and the app row stays unlinked. Design (after C6): pre-store the deterministic `nre…` id on the app row before the insert, then `insertOrAdopt(…, 'patch')`; clear the ids on a definite Google failure, keep them on a timeout.
+- Rows drift never lists (beyond a shortened horizon, or a past row moved forward by a reissued key in manual tracking) whose event the user deleted in Google failed `updateFailed` on every cycle, forever.
+- Reconcile's mirror throws core's `MirrorEventGone` for a 404/410 on the PUT of an already-mirrored row (never from `insertOrAdopt`'s own adopt step). Apply then deletes the row (`deleted`) and creates the block anew in the same pass (`created`, a new row so a new id). The pinned pass keeps it a failed row: the next drift honours the user's Google-side delete. Any other answer stays an isolated `updateFailed`. Re-inserting a block the user deleted is the existing rule R10 (a deleted auto block may reappear).
 
-### C10 (item 3, hazard 6.2): "The app's edit wins"
+### C9 (hazard 6.4): no duplicate row for an app-created event
 
-- A sync whose listing predates an app edit's PATCH can upsert the old times over the app row (permanent if the PATCH failed). Design: `upsertMany(…, { listedAt })` only overwrites an app row whose `updatedAt` is older than the listing; after a successful PATCH the route re-writes the merged fields once so `updatedAt` is later than any listing that predates it.
+- A sync landing between the insert and `setGoogleIds` created a read-only `google` row; the id write then hit the unique key and the app row stayed unlinked.
+- `mirrorNewAppEvent`: token lookup, then the `nre…` id is stored on the app row, THEN `insertOrAdopt(…, 'patch')`. A sync that lists the new event matches the app row and keeps it `app` (Postgres test); no DB write follows a successful insert. After a failed insert: a definite refusal (a Google 4xx) clears the ids again (`clearGoogleIds`; edits stay local, as before); a timeout, 5xx or network failure keeps them, since the insert may have landed — a later PATCH/DELETE then targets the right event (a 404 there is only logged).
+- Narrower than the scoping note (which cleared on any `GoogleApiError` but a timeout): a 5xx may have been applied, and clearing then would recreate the orphan-plus-mirror duplicate this item prevents.
+- A user with no Google account gets no ids stored (the token lookup comes first; C1's quiet path stays).
+
+### C10 (hazard 6.2): "The app's edit wins"
+
+- A sync whose listing predated an app edit's PATCH could upsert the old values over the app row — permanently if the PATCH failed, or if only the title changed.
+- `CalendarEventRepository.upsertMany(userId, events, { listedAt })`, one transaction: per id an `updateMany` that touches an APP row only when `updatedAt < listedAt` (mirrored rows always), then `createMany({ skipDuplicates })` for ids with no row; an id listed twice keeps its last copy (as the per-row upsert did). The sync passes its own `now`, read before the token refresh and the listing. Both stamps come from the host clock.
+- After a successful `patchEvent` the PATCH route writes the same merged values once more (`mirrorAppEventEdit` now says whether it succeeded): `updatedAt` is then later than any listing that could predate the patch, and a stale upsert that landed in between is undone. Postgres test: an update with identical values still advances `updatedAt`.
 
 ### C11 (item 9c): the lost calendar — "Fix the lost calendar in this batch"
 
@@ -85,16 +102,33 @@
 - **No loops, no duplicates.** At most one recovery per reconcile call: if the new calendar's listing fails too, that error is thrown. If creating the new calendar fails, the cycle fails with the rows cleared and the id forgotten; the next cycle's ensure creates it (no second warn). Two recoveries never run at once: every replan for a user goes through one per-user queue (`serialisePerUser`), and the stored-id check under the lock guards anything else. The next cycle lists the new calendar, finds every re-sent row, removes none.
 - **Unaffected:** the inbound sync and the app-event mirror use the PRIMARY calendar only (`PRIMARY_CALENDAR_ID` in `sync.ts` and `google-writeback.ts`); the recovery touches `ScheduledBlock` rows on the lost calendar and the user's stored calendar id, never a `CalendarEvent` row.
 
-## Known limits (after phase 1)
+## Google behaviours the docs leave open, and how each is tolerated
 
-- Entries left behind by task/habit deletes made before C5 stay in Google until deleted by hand.
-- A crash between C5's DB delete and its Google deletions orphans those events (as before).
-- A task/habit delete stops at its first Google failure: the remaining events are left (logged with the count).
+| Behaviour | Tolerated by | Tested through |
+|---|---|---|
+| Is a DELETED event's id still reserved (re-insert → 409)? | `insertOrAdopt`: 409 → adopt with `status: confirmed`; if that write is refused, insert without an id | `eventStore.reserveDeletedIds` true/false |
+| A PUT/PATCH to a deleted event: 404, 410, un-cancels it, or 200 leaving it cancelled? | 404/410 → insert without id. Un-cancels → adopted. 200-but-cancelled → the row stores a dead id; the next drift removes the row (not listed) and the engine re-places the block under a new row/id: heals in one cycle | `eventStore.writeToDeleted` notFound / gone / revives / staysCancelled |
+| What does listing a DELETED calendar answer? | 404 and 410 are both candidates; only Calendars: get answering 404/410 confirms | `goneCalendarListing` notFound / gone; `calendarExistsAnswer` |
+| 403 bodies for usage limits | parsed `reason`/`domain`; unparsed 403 = not transient | `google-client.test.ts`, `reconcile.test.ts` |
+
+## Known limits
+
+- Entries left behind by task/habit deletes made before C5 stay in Google until deleted by hand. A crash between C5's DB delete and its Google deletions orphans those events; a delete stops at its first Google failure (logged with the count left).
 - Drift running at the moment of a delete can still fail that one cycle with NotFound (pre-existing); the next cycle is clean.
-- The duplicate-event, out-of-window 404, app-event race and lost-calendar hazards above remain until phase 2.
-- Begun habits still lose their task buffer at the next replan (item 9a, low severity, own design; unchanged).
-- A user whose Google grant was revoked is still polled and logs an error each interval (R29 follow-up; unchanged).
+- C9: an app event whose insert timed out keeps ids that may point at nothing; there is no retry for app events (as before), so it then stays unmirrored on Google.
+- C10: incremental sync never re-lists an event it skipped. A Google-side edit made in the same few seconds as the app edit, and listed in that window, is dropped; Google keeps the user's value until either side edits again ("the app's edit wins" for same-moment conflicts only). The guard needs the server clock and the sync clock to be the same host clock (they are: one process).
+- C11: past rows on a lost calendar are not re-sent (history), nor is a running unpinned frozen piece; rows beyond the horizon are re-sent once they enter it. The `server.ts` wiring of the warn line has no test of its own.
+- An adopted event (C6/C9) keeps any Google-side fields the user added; a block's PUT replaces them (blocks are wholly app-owned, as before).
+- Begun habits still lose their task buffer at the next replan (item 9a, unchanged). A user whose Google grant was revoked is still polled and logs an error each interval (R29 follow-up, unchanged).
 
-## Real-environment checks (not wired here)
+## Real-API probe list (throwaway account; never the owner's)
 
-Google behaviours phase 2 depends on, to probe in a throwaway account: re-inserting a deleted event's id (409 or 200), PUT/PATCH to a deleted id, GET of a deleted id, listing a deleted calendar (404 or 410). After deploying phase 1, in the owner's account (observe only): delete a test task with one future block and see its entry go; unpin a hand-placed future block and see it move and its old entry go.
+1. Insert with id `nrb<hex>` → 200; insert again → 409 `duplicate` (body shape).
+2. Delete it, insert the same id again → 409 or 200 (settles "reserved").
+3. PUT and PATCH the deleted id, with and without `status: "confirmed"` → 404, 410 or 200; does it reappear in a listing?
+4. GET the deleted id → `status: cancelled`?
+5. Listing with `timeMin` and no `showDeleted` excludes cancelled events (drift's assumption).
+6. Delete a probe calendar: list its events (404 or 410?) and GET it (Calendars: get → 404?). Hide a calendar from the list: Calendars: get still 200?
+7. Not provokable safely: 403 usage-limit bodies (docs only).
+
+After deploying, in the owner's account (observe only): delete a test task with one future block and see its entry go; unpin a hand-placed future block and see it move; create an app event and see it exactly once; edit it in the app and see Google follow.

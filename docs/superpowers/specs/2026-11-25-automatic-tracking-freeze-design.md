@@ -169,7 +169,7 @@ This supersedes the lost-edits design's §3.4 and §10 Q4, which described Start
 | **Spent time** | A task with frozen auto rows **and** pinned/Started rows counts every finished one in automatic mode, and coverage counts both running kinds. Nothing is planned twice. |
 | **Duration shortened below what is done** | The engine gets nothing for that task. Not-yet-begun pieces are swept; frozen pieces stay whole, which can over-count by up to one piece. |
 | **Duration lengthened after the pieces are done** | New pieces under new keys past the history's (`task:t1:1` after `:0`). |
-| **Task deleted mid-piece** | Rows cascade (schema). Unchanged. Their Google events are orphaned (pre-existing). |
+| **Task deleted mid-piece** | Rows cascade (schema). Unchanged. Their Google events are orphaned (pre-existing). *Superseded 2026-11-27 by `2026-11-27-google-sync-fixes-design.md` C5: upcoming and in-progress events are now removed with the task.* |
 | **Completed-task purge (30 days)** | Cascades the rows, kept history included. Unchanged. |
 | **Stats** (`/schedule/preview`) | The running frozen piece is echoed at its real time. Finished pieces were never in the preview. |
 | **Due dates and the unscheduled banner** | Coverage takes the running piece out of `remaining`, so a piece can no longer jump past its deadline while it is being worked on. |
