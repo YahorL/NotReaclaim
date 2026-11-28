@@ -74,24 +74,36 @@ export function createCalendarEventRepository(prisma: PrismaClient) {
       });
     },
 
-    async upsertMany(userId: string, events: UpsertCalendarEventInput[]): Promise<void> {
-      await prisma.$transaction(
-        events.map((e) =>
-          prisma.calendarEvent.upsert({
-            where: {
-              userId_googleCalendarId_googleEventId: {
-                userId,
-                googleCalendarId: e.googleCalendarId,
-                googleEventId: e.googleEventId,
-              },
-            },
-            create: { userId, ...e, source: 'google' },
-            // Never touch `source` here: an app-created event that was written
-            // back to Google and later mirrored must stay 'app'.
-            update: { title: e.title, startsAt: e.startsAt, endsAt: e.endsAt },
+    /**
+     * Mirror listed Google events: update the row holding each (calendar, event) id, create the
+     * missing ones as `source: 'google'`, in one transaction. Never touches `source`: an
+     * app-created event that was written back to Google and is listed again stays 'app'.
+     *
+     * `listedAt` (when the listing was taken; the sync's own clock): an APP row is overwritten
+     * only when it was last written before it (`updatedAt < listedAt`), so a listing that
+     * predates an app edit — and the edit's PATCH to Google — cannot revert that edit (owner
+     * decision 2026-11-27, "the app's edit wins"). Mirrored rows are always updated. Without
+     * `listedAt` every listed row is overwritten. An id listed twice keeps its last copy.
+     */
+    async upsertMany(userId: string, events: UpsertCalendarEventInput[], opts: { listedAt?: Date } = {}): Promise<void> {
+      const last = new Map<string, UpsertCalendarEventInput>();
+      for (const e of events) last.set(`${e.googleCalendarId}\u0000${e.googleEventId}`, e);
+      const unique = [...last.values()];
+      if (unique.length === 0) return;
+      const appGuard = opts.listedAt ? { OR: [{ source: 'google' as const }, { updatedAt: { lt: opts.listedAt } }] } : {};
+      await prisma.$transaction([
+        ...unique.map((e) =>
+          prisma.calendarEvent.updateMany({
+            where: { userId, googleCalendarId: e.googleCalendarId, googleEventId: e.googleEventId, ...appGuard },
+            data: { title: e.title, startsAt: e.startsAt, endsAt: e.endsAt },
           }),
         ),
-      );
+        // A row that exists (updated above, or guarded) is skipped by its unique key.
+        prisma.calendarEvent.createMany({
+          data: unique.map((e) => ({ userId, ...e, source: 'google' as const })),
+          skipDuplicates: true,
+        }),
+      ]);
     },
 
     async deleteByGoogleEventIds(

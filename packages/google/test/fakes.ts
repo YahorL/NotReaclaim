@@ -265,6 +265,8 @@ export function fakeSyncStateRepo(initial: CalendarSyncState | null = null) {
 /** A stored calendar row, reduced to what the sync engine can observe. */
 interface FakeCalendarRow extends UpsertCalendarEventInput {
   source: 'app' | 'google';
+  /** Last write; only the listedAt guard reads it. */
+  updatedAt?: Date;
 }
 
 /**
@@ -278,15 +280,20 @@ export function fakeEventsRepo(seed: FakeCalendarRow[] = []) {
   const upserted: UpsertCalendarEventInput[][] = [];
   const deleted: string[][] = [];
   const clearedCalendars: string[] = [];
+  const listedAt: Array<Date | undefined> = [];
   return {
-    async upsertMany(_userId: string, events: UpsertCalendarEventInput[]): Promise<void> {
+    /** Like the repository: an app row last written at or after `listedAt` is not overwritten. */
+    async upsertMany(_userId: string, events: UpsertCalendarEventInput[], opts: { listedAt?: Date } = {}): Promise<void> {
       upserted.push(events);
+      listedAt.push(opts.listedAt);
       for (const e of events) {
         const existing = rows.find(
           (r) => r.googleCalendarId === e.googleCalendarId && r.googleEventId === e.googleEventId,
         );
-        if (existing) Object.assign(existing, e); // never touches `source`
-        else rows.push({ ...e, source: 'google' });
+        const guarded = existing?.source === 'app' && opts.listedAt != null && existing.updatedAt != null
+          && existing.updatedAt.getTime() >= opts.listedAt.getTime();
+        if (existing && !guarded) Object.assign(existing, e); // never touches `source`
+        else if (!existing) rows.push({ ...e, source: 'google' });
       }
     },
     async deleteByGoogleEventIds(_userId: string, googleCalendarId: string, ids: string[]): Promise<void> {
@@ -303,6 +310,7 @@ export function fakeEventsRepo(seed: FakeCalendarRow[] = []) {
     upserted,
     deleted,
     clearedCalendars,
+    listedAt,
   };
 }
 

@@ -12,6 +12,7 @@ import type { AppDeps } from './app.js';
  * `quietWhenNotConnected` (a first insert only): a user with no Google account has nothing to
  * mirror to, which is not a failure — debug line, no warn. Writes for a row that already has
  * Google ids never pass it: there a missing account leaves the Google copy stale or orphaned.
+ * Resolves true when the call succeeded.
  */
 export async function bestEffortGoogleWrite(
   app: FastifyInstance,
@@ -19,16 +20,18 @@ export async function bestEffortGoogleWrite(
   userId: string,
   onFailure: { fields: Record<string, unknown>; message: string; quietWhenNotConnected?: boolean },
   call: (accessToken: string) => Promise<unknown>,
-): Promise<void> {
+): Promise<boolean> {
   try {
     const accessToken = await deps.google.tokens.getAccessToken(userId, deps.now());
     await call(accessToken);
+    return true;
   } catch (err) {
     if (onFailure.quietWhenNotConnected && err instanceof GoogleNotConnectedError) {
       app.log.debug(onFailure.fields, 'google write-back skipped: no Google account');
-      return;
+      return false;
     }
     app.log.warn({ err, ...onFailure.fields }, onFailure.message);
+    return false;
   }
 }
 
@@ -86,7 +89,7 @@ function isDefiniteRefusal(err: unknown): boolean {
  * Best-effort write-back of an edit to an event previously mirrored to Google (`before` carries
  * the ids; a row without both is skipped without a token lookup). PATCH (merge), not PUT — the
  * user may have added a description/location/attendees on the Google side. A failure leaves the
- * Google copy stale, so it must be visible in the log.
+ * Google copy stale, so it must be visible in the log. Resolves true only when Google took the patch.
  */
 export async function mirrorAppEventEdit(
   app: FastifyInstance,
@@ -94,10 +97,10 @@ export async function mirrorAppEventEdit(
   userId: string,
   before: CalendarEvent,
   merged: { title: string; startsAt: Date; endsAt: Date },
-): Promise<void> {
+): Promise<boolean> {
   const { googleEventId, googleCalendarId } = before;
-  if (!googleEventId || !googleCalendarId) return;
-  await bestEffortGoogleWrite(
+  if (!googleEventId || !googleCalendarId) return false;
+  return bestEffortGoogleWrite(
     app, deps, userId,
     { fields: { eventId: before.id }, message: 'google write-back failed: event edit not mirrored' },
     (accessToken) => deps.google.client.patchEvent(accessToken, googleCalendarId, googleEventId, {

@@ -84,7 +84,10 @@ export async function syncPrimaryCalendar(deps: SyncDeps, userId: string, now: n
     // the UPDATE branch, which never touches `source` — so they stay editable 'app' rows.
     await deps.events.deleteMirroredByCalendar(userId, PRIMARY_CALENDAR_ID);
   }
-  if (toUpsert.length > 0) await deps.events.upsertMany(userId, toUpsert);
+  // `now` was read before the token refresh and the listing, so it is never later than the moment
+  // Google answered: an app row written after it (an edit whose PATCH the listing may predate)
+  // keeps the app's values ("the app's edit wins"); the next listing carries Google's copy.
+  if (toUpsert.length > 0) await deps.events.upsertMany(userId, toUpsert, { listedAt: new Date(now) });
   if (toDelete.length > 0) await deps.events.deleteByGoogleEventIds(userId, PRIMARY_CALENDAR_ID, toDelete);
 
   await deps.syncState.upsert(userId, PRIMARY_CALENDAR_ID, {

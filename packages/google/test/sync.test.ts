@@ -145,3 +145,25 @@ describe('syncPrimaryCalendar', () => {
     expect(d.events.clearedCalendars).toEqual([]);
   });
 });
+
+describe('syncPrimaryCalendar: the app\'s edit wins over a listing taken before it', () => {
+  it('passes its own clock as listedAt, so an app row edited after it is left as it is', async () => {
+    const NOW = Date.parse('2026-01-05T12:00:00.000Z');
+    const events = fakeEventsRepo([
+      // Edited in the app 1 s after this sync took its listing; the listing still has the old time.
+      { googleCalendarId: 'primary', googleEventId: 'nre1', title: 'Edited', startsAt: new Date('2026-01-05T15:00:00Z'), endsAt: new Date('2026-01-05T15:30:00Z'), source: 'app', updatedAt: new Date(NOW + 1000) },
+      // A mirrored row is always updated.
+      { googleCalendarId: 'primary', googleEventId: 'g2', title: 'Old', startsAt: new Date('2026-01-05T08:00:00Z'), endsAt: new Date('2026-01-05T08:30:00Z'), source: 'google', updatedAt: new Date(NOW + 1000) },
+    ]);
+    const client = new FakeGoogleClient();
+    client.listQueue = [{ events: [timed('nre1', '2026-01-05T09:00:00Z', '2026-01-05T09:30:00Z'), timed('g2', '2026-01-05T10:00:00Z', '2026-01-05T10:30:00Z')], nextSyncToken: 't' }];
+
+    await syncPrimaryCalendar(deps(client, makeSyncState({ syncToken: 'tok' }), events), 'u1', NOW);
+
+    expect(events.listedAt).toEqual([new Date(NOW)]);
+    expect(events.all().map((r) => [r.googleEventId, r.title, r.startsAt.toISOString()])).toEqual([
+      ['nre1', 'Edited', '2026-01-05T15:00:00.000Z'],
+      ['g2', 'g2', '2026-01-05T10:00:00.000Z'],
+    ]);
+  });
+});

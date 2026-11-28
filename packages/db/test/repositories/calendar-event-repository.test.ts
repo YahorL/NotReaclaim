@@ -242,3 +242,64 @@ describe('CalendarEventRepository', () => {
     expect(await repo.findById(user.id, created.id)).toBeNull();
   });
 });
+
+/**
+ * Hazard 6.2, owner decision 2026-11-27 "The app's edit wins": a sync whose Google listing was
+ * taken BEFORE an app edit reached Google must not write the listing's stale copy over the app
+ * row. upsertMany(…, { listedAt }) overwrites an APP row only when it was last written before
+ * the listing (updatedAt < listedAt); mirrored (google) rows are always updated; unknown ids are
+ * created. Stamps are relative to each row's own updatedAt (±1 s), never sleeps.
+ */
+describe('CalendarEventRepository.upsertMany with listedAt (the app\'s edit wins)', () => {
+  const day = { from: new Date('2026-01-01T00:00:00.000Z'), to: new Date('2026-01-02T00:00:00.000Z') };
+  async function appRowWrittenBack(email: string) {
+    const user = await users.create({ email });
+    const row = await repo.create(user.id, { title: 'Edited in the app', startsAt: new Date('2026-01-01T11:00:00.000Z'), endsAt: new Date('2026-01-01T11:30:00.000Z') });
+    const linked = await repo.setGoogleIds(user.id, row.id, 'primary', 'nre1');
+    return { user, row: linked };
+  }
+  const stale = event({ googleEventId: 'nre1', title: 'Stale listing', startsAt: new Date('2026-01-01T09:00:00.000Z'), endsAt: new Date('2026-01-01T09:30:00.000Z') });
+  const list = async (userId: string) => repo.listByUserInRange(userId, day.from, day.to);
+
+  it('an app row written AFTER the listing was taken is left as it is', async () => {
+    const { user, row } = await appRowWrittenBack('guard-after@example.com');
+    await repo.upsertMany(user.id, [stale], { listedAt: new Date(row.updatedAt.getTime() - 1000) });
+    expect((await list(user.id)).map((e) => [e.title, e.startsAt.toISOString(), e.source])).toEqual([['Edited in the app', '2026-01-01T11:00:00.000Z', 'app']]);
+  });
+
+  it('an app row written BEFORE the listing takes Google\'s copy (a later Google-side edit still syncs in)', async () => {
+    const { user, row } = await appRowWrittenBack('guard-before@example.com');
+    await repo.upsertMany(user.id, [stale], { listedAt: new Date(row.updatedAt.getTime() + 1000) });
+    expect((await list(user.id)).map((e) => [e.title, e.startsAt.toISOString(), e.source])).toEqual([['Stale listing', '2026-01-01T09:00:00.000Z', 'app']]);
+  });
+
+  it('a mirrored (google) row is always updated, however recent', async () => {
+    const user = await users.create({ email: 'guard-google@example.com' });
+    await repo.upsertMany(user.id, [event({ title: 'Old' })]);
+    await repo.upsertMany(user.id, [event({ title: 'New' })], { listedAt: new Date(0) });
+    expect((await list(user.id)).map((e) => [e.title, e.source])).toEqual([['New', 'google']]);
+  });
+
+  it('unknown ids are created as google rows, in the same call as the guarded updates', async () => {
+    const { user, row } = await appRowWrittenBack('guard-create@example.com');
+    await repo.upsertMany(user.id, [stale, event({ googleEventId: 'g-fresh', title: 'Fresh' })], { listedAt: new Date(row.updatedAt.getTime() - 1000) });
+    expect((await list(user.id)).map((e) => [e.googleEventId, e.title, e.source]).sort()).toEqual([
+      ['g-fresh', 'Fresh', 'google'], ['nre1', 'Edited in the app', 'app'],
+    ]);
+  });
+
+  it('an id listed twice in one batch keeps its LAST copy (as the per-row upsert did)', async () => {
+    const user = await users.create({ email: 'guard-dupe@example.com' });
+    await repo.upsertMany(user.id, [event({ title: 'First' }), event({ title: 'Last' })], { listedAt: new Date() });
+    expect((await list(user.id)).map((e) => e.title)).toEqual(['Last']);
+    await repo.upsertMany(user.id, [event({ title: 'Again first' }), event({ title: 'Again last' })], { listedAt: new Date() });
+    expect((await list(user.id)).map((e) => e.title)).toEqual(['Again last']);
+  });
+
+  it('an update that writes the SAME values still moves updatedAt forward (the PATCH route\'s re-write relies on it)', async () => {
+    const { user, row } = await appRowWrittenBack('guard-touch@example.com');
+    await prisma.calendarEvent.update({ where: { id: row.id }, data: { updatedAt: new Date(0) } }); // a known old stamp
+    const again = await repo.update(user.id, row.id, { title: row.title, startsAt: row.startsAt, endsAt: row.endsAt });
+    expect(again.updatedAt.getTime()).toBeGreaterThan(0);
+  });
+});

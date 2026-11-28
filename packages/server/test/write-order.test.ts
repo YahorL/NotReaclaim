@@ -481,7 +481,7 @@ describe('PATCH /calendar/events/:id: order', () => {
     };
   }
 
-  it('commits the update, awaits the Google patch with the MERGED values, THEN announces and replans; replies with the updated row', async () => {
+  it('commits the update, awaits the Google patch with the MERGED values, re-writes the row once (the app\'s edit wins), THEN announces and replans; replies with the updated row', async () => {
     const h = harness({ settings: settings(), calendarEvents: [event()] });
     detachFind(h);
     const res = await h.send('PATCH', '/calendar/events/e1', { title: 'Renamed', startsAt: '2026-01-05T09:00:00Z' });
@@ -492,9 +492,37 @@ describe('PATCH /calendar/events/:id: order', () => {
       'events.update e1',
       'token',
       'google.patchEvent primary/g1 Renamed 2026-01-05T09:00:00.000Z..2026-01-05T10:30:00.000Z | blocks=[] events=[e1:Renamed] announced=0 replans=0',
+      // After a successful patch: the same merged values again, so the row's updatedAt is later
+      // than any sync listing that could predate the patch (and a stale upsert in between is undone).
+      'events.update e1',
       'emit data.changed [calendarEvents,schedule] | replans=0',
     ]);
     expect(h.reconcileCalls).toHaveLength(1);
+  });
+
+  it('a stale sync upsert landing between the update and the patch is undone by the re-write', async () => {
+    let ctx!: ReturnType<typeof harness>;
+    const h = harness({
+      settings: settings(), calendarEvents: [event()],
+      patchEvent: async () => {
+        // The poller's upsert of a listing taken before this edit (it ignores app rows only when
+        // they are newer than the listing; this one predates the edit) writes the old values.
+        await ctx.raw.events.update('u1', 'e1', { title: 'Standup', startsAt: T('2026-01-05T10:00:00.000Z') });
+      },
+    });
+    ctx = h;
+    await h.send('PATCH', '/calendar/events/e1', { title: 'Renamed', startsAt: '2026-01-05T09:00:00Z' });
+    expect(await h.raw.events.findById('u1', 'e1')).toMatchObject({ title: 'Renamed', startsAt: T('2026-01-05T09:00:00.000Z') });
+  });
+
+  it.each([
+    ['the patch fails', { patchEvent: async () => { throw new GoogleApiError(503, 'backend error'); } }],
+    ['the row was never mirrored', { calendarEvents: [event({ googleEventId: null, googleCalendarId: null })] }],
+  ])('no re-write when %s', async (_name, over) => {
+    const h = harness({ settings: settings(), calendarEvents: [event()], ...over });
+    const res = await h.send('PATCH', '/calendar/events/e1', { title: 'Renamed' });
+    expect(res.statusCode).toBe(200);
+    expect(h.trace.filter((t) => t === 'events.update e1')).toHaveLength(1);
   });
 
   it('an inverted merged range replies 400 invalid_range before any write', async () => {
