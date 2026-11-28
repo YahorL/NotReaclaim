@@ -746,7 +746,7 @@ describe('assembleScheduleInput habit slots', () => {
 describe('assembleScheduleInput started tasks', () => {
   const NOW = Date.parse('2026-01-05T12:00:00.000Z'); // Monday noon UTC
 
-  it('excludes a task that has a started block from auto-scheduling', async () => {
+  it('holds a task whose Started block is still ahead: with nothing else planned ahead, nothing reaches the engine', async () => {
     const input = await assembleScheduleInput(
       fakeRepos({
         settings: makeSettings({ workingHours: [{ weekday: 1, startMinute: 0, endMinute: 1440 }] as never }),
@@ -760,7 +760,24 @@ describe('assembleScheduleInput started tasks', () => {
       }),
       'u1', NOW,
     );
-    expect(input.tasks.find((t) => t.id === 't1')).toBeUndefined(); // user-managed → not auto-scheduled
+    expect(input.tasks.find((t) => t.id === 't1')).toBeUndefined(); // held: nothing added while it runs or lies ahead
+  });
+
+  it('plans a task again once its Started block has ended: duration − spent', async () => {
+    const input = await assembleScheduleInput(
+      fakeRepos({
+        settings: makeSettings({ workingHours: [{ weekday: 1, startMinute: 0, endMinute: 1440 }] as never }),
+        categories: [makeCategory()],
+        tasks: [makeTask({ id: 't1', durationMs: 7_200_000 })], // 2h
+        blocks: [makeBlock({
+          id: 'b1', taskId: 't1', habitId: null, pinned: true,
+          startsAt: new Date('2026-01-05T11:00:00.000Z'), endsAt: new Date('2026-01-05T11:30:00.000Z'),
+          startedAt: new Date('2026-01-05T11:00:00.000Z'),
+        })],
+      }),
+      'u1', NOW,
+    );
+    expect(input.tasks.find((t) => t.id === 't1')!.durationMs).toBe(5_400_000); // 2 h − the 30 minutes done
   });
 
   it('still schedules a task whose blocks are all un-started', async () => {

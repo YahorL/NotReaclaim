@@ -157,11 +157,19 @@ export async function assembleScheduleInput(
     }
   }
 
-  // A task the user has Started becomes user-managed: stop auto-scheduling it (no surprise
-  // "remainder" tiles when Start shrinks its block). Its pinned/started blocks stay; apply
-  // clears its stale auto blocks since it drops out of the desired schedule.
-  const startedTaskIds = new Set(
-    blocks.filter((b) => b.startedAt != null && b.taskId != null).map((b) => b.taskId as string),
+  // A task is HELD while one of its Started blocks is running or still ahead (`endsAt > now`;
+  // both tracking modes, pinned or not — the web's "running Started block" rule). Start can
+  // shrink a block (a late Start pulls its start to round15(now)), and planning the freed
+  // minutes at once would conjure a surprise tile at the press (Review 16c). So while held, the
+  // engine gets no more than the task's pieces already planned ahead (see `plannedAhead` below):
+  // nothing appears or disappears at the press. A held task whose remaining time exceeds what
+  // is planned ahead gets that difference planned once the block is over: when no Started block
+  // of it runs or lies ahead, its whole remaining time (duration − spent − pinned coverage) is
+  // planned again, and reported as unscheduled when it does not fit.
+  const heldTaskIds = new Set(
+    blocks
+      .filter((b) => b.startedAt != null && b.taskId != null && b.endsAt.getTime() > now)
+      .map((b) => b.taskId as string),
   );
 
   // Pinned-block coverage (running frozen pieces included) reduces the work the engine must
@@ -188,15 +196,37 @@ export async function assembleScheduleInput(
     if (index != null) firstChunkIndex.set(b.taskId!, Math.max(firstChunkIndex.get(b.taskId!) ?? 0, index + 1));
   }
 
+  // The `task:<id>:<i>` indexes held by each task's Started rows (running, ahead or ended). The
+  // task's pieces never take one of them (see the numbering below): a reissued key would be
+  // released from a pinned Started row (a needless write and Google insert), and an UN-pinned
+  // Started row that has ended (manual tracking: Unpin on its tile) would be MOVED to the new
+  // piece's place, destroying the tracked time.
+  const startedKeyIndexes = new Map<string, number[]>();
+  for (const b of blocks) {
+    if (b.startedAt == null || b.taskId == null) continue;
+    const index = taskChunkIndex(b.engineKey, b.taskId);
+    if (index != null) startedKeyIndexes.set(b.taskId, [...(startedKeyIndexes.get(b.taskId) ?? []), index]);
+  }
+
+  // What a held task already has planned ahead: its un-pinned, never-Started rows that have not
+  // ended and are not frozen. In automatic tracking a begun row is frozen and already counts as
+  // coverage, so only rows still to come are here; in manual tracking an un-started row slides
+  // even once begun, so it counts until it ends.
+  const plannedAheadMs = (taskId: string) => blocks
+    .filter((b) => b.taskId === taskId && !b.pinned && b.startedAt == null && b.endsAt.getTime() > now
+      && !isFrozenTaskRow(b, now, settings))
+    .reduce((sum, b) => sum + (b.endsAt.getTime() - b.startsAt.getTime()), 0);
+
   const allTasks = await repos.tasks.listByUser(userId);
   const tasks: FlexibleTask[] = [];
   const undatedTaskIds: string[] = [];
   for (const t of allTasks) {
     if (!SCHEDULABLE_TASK_STATUSES.includes(t.status)) continue;
-    if (startedTaskIds.has(t.id)) continue; // started → user-managed
     const flexible = toFlexibleTask(t, horizonEnd.getTime());
     const spent = computeSpentMs(t.id, blocks, settings.requireStartToTrack, now);
-    const remaining = flexible.durationMs - (taskCoverageMs.get(t.id) ?? 0) - spent;
+    let remaining = flexible.durationMs - (taskCoverageMs.get(t.id) ?? 0) - spent;
+    // Held: keep what is planned, add nothing (see heldTaskIds).
+    if (heldTaskIds.has(t.id)) remaining = Math.min(remaining, plannedAheadMs(t.id));
     if (remaining <= 0) continue;
     // Listed only once the task is known to reach the engine: one fully covered by pinned
     // blocks never gets there, so it has nothing to be filtered out of downstream.
@@ -209,7 +239,14 @@ export async function assembleScheduleInput(
     if (t.notBefore) {
       allowedWindows = intersectIntervals(allowedWindows, [{ start: t.notBefore.getTime(), end: horizonEnd.getTime() }]);
     }
-    const first = firstChunkIndex.get(t.id);
+    let first = firstChunkIndex.get(t.id) ?? 0;
+    // Number the pieces past every key a Started row of the task holds — but only when they
+    // would otherwise take one: at most ceil(remaining / maxChunk) pieces are placed (the split
+    // never makes more), numbered from `first`. A Started LATER piece (its key above that range)
+    // then leaves the earlier pieces' numbering, and so their rows and events, alone.
+    const held = startedKeyIndexes.get(t.id) ?? [];
+    const pieces = Math.max(1, Math.ceil(remaining / flexible.maxChunkMs));
+    if (held.some((i) => i >= first && i < first + pieces)) first = Math.max(...held) + 1;
     tasks.push({ ...flexible, durationMs: remaining, allowedWindows, ...(first ? { firstChunkIndex: first } : {}) });
   }
 
