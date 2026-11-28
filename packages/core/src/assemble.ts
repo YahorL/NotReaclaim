@@ -37,6 +37,9 @@ export interface SchedulingRepositories {
 
 const SCHEDULABLE_TASK_STATUSES: TaskStatus[] = ['pending', 'scheduled'];
 
+/** Upper bound for "every row ahead": a plain ISO year the database stores as is. */
+const END_OF_TIME = new Date('9999-12-31T23:59:59.999Z');
+
 /**
  * The engine input plus the ids of tasks that have NO due date. The engine is
  * deliberately unaware of undated tasks (they reach it with `dueBy` = horizon end);
@@ -119,6 +122,13 @@ export async function assembleScheduleInput(
   });
 
   const blocks = await repos.scheduledBlocks.listByUserInRange(userId, new Date(0), horizonEnd);
+  // Started task rows that begin at or after the horizon end (a Started block dragged further
+  // out). They still hold their task and, when pinned, cover their length (see heldTaskIds and
+  // the coverage below) — or the same time would be planned a second time inside the horizon.
+  // Read separately so nothing else that reads `blocks` changes; never handed to the engine.
+  const blockIds = new Set(blocks.map((b) => b.id));
+  const startedBeyond = (await repos.scheduledBlocks.listByUserInRange(userId, horizonEnd, END_OF_TIME))
+    .filter((b) => b.startedAt != null && b.taskId != null && b.startsAt.getTime() >= horizonEnd.getTime() && !blockIds.has(b.id));
   // A frozen task piece (automatic tracking, start passed: isFrozenTaskRow) that is still
   // running goes to the engine exactly like a pinned block: busy with the task buffer on both
   // sides, its full length counted toward the task below (so that time is not planned again),
@@ -167,7 +177,7 @@ export async function assembleScheduleInput(
   // of it runs or lies ahead, its whole remaining time (duration − spent − pinned coverage) is
   // planned again, and reported as unscheduled when it does not fit.
   const heldTaskIds = new Set(
-    blocks
+    [...blocks, ...startedBeyond]
       .filter((b) => b.startedAt != null && b.taskId != null && b.endsAt.getTime() > now)
       .map((b) => b.taskId as string),
   );
@@ -180,6 +190,11 @@ export async function assembleScheduleInput(
     if (b.sourceType === 'task') {
       taskCoverageMs.set(b.sourceId, (taskCoverageMs.get(b.sourceId) ?? 0) + (b.end - b.start));
     }
+  }
+  // A pinned Started row beyond the horizon covers its length like a pinned block inside it
+  // (an un-pinned one is not coverage inside the horizon either: the Unpin known limit).
+  for (const b of startedBeyond) {
+    if (b.pinned) taskCoverageMs.set(b.taskId!, (taskCoverageMs.get(b.taskId!) ?? 0) + (b.endsAt.getTime() - b.startsAt.getTime()));
   }
 
   // Stable keys: number a task's remaining pieces after the highest `task:<id>:<i>` key that a
@@ -202,7 +217,7 @@ export async function assembleScheduleInput(
   // Started row that has ended (manual tracking: Unpin on its tile) would be MOVED to the new
   // piece's place, destroying the tracked time.
   const startedKeyIndexes = new Map<string, number[]>();
-  for (const b of blocks) {
+  for (const b of [...blocks, ...startedBeyond]) {
     if (b.startedAt == null || b.taskId == null) continue;
     const index = taskChunkIndex(b.engineKey, b.taskId);
     if (index != null) startedKeyIndexes.set(b.taskId, [...(startedKeyIndexes.get(b.taskId) ?? []), index]);

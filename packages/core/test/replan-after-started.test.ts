@@ -15,7 +15,7 @@ import type {
 } from '@notreclaim/db';
 import { assembleScheduleInput } from '../src/assemble.js';
 import { computeDesiredSchedule } from '../src/compute.js';
-import { applyDesiredSchedule, type ApplyCounts, type ScheduleMirror } from '../src/apply.js';
+import { applyDesiredSchedule, planLocally, type ApplyCounts, type ScheduleMirror } from '../src/apply.js';
 import { horizonEndMs } from '../src/time-windows.js';
 import { computeSpentMs } from '../src/spent.js';
 import { startBlockPatch, stopBlockEndMs } from '../src/block-timer.js';
@@ -172,6 +172,57 @@ describe('assemble: which tasks are held, and how much the engine gets', () => {
       expect(input.tasks.find((t) => t.id === 't1')).toBeUndefined(); // held, nothing planned ahead
     });
   }
+
+  it('a pinned Started block beyond the horizon (read separately, range-honouring repo) holds the task and covers its length', async () => {
+    const far = startedBlock('09:00', '10:00', {
+      startsAt: new Date('2026-01-09T09:00:00.000Z'), endsAt: new Date('2026-01-09T10:00:00.000Z'),
+      startedAt: new Date('2026-01-05T11:00:00.000Z'), engineKey: 'task:t1:0',
+    });
+    const planned = makeBlock({
+      id: 'p1', taskId: 't1', pinned: false, engineKey: 'task:t1:1',
+      startsAt: new Date('2026-01-05T13:00:00.000Z'), endsAt: new Date('2026-01-05T14:00:00.000Z'),
+    });
+    const rows = [far, planned];
+    const base = repos(rows, { horizonDays: 1 });
+    const input = await assembleScheduleInput({
+      ...base,
+      scheduledBlocks: { listByUserInRange: async (_u, s, e) => rows.filter((b) => b.startsAt < e && b.endsAt > s) },
+    }, 'u1', NOW);
+    // 120 − 60 (the far Started hour) = 60 remain; held, 60 planned ahead → 60, numbered past its key.
+    expect(input.tasks.find((t) => t.id === 't1')).toMatchObject({ durationMs: 60 * M, firstChunkIndex: 1 });
+    expect(input.pinnedBlocks).toEqual([]); // beyond the horizon: coverage only, never echoed to the engine
+  });
+
+  it.each([
+    // [far Started minutes, planned-ahead rows (minutes), expected engine minutes, what it proves]
+    [30, [60], 60, 'it HOLDS the task: capped to the 60 planned ahead (not 120 − 30 = 90)'],
+    [60, [60, 30], 60, 'it COVERS its length: 120 − 60 = 60 (not the 90 planned ahead)'],
+  ] as const)('beyond the horizon, %i Started minutes with %j planned ahead → %i: %s', async (farMin, aheadMin, expected) => {
+    const far = startedBlock('09:00', '09:00', {
+      startsAt: new Date('2026-01-09T09:00:00.000Z'), endsAt: new Date(Date.parse('2026-01-09T09:00:00.000Z') + farMin * M),
+      startedAt: new Date('2026-01-05T11:00:00.000Z'), engineKey: null,
+    });
+    const ahead = aheadMin.map((m, i) => makeBlock({
+      id: `p${i}`, taskId: 't1', pinned: false, engineKey: `task:t1:${i}`,
+      startsAt: new Date(Date.parse('2026-01-05T13:00:00.000Z') + i * 2 * H), endsAt: new Date(Date.parse('2026-01-05T13:00:00.000Z') + i * 2 * H + m * M),
+    }));
+    const rows = [far, ...ahead];
+    const input = await assembleScheduleInput({
+      ...repos(rows, { horizonDays: 1 }),
+      scheduledBlocks: { listByUserInRange: async (_u, s, e) => rows.filter((b) => b.startsAt < e && b.endsAt > s) },
+    }, 'u1', NOW);
+    expect(input.tasks.find((t) => t.id === 't1')!.durationMs).toBe(expected * M);
+  });
+
+  it('held task + a hand-placed (pinned, never Started) block ahead: the engine gets nothing extra for it', async () => {
+    // Started 11:45–12:30 running (45), hand-placed 13:00–13:30 (30): 120 − 75 = 45 remain, nothing planned ahead.
+    const hand = makeBlock({
+      id: 'h', taskId: 't1', pinned: true, engineKey: null,
+      startsAt: new Date('2026-01-05T13:00:00.000Z'), endsAt: new Date('2026-01-05T13:30:00.000Z'),
+    });
+    const input = await assembleScheduleInput(repos([startedBlock('11:45', '12:30'), hand]), 'u1', NOW);
+    expect(input.tasks.find((t) => t.id === 't1')).toBeUndefined();
+  });
 
   it('manual: an un-started piece of the task that has begun (it slides in manual) counts as planned ahead', async () => {
     const sliding = makeBlock({
@@ -345,6 +396,33 @@ describe('timelines: pressing Start changes nothing for the Started task; its re
     expect(w.rowsOf('X')[0]).toMatchObject({ id: r.id, startsAt: new Date(at('09:00')), endsAt: new Date(at('10:00')), startedAt: new Date(at('09:00')) });
     expect(w.spentMin('X', at('10:05'))).toBe(60);
     expect(w.minutes('X')).toBe(120);
+  });
+
+  for (const requireStartToTrack of [false, true]) {
+    it(`${requireStartToTrack ? 'manual' : 'automatic'}: a Started block dragged BEYOND the horizon still holds its task and covers its time (nothing planned twice)`, async () => {
+      // Horizon 1 day; the Started hour is dragged to Thursday (day 4).
+      const w = world([task('X', 1)], { requireStartToTrack, horizonDays: 1 });
+      await w.replan(at('08:00'));
+      const r = w.start('X', 0, at('08:30'));
+      await w.replan(at('08:30'));
+      Object.assign(r, { startsAt: new Date(at('09:00', '2026-01-08')), endsAt: new Date(at('10:00', '2026-01-08')) });
+      await w.replan(at('08:35'));
+      expect(w.times('X')).toEqual(['01-08 09:00–10:00*']); // was: another hour planned today (120 for a 60-minute task)
+      expect(w.minutes('X')).toBe(60);
+    });
+  }
+
+  it('through planLocally: a Started block beyond the horizon — the task gets nothing more planned today', async () => {
+    const settings = weekdaySettings({ horizonDays: 1 });
+    const store = blockStore();
+    store.rows().push(makeBlock({
+      id: 'far', taskId: 'X', pinned: true, engineKey: 'task:X:0', startedAt: new Date(at('08:30')),
+      startsAt: new Date(at('09:00', '2026-01-08')), endsAt: new Date(at('10:00', '2026-01-08')),
+    }));
+    const repos = { ...fakeRepos({ settings, tasks: [task('X', 1)] }), scheduledBlocks: { listByUserInRange: store.listByUserInRange } };
+    const counts = await planLocally(repos, store, 'u1', at('08:35'));
+    expect(counts).toMatchObject({ created: 0, deleted: 0 });
+    expect(store.rows().map((r) => r.id)).toEqual(['far']);
   });
 
   it('known limit (unchanged): manual tracking, an UNPINNED Started block still running is removed by the next replan', async () => {
