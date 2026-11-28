@@ -16,8 +16,8 @@ import { replanAfterMutation } from './replan.js';
  * poller, this wake-up itself), the user's rows are read and one timer is set for the earliest
  * `endsAt > now` among their Started task blocks, replacing any pending one. So Start, Stop (its
  * end rounded up to 15 minutes ahead), drags, resizes and deletes re-arm it without knowing about
- * it. A route that writes without replanning (DELETE /schedule/:id) leaves a stale timer, whose
- * replan is merely redundant.
+ * it. DELETE /schedule/:id of a Started block replans too (it releases the task at once); the
+ * deletes that do not replan never remove a Started block, so they cannot leave a stale timer.
  *
  * Not covered: timers live in this process. Boot arms the users with such a block (server.ts);
  * with several server processes each would fire its own (the replan queue and user lock already

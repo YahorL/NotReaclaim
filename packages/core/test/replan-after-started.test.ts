@@ -345,6 +345,20 @@ describe('timelines: pressing Start changes nothing for the Started task; its re
     expect(w.times('X')).toEqual(['08:30–09:30*', '10:50–11:50']);
   });
 
+  it('automatic: a Start that pulls the start back to the quarter hour LENGTHENS the block, so the later part shrinks at the press (nothing created or deleted)', async () => {
+    const w = world([task('X', 2)], { taskBufferMs: 15 * M });
+    // Off-grid parts, as after a meeting moved: 09:05–10:05 and 10:20–11:20.
+    w.store.rows().push(
+      // Already on the calendar (mirrored), so the counting mirror sees only what this press causes.
+      makeBlock({ id: 'a', taskId: 'X', title: 'X', engineKey: 'task:X:0', startsAt: new Date(at('09:05')), endsAt: new Date(at('10:05')), googleEventId: 'g-a', googleCalendarId: 'auto' }),
+      makeBlock({ id: 'b', taskId: 'X', title: 'X', engineKey: 'task:X:1', startsAt: new Date(at('10:20')), endsAt: new Date(at('11:20')), googleEventId: 'g-b', googleCalendarId: 'auto' }),
+    );
+    w.start('X', 0, at('09:06')); // round15(09:06) = 09:00: begun branch keeps the end → 09:00–10:05 (65 minutes)
+    const res = await w.replan(at('09:06'));
+    expect(res).toMatchObject({ created: 0, deleted: 0, google: { create: 0, delete: 0 } });
+    expect(w.times('X')).toEqual(['09:00–10:05*', '10:20–11:15']); // 120 − 65 = 55 left for the later part
+  });
+
   it('automatic: Start on a later part (the second of three, the first done) → no write at the press; the rest keeps its key', async () => {
     const w = world([task('X', 3)], { taskBufferMs: 10 * M });
     await w.replan(at('08:00'));

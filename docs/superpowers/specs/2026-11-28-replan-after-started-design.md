@@ -33,10 +33,13 @@ Even an on-time Start on a 2-hour, two-part task swept the second part at the pr
   - This applies in both tracking modes, pinned or not, running or still ahead (a Started block dragged into tomorrow holds the task until it ends).
   - It is the web's "running Started block" rule (`currentOrNext.ts` `isRunningBlock`).
   - See `heldTaskIds`.
+  - **Beyond the horizon.** The block read stops at the horizon end, so Started task rows that begin at or after it are read separately (`startedBeyond`; nothing else that reads the in-horizon rows changes, and they are never handed to the engine). They hold their task and keep their keys, and a pinned one covers its length like a pinned block inside the horizon. Before this, a Started block dragged beyond the horizon was neither, and its time was planned a second time today (fixed 2026-11-28 after review).
 - **While held, nothing is added and nothing is removed.** The engine gets `min(remaining, plannedAhead)`.
   - `plannedAhead` is the total length of the task's rows that are un-pinned, never Started, not ended and not frozen.
   - In automatic tracking a begun row is frozen and already counts as coverage. In manual tracking an un-started row slides, so it counts until it ends.
   - **When `remaining > plannedAhead`** (a late Start pulled the block's start to round15(now), shedding duration), the difference is planned once the block is over.
+  - **When the Start lengthens the block** (round15(now) lands before an off-grid start, up to 7.5 minutes earlier, end kept), `remaining` drops below `plannedAhead`, and the task's later parts **shrink at the press**. Nothing is created or deleted. Example: 09:05–10:05 Started at 09:06 → 09:00–10:05, so the later part goes 10:20–11:20 → 10:20–11:15.
+  - Hand-placed (pinned) blocks of a held task are coverage, never "planned ahead".
   - **Unscheduled while held:** the task is reported only for the capped amount. A held task with nothing planned ahead is not reported while held.
 - **Not held.** The whole `remaining = duration − spent − pinned coverage` is planned again, and is reported as unscheduled or at-risk when it does not fit. Undated tasks never are, as before.
   - Boundary: a Started block ending exactly at `now` is no longer held and counts as spent.
@@ -69,6 +72,8 @@ Even an on-time Start on a 2-hour, two-part task swept the second part at the pr
 - That run is serialised and coalesced per user, uses Google `reconcile` if connected or `planLocally` otherwise, and emits `schedule.updated`.
 - It then re-arms from its own clock, so only blocks ending after it can arm the next wake-up: no spinning.
 - A failing replan or read is logged, never thrown, and the loop goes on.
+- It then also announces `data.changed [tasks]` (`events.ts` `dataChanged`; the web invalidates the tasks query on it). The block just ended, so `GET /tasks` `spentMs` moved. This happens even when the replan failed.
+- **Only the latest arm decides.** A per-user generation counter lets only the latest `arm` call set or cancel the timer, so an older read that resolves last cannot cancel a newer timer.
 
 **Timers.**
 - Timers are injectable (tests use a fake clock and queue).
@@ -76,10 +81,18 @@ Even an on-time Start on a 2-hour, two-part task swept the second part at the pr
 - Delays are capped at the setTimeout limit and re-armed in steps.
 - Everything is cleared on shutdown.
 
-**Boot.** One query lists the users with a Started task block still running or ahead, and each is armed.
+**Boot.** `armAtBoot` takes the rows of one query across users: Started task blocks ending after now.
+- It filters them with the same rule (`nextStartedEndAfter`) and arms each user once.
+- It is best effort: a failing query or arm is logged and never rejects `main`.
+
+**Deleting a Started block.** `DELETE /schedule/:id` of a Started block (running, ahead or ended) requests the usual after-mutation replan once the row is deleted and announced.
+- That releases its task right away (decision Q1/Q2: "ended or removed → planned again").
+- The replan also re-arms or cancels the wake-up.
+- Every other deleted block still triggers no replan (the earlier deliberate decision). The lock and Google choreography of the route are unchanged.
+- Before this, the task stayed held until the stale timer fired at the block's OLD end.
 
 **Not covered:**
-- A write that does not replan (DELETE /schedule/:id) leaves a stale timer; its replan is merely redundant.
+- Several server processes would each fire. The replan queue and user lock already assume one process.
 - Several server processes would each fire. The replan queue and user lock already assume one process.
 
 ## 4. Known limits
@@ -91,8 +104,8 @@ Even an on-time Start on a 2-hour, two-part task swept the second part at the pr
   - In automatic tracking, one still ahead is swept the same way.
   - The new key rule fixes the related worse case only: an un-pinned **ended** Started row is never moved.
   - Follow-up: treat Started rows like pinned ones in apply and assemble, or hide Unpin on Started tiles.
-- **Started blocks beyond the horizon.** A Started block dragged beyond the planning horizon is not read by assemble, so it does not hold its task.
-- **Early Start moves pieces.** Early Start moves the block onto earlier time. The task's own later parts and other tasks re-flow like on any replan (updates, no create or delete).
+- **Hand-placed never-Started blocks beyond the horizon** (pre-existing, not changed here): such a block is not read by assemble, so it does not cover its length, and that time can be planned again inside the horizon. Started blocks there are handled (§2).
+- **Early Start moves pieces.** Early Start moves the block onto earlier time. The task's own later parts and other tasks re-flow like on any replan (updates, no create or delete). A Start that lengthens the block (§2) shrinks the later parts at the press instead.
 - **Start on an off-grid planned start** (10:10 → 10:15) drops 5 minutes. This is the pre-existing `round15` behaviour.
 
 ## 5. Before merging: list the tasks that will be planned again (Q4)
@@ -101,6 +114,8 @@ These are the tasks that will be planned again at their user's next replan:
 - status pending or scheduled;
 - at least one Started block, none still running or ahead;
 - time left.
+
+A Started block anywhere ahead, beyond the horizon included, counts as "still running" here, and the app agrees: it holds the task (§2).
 
 `spent_min` is exactly the app's rule: every finished block in automatic tracking, only finished Started blocks with "Require Start to track" on. `left_min` is `total − spent`; the app also subtracts future pinned (hand-placed) blocks, so it may plan less.
 
@@ -160,6 +175,10 @@ Past-due tasks in the list will show in the amber "unscheduled" banner and the �
 - `core/test/assemble.test.ts`: the "excludes a task that has a started block" test is renamed (still ahead → held), plus an ended twin.
 - `server/test/schedule.test.ts`: the old known limit is inverted (the removed block's task is re-planned); Stop then replan in both modes.
 - `server/test/block-end-wake.test.ts`: arming, replacing, cancelling, the cap, an already-passed end, logged failures, stop, unref, re-arming from the replan's own clock, and the no-spin case after a failing replan.
+  - Also: the tasks announcement after a successful or failed replan; two arms resolving out of order; `armAtBoot` arming the right users and logging a failing query.
+- Review follow-ups (2026-11-28):
+  - core: a Started block beyond the horizon, holding and covering, mutant-discriminating (once through the world harness, once through `planLocally`); a hand-placed block of a held task is not planned ahead; a lengthening Start shrinks the later part at the press;
+  - server: deleting a Started block replans right away (a real `makeReplan` + `planLocally` + wake-up), deleting a never-Started block still does not (pinned again in `write-order` with the unchanged trace).
 - `google/test/reconcile-tracking.test.ts`:
   - "Start next" on a Started piece now inserts t1's rest once;
   - a late Start makes no Google write while it runs and inserts the rest once afterwards;
