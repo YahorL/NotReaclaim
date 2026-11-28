@@ -2,27 +2,31 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { computeDesiredSchedule, exactStartMs, startBlockPatch, stopBlockEndMs } from '@notreclaim/core';
 import { NotFoundError, type ScheduledBlock, type UpdateScheduledBlockInput } from '@notreclaim/db';
 import type { AppDeps, AfterMutation } from './app.js';
-import { isMirrored, prefetchAccessToken, removeMirroredEventWithToken, type PrefetchedToken } from './google-writeback.js';
+import { isMirrored, prefetchAccessToken, type PrefetchedToken } from './google-writeback.js';
+import { removeBlockAndEvent } from './block-removal.js';
 import { discardUnstartedPastBlocks } from './manual-sweep.js';
 import { deletedOnStart, endRunningPieces, runningTargets, SHORT_PIECE_MS } from './running-pieces.js';
 import { resolveRange } from './range.js';
 import { rangeQuerySchema, idParamSchema, updateScheduledBlockSchema, createScheduledBlockSchema } from './schemas.js';
 import { dataChanged } from './events.js';
+import type { ServiceContext } from './services/context.js';
+import { announceBlockWrite as emitBlockWrite, createPinnedBlock, updateBlock } from './services/blocks.js';
 
 /**
- * Every block write below runs its read-modify-write under `deps.withUserLock`, the same
- * per-user lock a replan holds around its compute + apply (server.ts). An edit that arrives
- * mid-replan therefore WAITS and lands on top of the replan's result, instead of being
- * overwritten, swept or pushed stale to Google by a plan read before it. Inside the lock:
- * only DB work and, for DELETE, its one Google call. Outside: request parsing, the Google
- * token lookup, announcements and the follow-up replan (which takes the lock itself, so it
- * must never be awaited while holding it).
+ * Every block write below runs its read-modify-write under `deps.withUserLock` (POST and PATCH
+ * in services/blocks.ts), the same per-user lock a replan holds around its compute + apply
+ * (server.ts). An edit that arrives mid-replan therefore WAITS and lands on top of the replan's
+ * result, instead of being overwritten, swept or pushed stale to Google by a plan read before it.
+ * Inside the lock: only DB work and, for DELETE (and an unpin that removes the block), its one
+ * Google call.
+ * Outside: request parsing, the Google token lookup, announcements and the follow-up replan
+ * (which takes the lock itself, so it must never be awaited while holding it).
  */
 export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afterMutation: AfterMutation): void {
   const guard = { onRequest: [app.authenticate] };
-  // A block write can create, move, start, stop or remove time already spent, so it changes the
-  // tasks' spentMs as well as the schedule.
-  const announceBlockWrite = (userId: string) => deps.events.emit(dataChanged(userId, 'schedule', 'tasks'));
+  const ctx: ServiceContext = { app, deps, afterMutation };
+  // Start, Stop and DELETE announce here; POST and PATCH in their services.
+  const announceBlockWrite = (userId: string) => emitBlockWrite(deps, userId);
 
   app.get('/schedule', guard, async (request) => {
     const query = rangeQuerySchema.parse(request.query);
@@ -56,29 +60,27 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
 
   app.post('/schedule', guard, async (request, reply) => {
     const body = createScheduledBlockSchema.parse(request.body);
-    const task = await deps.repos.tasks.findById(request.userId, body.taskId);
-    if (!task) throw new NotFoundError(`Task ${body.taskId} not found`);
-    const block = await deps.withUserLock(request.userId, () => deps.repos.scheduledBlocks.create(request.userId, {
-      taskId: task.id, title: task.title, startsAt: new Date(body.startsAt), endsAt: new Date(body.endsAt), pinned: true,
-    }));
-    announceBlockWrite(request.userId);
-    afterMutation(request.userId);
+    const { block } = await createPinnedBlock(ctx, request.userId, {
+      taskId: body.taskId, startsAt: new Date(body.startsAt), endsAt: new Date(body.endsAt),
+    });
     reply.code(201);
     return block;
   });
 
+  /**
+   * A blind update under the lock, except an unpin of a hand-placed task block that was never
+   * Started and has not begun: that row is removed with its Google event, answered 200
+   * `{ id, removed: true }`, and the replan re-places its time (services/blocks.ts, updateBlock).
+   */
   app.patch('/schedule/:id', guard, async (request) => {
     const { id } = idParamSchema.parse(request.params);
     const body = updateScheduledBlockSchema.parse(request.body);
-    const data = {
+    const { result } = await updateBlock(ctx, request.userId, id, {
       ...(body.startsAt ? { startsAt: new Date(body.startsAt) } : {}),
       ...(body.endsAt ? { endsAt: new Date(body.endsAt) } : {}),
       ...(body.pinned !== undefined ? { pinned: body.pinned } : {}),
-    };
-    const block = await deps.withUserLock(request.userId, () => deps.repos.scheduledBlocks.update(request.userId, id, data));
-    announceBlockWrite(request.userId);
-    afterMutation(request.userId);
-    return block;
+    });
+    return result.kind === 'removed' ? { id: result.id, removed: true } : result.block;
   });
 
   /**
@@ -208,14 +210,9 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       // Mirrored by a replan while this waited (first reconcile after linking Google), but no
       // token was fetched: let go of the lock and come back with one.
       if (isMirrored(row) && !token) return 'needs-token';
-      if (token) await removeMirroredEventWithToken(app, deps, token, row, onFailure);
       deletedStarted = row.startedAt != null;
-      try {
-        await deps.repos.scheduledBlocks.delete(userId, id);
-      } catch (err) {
-        // Drift (which runs outside the lock) removed it after the read above: still deleted.
-        if (!(err instanceof NotFoundError)) throw err;
-      }
+      // Drift (which runs outside the lock) removing it after the read above still counts as deleted.
+      await removeBlockAndEvent(app, deps, userId, row, token, onFailure);
       return 'done';
     });
 

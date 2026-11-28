@@ -38,6 +38,14 @@ services:
       REGISTRATION_MODE: ${REGISTRATION_MODE:-closed}
       PORT: "3000"
       POLL_INTERVAL_MS: ${POLL_INTERVAL_MS:-300000}
+      # MCP connector (docs/deploy/mcp-connector.md). Empty = unset: MCP_PUBLIC_URL empty keeps
+      # the feature off; any other empty MCP_* var falls back to its default.
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
+      MCP_ALLOWED_CLIENT_HOSTS: ${MCP_ALLOWED_CLIENT_HOSTS:-}
+      MCP_ALLOWED_REDIRECT_URIS: ${MCP_ALLOWED_REDIRECT_URIS:-}
+      MCP_STATIC_CLIENT_ID: ${MCP_STATIC_CLIENT_ID:-}
+      MCP_CLIENT_IP_HEADER: ${MCP_CLIENT_IP_HEADER:-}
+      MCP_IP_ALLOWLIST: ${MCP_IP_ALLOWLIST:-}
     expose:
       - "3000"
 
@@ -55,11 +63,43 @@ services:
     ports:
       # Host-local only; Tailscale Serve on the host proxies to this.
       - "127.0.0.1:8080:8080"
+    # The MCP site (:8081) is for mcp-ingress only, over mcp-edge: never published.
+    expose:
+      - "8081"
+    networks:
+      - default
+      - mcp-edge
     volumes:
       - caddy-data:/data
       - caddy-config:/config
+
+  # Public MCP ingress: a separate tailnet node (tag:mcp) that Funnels :443 to caddy:8081.
+  # Runs only with COMPOSE_PROFILES=mcp in .env. See docs/deploy/mcp-connector.md.
+  mcp-ingress:
+    image: tailscale/tailscale:v1.104.7
+    profiles: ["mcp"]
+    restart: unless-stopped
+    depends_on:
+      - caddy
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY_MCP:-}
+      TS_HOSTNAME: notreclaim-mcp
+      TS_USERSPACE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - mcp-ts-state:/var/lib/tailscale
+      - ./docker/tailscale-mcp:/config:ro
+    # Only caddy is reachable from here: the public node never shares a network with server or db.
+    networks:
+      - mcp-edge
+
+networks:
+  # Not `internal`: the sidecar needs outbound internet to reach Tailscale's control plane.
+  mcp-edge:
 
 volumes:
   db-data:
   caddy-data:
   caddy-config:
+  mcp-ts-state:

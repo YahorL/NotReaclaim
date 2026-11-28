@@ -164,6 +164,18 @@ describe('auth', () => {
     expect(res.statusCode).toBe(401);
   });
 
+  it.each([
+    ['mt', { sub: 'u1', mt: {} }],
+    ['aud', { sub: 'u1', aud: 'x' }],
+    ['typ', { sub: 'u1', typ: 'x' }],
+  ])('a JWT carrying %s is not a session', async (_claim, payload) => {
+    const { app } = buildTestApp();
+    await app.ready();
+    const token = app.jwt.sign(payload);
+    const res = await app.inject({ method: 'GET', url: '/tasks', headers: { authorization: `Bearer ${token}` } });
+    expect(res.statusCode).toBe(401);
+  });
+
   it('register is rejected in closed mode', async () => {
     const { app } = buildTestApp({ registrationMode: 'closed', users: [] });
     const res = await app.inject({ method: 'POST', url: '/auth/register', payload: { email: 'new@x.com', password: 'longenough1' } });

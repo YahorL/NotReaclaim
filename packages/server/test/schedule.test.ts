@@ -133,6 +133,22 @@ describe('schedule routes', () => {
     expect(list.json()).toHaveLength(0);
   });
 
+  it('DELETE of a mirrored Started block removes its Google event (removeBlockAndEvent) and still re-plans', async () => {
+    // Merge glue: the shared removal helper (block-removal.ts) and the Started-delete replan.
+    const deleted: string[] = [];
+    const { app, reconcileCalls } = buildTestApp({
+      blocks: [block({ pinned: true, startedAt: new Date('2026-01-05T09:00:00.000Z'), googleEventId: 'g-1', googleCalendarId: 'cal-auto' })],
+      settings: settings(),
+      accessToken: 'access-1',
+      deleteEvent: async (_t, _c, googleEventId) => { deleted.push(googleEventId); },
+    });
+    const token = await tokenFor(app);
+    const res = await app.inject({ method: 'DELETE', url: '/schedule/b1', headers: { authorization: `Bearer ${token}` } });
+    expect(res.statusCode).toBe(204);
+    expect(deleted).toEqual(['g-1']);
+    await vi.waitFor(() => expect(reconcileCalls).toHaveLength(1));
+  });
+
   it('DELETE /schedule/:id never reaches for a token when the block has no Google event', async () => {
     let tokenLookups = 0;
     const { app } = buildTestApp({

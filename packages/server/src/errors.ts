@@ -3,6 +3,14 @@ import { NotFoundError, ConflictError } from '@notreclaim/db';
 import { SettingsRequiredError } from '@notreclaim/core';
 import { GoogleNotConnectedError, GoogleApiError, GoogleAuthError } from '@notreclaim/google';
 
+/** A request the caller must change before it can succeed (400 `bad_request`), e.g. a guard refusing a write. */
+export class BadRequestError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BadRequestError';
+  }
+}
+
 export interface MappedError {
   status: number;
   code: string;
@@ -21,6 +29,9 @@ function validationMessage(issues: readonly ZodIssue[]): string {
 export function mapDomainError(error: unknown): MappedError {
   if (error instanceof ZodError) {
     return { status: 400, code: 'validation_error', message: validationMessage(error.issues) };
+  }
+  if (error instanceof BadRequestError) {
+    return { status: 400, code: 'bad_request', message: error.message };
   }
   if (error instanceof NotFoundError) {
     return { status: 404, code: 'not_found', message: error.message };

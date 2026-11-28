@@ -24,6 +24,8 @@ export type { SubtaskRepository, CreateSubtaskInput, UpdateSubtaskInput } from '
 export type { TaskWithSubtasks } from './repositories/task-repository.js';
 export { createInviteCodeRepository } from './repositories/invite-code-repository.js';
 export type { InviteCodeRepository, CreateInviteCodeInput } from './repositories/invite-code-repository.js';
+export { createOAuthRepository } from './repositories/oauth-repository.js';
+export type { OAuthRepository, TokenInput, RedeemResult, RotateResult } from './repositories/oauth-repository.js';
 
 // Re-export Prisma model types and enums so consumers can type rows without
 // importing the Prisma client runtime.
@@ -38,6 +40,10 @@ export type {
   ScheduledBlock,
   CalendarSyncState,
   InviteCode,
+  OAuthGrant,
+  OAuthAuthCode,
+  OAuthAccessToken,
+  OAuthRefreshToken,
   CalendarEventSource,
   CalendarEventKind,
   TaskStatus,

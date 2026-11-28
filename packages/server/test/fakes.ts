@@ -5,7 +5,14 @@ import type {
   CreateScheduledBlockInput, UpdateScheduledBlockInput, CreateCalendarEventInput, UpdateCalendarEventInput,
   CreateCategoryInput, UpdateCategoryInput, CreateSubtaskInput, UpdateSubtaskInput,
 } from '@notreclaim/db';
-import { buildApp, type AppDeps } from '../src/app.js';
+import type {
+  OAuthRepository, OAuthGrant, OAuthAuthCode, OAuthAccessToken, OAuthRefreshToken, TokenInput,
+} from '@notreclaim/db';
+import type { GoogleIdentity } from '@notreclaim/google';
+import { buildApp, makeAfterMutation, type AppDeps } from '../src/app.js';
+import { loadMcpConfig, type McpConfig } from '../src/config.js';
+import type { ServiceContext } from '../src/services/context.js';
+import type { ToolContext } from '../src/mcp/context.js';
 import { createEventBus } from '../src/events.js';
 import { createUserLock } from '../src/user-lock.js';
 import type { ServerEvent } from '../src/events.js';
@@ -298,6 +305,113 @@ export function fakeInviteRepo(opts: { valid?: Set<string> } = {}) {
   };
 }
 
+/**
+ * In-memory OAuth repository with the same semantics as the Prisma one (Task 5): a used code or
+ * refresh token reports `reused` even when it is also expired, revoked or for the wrong client;
+ * an expired one (`expiresAt <= now`) is `invalid` and not consumed; `createGrant` and a rotation
+ * are all-or-nothing on a duplicate token hash; revoking deletes the grant's tokens and keeps the
+ * first `revokedAt`. Rows are handed out as copies, like Prisma. The arrays are exposed for
+ * assertions only. `createdAt` comes from `now`; ties list the later insert first.
+ */
+export function fakeOAuthRepo(opts: { now?: () => number } = {}) {
+  const clock = opts.now ?? (() => Date.now());
+  const grants: OAuthGrant[] = [];
+  const authCodes: OAuthAuthCode[] = [];
+  const accessTokens: OAuthAccessToken[] = [];
+  const refreshTokens: OAuthRefreshToken[] = [];
+  let n = 0;
+  const id = (prefix: string) => `${prefix}-${++n}`;
+
+  const assertFreshHashes = (pair: { access: TokenInput; refresh: TokenInput }) => {
+    if (accessTokens.some((t) => t.tokenHash === pair.access.tokenHash)) throw new Error('Unique constraint failed: access tokenHash');
+    if (refreshTokens.some((t) => t.tokenHash === pair.refresh.tokenHash)) throw new Error('Unique constraint failed: refresh tokenHash');
+  };
+  const addTokens = (grantId: string, pair: { access: TokenInput & { resource: string }; refresh: TokenInput }) => {
+    const createdAt = new Date(clock());
+    accessTokens.push({ id: id('at'), grantId, createdAt, ...pair.access });
+    refreshTokens.push({ id: id('rt'), grantId, createdAt, usedAt: null, ...pair.refresh });
+  };
+  const deleteTokens = (grantId: string) => {
+    for (const list of [accessTokens, refreshTokens]) {
+      for (let i = list.length - 1; i >= 0; i--) if (list[i]!.grantId === grantId) list.splice(i, 1);
+    }
+  };
+  const revoke = (grant: OAuthGrant | undefined, now: Date): boolean => {
+    if (!grant || grant.revokedAt) return false;
+    grant.revokedAt = now;
+    deleteTokens(grant.id);
+    return true;
+  };
+
+  const repo: OAuthRepository = {
+    async createAuthCode(data) {
+      if (authCodes.some((c) => c.codeHash === data.codeHash)) throw new Error('Unique constraint failed: codeHash');
+      authCodes.push({ id: id('code'), usedAt: null, grantId: null, createdAt: new Date(clock()), ...data });
+    },
+    async redeemAuthCode(codeHash, now) {
+      const code = authCodes.find((c) => c.codeHash === codeHash);
+      if (code && code.usedAt === null && code.expiresAt > now) {
+        code.usedAt = now;
+        return { kind: 'ok', code: { ...code } };
+      }
+      if (code?.usedAt) return { kind: 'reused', grantId: code.grantId };
+      return { kind: 'invalid' };
+    },
+    async createGrant({ userId, clientId, clientName, authCodeId, access, refresh }) {
+      const code = authCodes.find((c) => c.id === authCodeId);
+      if (!code) throw new NotFoundError(`OAuthAuthCode ${authCodeId}`);
+      assertFreshHashes({ access, refresh });
+      const grant: OAuthGrant = {
+        id: id('grant'), userId, clientId, clientName, createdAt: new Date(clock()), lastUsedAt: null, revokedAt: null,
+      };
+      grants.push(grant);
+      code.grantId = grant.id;
+      addTokens(grant.id, { access, refresh });
+      return { ...grant };
+    },
+    async findActiveAccessToken(tokenHash, now) {
+      const token = accessTokens.find((t) => t.tokenHash === tokenHash && t.expiresAt > now);
+      const grant = token && grants.find((g) => g.id === token.grantId && g.revokedAt === null);
+      if (!token || !grant) return null;
+      return { grantId: grant.id, userId: grant.userId, clientId: grant.clientId, resource: token.resource, lastUsedAt: grant.lastUsedAt };
+    },
+    async rotateRefreshToken(tokenHash, clientId, now, next) {
+      const token = refreshTokens.find((t) => t.tokenHash === tokenHash);
+      const grant = token && grants.find((g) => g.id === token.grantId);
+      if (token && grant && token.usedAt === null && token.expiresAt > now && grant.revokedAt === null && grant.clientId === clientId) {
+        assertFreshHashes(next); // checked before the mark, so a failed rotation consumes nothing
+        token.usedAt = now;
+        addTokens(grant.id, next);
+        return { kind: 'ok', grant: { ...grant } };
+      }
+      if (token?.usedAt) return { kind: 'reused', grantId: token.grantId };
+      return { kind: 'invalid' };
+    },
+    async revokeGrant(grantId, now) {
+      revoke(grants.find((g) => g.id === grantId), now);
+      deleteTokens(grantId); // also when it was already revoked
+    },
+    async touchGrant(grantId, now) {
+      const grant = grants.find((g) => g.id === grantId);
+      if (grant) grant.lastUsedAt = now;
+    },
+    async listActiveGrants(userId) {
+      return grants
+        .map((g, index) => ({ g, index }))
+        .filter(({ g }) => g.userId === userId && g.revokedAt === null)
+        .sort((a, b) => b.g.createdAt.getTime() - a.g.createdAt.getTime() || b.index - a.index)
+        .map(({ g }) => ({ ...g }));
+    },
+    async revokeGrantForUser(userId, grantId, now) {
+      return revoke(grants.find((g) => g.id === grantId && g.userId === userId), now);
+    },
+  };
+  return { ...repo, grants, authCodes, accessTokens, refreshTokens };
+}
+
+/** The public origin every MCP test app uses unless a test overrides it. */
+export const TEST_MCP_PUBLIC_URL = 'https://nr-mcp.t.ts.net';
+
 export interface TestAppOptions {
   tasks?: Task[];
   habits?: Habit[];
@@ -322,6 +436,11 @@ export interface TestAppOptions {
   registrationMode?: 'closed' | 'invite' | 'open';
   validInvites?: string[];
   googleEmailVerified?: boolean;
+  /**
+   * Who the identity-only Google sign-in (MCP) says signed in; an Error makes the exchange throw
+   * it. Only the initial value: change it per call with the returned `setIdentity`.
+   */
+  identity?: GoogleIdentity | Error;
   /** Awaited on every OAuth code exchange — lets a test hold two link callbacks in flight. */
   exchangeGate?: () => Promise<void>;
   /** Awaited inside the default fake replan, after it records the call — lets a test hold a replan in flight. */
@@ -330,6 +449,17 @@ export interface TestAppOptions {
   now?: () => number;
   /** The per-user lock the routes take; defaults to a fresh real lock (returned as `withUserLock`). */
   withUserLock?: AppDeps['withUserLock'];
+  /**
+   * Turns the MCP public surface on. `true` uses the config `loadMcpConfig` derives from
+   * TEST_MCP_PUBLIC_URL; an object overrides fields of it. Unset → feature off.
+   */
+  mcp?: Partial<McpConfig> | true;
+  /** The fetch the MCP surface uses (CIMD); the default throws, so a test never reaches the network. */
+  mcpFetch?: typeof fetch;
+  /** How long an MCP write tool waits for its replan; defaults to 50 ms (production: 8 000). */
+  mcpReplanWaitMs?: number;
+  /** Captures the app's log output (turns logging on). */
+  logStream?: NodeJS.WritableStream;
 }
 
 export function buildTestApp(opts: TestAppOptions = {}) {
@@ -348,19 +478,39 @@ export function buildTestApp(opts: TestAppOptions = {}) {
   const invites = fakeInviteRepo({ valid: new Set(opts.validInvites ?? []) });
   const reconcileCalls: Array<{ userId: string; now: number }> = [];
   const withUserLock = opts.withUserLock ?? createUserLock();
+  // Read at exchange time, not captured at build: a helper holding only the built app can sign in as another user.
+  let identity: GoogleIdentity | Error = opts.identity ?? { googleUserId: 'g-1', email: 'a@example.com', emailVerified: true };
+  const setIdentity = (next: GoogleIdentity | Error): void => { identity = next; };
+  const identityCalls: Array<{ code: string; redirectUri: string }> = [];
+  const now = opts.now ?? (() => FIXED_NOW);
+  const oauth = fakeOAuthRepo({ now });
+  const mcp: AppDeps['mcp'] = opts.mcp
+    ? {
+      config: { ...loadMcpConfig({ MCP_PUBLIC_URL: TEST_MCP_PUBLIC_URL })!, ...(opts.mcp === true ? {} : opts.mcp) },
+      fetch: opts.mcpFetch ?? (async () => { throw new Error('no network in tests'); }),
+      replanWaitMs: opts.mcpReplanWaitMs ?? 50,
+    }
+    : undefined;
 
   const events = createEventBus();
   const emitted: ServerEvent[] = [];
   events.subscribe((e) => emitted.push(e));
 
-  const app = buildApp({
-    repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites },
+  const deps: AppDeps = {
+    repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites, oauth },
     google: {
       client: {
         getConsentUrl: () => 'https://consent.example/auth',
         insertEvent: opts.insertEvent ?? (async () => { throw new Error('not connected'); }),
         deleteEvent: opts.deleteEvent ?? (async () => { throw new Error('not connected'); }),
         patchEvent: opts.patchEvent ?? (async () => { throw new Error('not connected'); }),
+        getIdentityConsentUrl: (redirectUri, state) =>
+          `https://consent.example/identity?redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(state)}`,
+        exchangeIdentityCode: async (code, redirectUri) => {
+          identityCalls.push({ code, redirectUri });
+          if (identity instanceof Error) throw identity;
+          return { ...identity };
+        },
       },
       tokens: {
         exchangeCodeForLink: async () => {
@@ -382,10 +532,25 @@ export function buildTestApp(opts: TestAppOptions = {}) {
     withUserLock,
     events,
     config: { jwtSecret: 'test-secret', googleRedirectUri: 'http://localhost:3000/auth/google/callback', webClientUrl: opts.webClientUrl, registrationMode: opts.registrationMode ?? 'open' },
-    now: opts.now ?? (() => FIXED_NOW),
-  });
+    now,
+    mcp,
+  };
+  const app = buildApp({ ...deps, logStream: opts.logStream });
 
-  return { app, settings, scheduledBlocks, calendarEvents, categories, users, invites, reconcileCalls, emitted, events, withUserLock, FIXED_NOW };
+  return {
+    app, deps, settings, scheduledBlocks, calendarEvents, categories, users, invites, reconcileCalls, emitted, events, withUserLock,
+    identityCalls, setIdentity, FIXED_NOW, oauth,
+  };
+}
+
+/** The context the services run with, over the test app's own deps (lock, replan, event bus). */
+export function serviceContext(built: ReturnType<typeof buildTestApp>): ServiceContext {
+  return { app: built.app, deps: built.deps, afterMutation: makeAfterMutation(built.app, built.deps) };
+}
+
+/** The context an MCP tool runs with, for calling tool functions directly (no transport). */
+export function toolContext(built: ReturnType<typeof buildTestApp>, userId = 'u1', replanWaitMs = 50): ToolContext {
+  return { ...serviceContext(built), userId, replanWaitMs };
 }
 
 export async function tokenFor(app: Awaited<ReturnType<typeof buildTestApp>>['app'], userId = 'u1'): Promise<string> {

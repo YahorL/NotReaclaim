@@ -10,6 +10,7 @@ import {
   createCategoryRepository,
   createSubtaskRepository,
   createInviteCodeRepository,
+  createOAuthRepository,
 } from '@notreclaim/db';
 import {
   createGoogleClient,
@@ -25,13 +26,15 @@ import { makeReplan, type ReplanPath } from './replan-router.js';
 import { armAtBoot, withBlockEndWake } from './block-end-wake.js';
 import { pollAndReplan } from './replan.js';
 import { startPoller } from './poller.js';
-import { loadServerConfig } from './config.js';
+import { loadServerConfig, loadMcpConfig } from './config.js';
 import { createUserLock } from './user-lock.js';
 import { isGoogleConnected } from './auth/google-connection.js';
 
 async function main(): Promise<void> {
   const serverConfig = loadServerConfig();
   const googleConfig = loadGoogleConfig();
+  // Undefined (MCP connector off) unless MCP_PUBLIC_URL is set; throws on an invalid MCP_* value.
+  const mcpConfig = loadMcpConfig();
 
   const client = createGoogleClient({ clientId: googleConfig.clientId, clientSecret: googleConfig.clientSecret });
   const users = createUserRepository(prisma);
@@ -53,6 +56,7 @@ async function main(): Promise<void> {
   const categories = createCategoryRepository(prisma);
   const subtasks = createSubtaskRepository(prisma);
   const invites = createInviteCodeRepository(prisma);
+  const oauth = createOAuthRepository(prisma);
 
   const schedulingRepos = { settings, calendarEvents, tasks, habits, scheduledBlocks, categories };
 
@@ -92,7 +96,7 @@ async function main(): Promise<void> {
 
   const app = buildApp({
     logger: true,
-    repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites },
+    repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites, oauth },
     google: { client, tokens },
     replan,
     withUserLock: userLock,
@@ -103,6 +107,7 @@ async function main(): Promise<void> {
       webClientUrl: serverConfig.webClientUrl,
       registrationMode: serverConfig.registrationMode,
     },
+    mcp: mcpConfig ? { config: mcpConfig, fetch: globalThis.fetch } : undefined,
   });
 
   await app.listen({ port: serverConfig.port, host: '0.0.0.0' });

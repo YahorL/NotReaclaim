@@ -10,11 +10,13 @@ import type {
   SubtaskRepository,
   UserRepository,
   InviteCodeRepository,
+  OAuthRepository,
 } from '@notreclaim/db';
-import type { RegistrationMode } from './config.js';
+import type { McpConfig, RegistrationMode } from './config.js';
 import type { GoogleClient, TokenService, ReconcileResult } from '@notreclaim/google';
 import { mapDomainError } from './errors.js';
 import { registerAuthRoutes } from './auth-routes.js';
+import { registerConnectedAppsRoutes } from './connected-apps-routes.js';
 import { registerTaskRoutes } from './task-routes.js';
 import { registerHabitRoutes } from './habit-routes.js';
 import { registerSettingsRoutes } from './settings-routes.js';
@@ -28,6 +30,18 @@ import { registerWebSocket } from './ws.js';
 import { replanAfterMutation } from './replan.js';
 import { sessionUserId } from './auth/token.js';
 import type { WithUserLock } from './user-lock.js';
+import { registerPublicSurface, replyEarly } from './mcp/public-surface.js';
+import { hasPublicSurfaceStamp } from './mcp/host-gate.js';
+import { redactReq } from './log-redaction.js';
+
+/** What the MCP public surface needs; present only when MCP_PUBLIC_URL is set. */
+export interface McpDeps {
+  config: McpConfig;
+  /** Used to fetch CIMD client metadata documents. */
+  fetch: typeof fetch;
+  /** How long a write tool waits for its replan; defaults to 8 000 ms (tests lower it). */
+  replanWaitMs?: number;
+}
 
 export interface AppDeps {
   repos: {
@@ -40,9 +54,14 @@ export interface AppDeps {
     subtasks: SubtaskRepository;
     users: Pick<UserRepository, 'findById' | 'findByEmail' | 'findByGoogleId' | 'create' | 'update' | 'setGoogleAuthBroken'>;
     invites: Pick<InviteCodeRepository, 'tryConsume'>;
+    /** Always present (Settings → Connected apps works with the MCP flag off). */
+    oauth: OAuthRepository;
   };
   google: {
-    client: Pick<GoogleClient, 'getConsentUrl' | 'insertEvent' | 'deleteEvent' | 'patchEvent'>;
+    client: Pick<
+      GoogleClient,
+      'getConsentUrl' | 'insertEvent' | 'deleteEvent' | 'patchEvent' | 'getIdentityConsentUrl' | 'exchangeIdentityCode'
+    >;
     tokens: Pick<TokenService, 'exchangeCodeForLink' | 'getAccessToken'>;
   };
   replan: (userId: string, now: number) => Promise<ReconcileResult>;
@@ -55,12 +74,30 @@ export interface AppDeps {
   events: EventBus;
   config: { jwtSecret: string; googleRedirectUri: string; webClientUrl?: string; registrationMode: RegistrationMode };
   now: () => number;
+  /** The MCP connector; unset (MCP_PUBLIC_URL unset) → no MCP/OAuth route and no host gate. */
+  mcp?: McpDeps;
 }
 
+/**
+ * Announces a task change (when given) and replans. Returns the replan's promise: it resolves
+ * once `replanAfterMutation` settles and never rejects (errors are logged). Routes ignore it; a
+ * caller may await it, but only after any `withUserLock` section has returned — the replan
+ * takes the same non-re-entrant lock.
+ */
 export type AfterMutation = (
   userId: string,
   change?: { taskId: string; action: 'created' | 'updated' | 'deleted' },
-) => void;
+) => Promise<void>;
+
+export function makeAfterMutation(app: FastifyInstance, deps: AppDeps): AfterMutation {
+  return (userId, change) => {
+    if (change) deps.events.emit({ type: 'task.changed', userId, ...change });
+    return replanAfterMutation(
+      { replan: deps.replan, bus: deps.events, now: deps.now, log: (err) => app.log.error(err) },
+      userId,
+    );
+  };
+}
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -71,15 +108,22 @@ declare module 'fastify' {
   }
 }
 
-export function buildApp(input: Omit<AppDeps, 'now'> & { now?: () => number; logger?: boolean }): FastifyInstance {
-  const deps: AppDeps = { ...input, now: input.now ?? (() => Date.now()) };
-  const app = Fastify({ logger: input.logger ?? false });
+export function buildApp(
+  input: Omit<AppDeps, 'now'> & { now?: () => number; logger?: boolean; logStream?: NodeJS.WritableStream },
+): FastifyInstance {
+  const { logger, logStream, ...rest } = input;
+  const deps: AppDeps = { ...rest, now: input.now ?? (() => Date.now()) };
+  // The request serializer drops OAuth query strings; always on when logging, flag or not.
+  const serializers = { req: redactReq };
+  const app = Fastify({
+    logger: logStream ? { stream: logStream, serializers } : logger ? { serializers } : false,
+  });
 
   app.register(fastifyJwt, { secret: deps.config.jwtSecret });
   app.decorateRequest('userId', '');
   app.decorate('authenticate', async (request: FastifyRequest, reply: FastifyReply) => {
     try {
-      const userId = sessionUserId(await request.jwtVerify<{ sub?: string }>());
+      const userId = sessionUserId(await request.jwtVerify<Record<string, unknown>>());
       if (!userId) {
         reply.code(401).send({ code: 'unauthorized', message: 'Invalid or missing token' });
         return;
@@ -96,29 +140,36 @@ export function buildApp(input: Omit<AppDeps, 'now'> & { now?: () => number; log
     reply.code(mapped.status).send({ code: mapped.code, message: mapped.message });
   });
 
+  const afterMutation = makeAfterMutation(app, deps);
+
+  // Before every route (the WebSocket included), so the public-host gate covers them all.
+  if (deps.mcp) {
+    registerPublicSurface(app, { ...deps, mcp: deps.mcp }, { app, deps, afterMutation });
+  } else {
+    // MCP off but the ingress sidecar may still be running (MCP_PUBLIC_URL blank or mistyped):
+    // anything it stamped public gets the gate's quiet 404 before any auth. Fails closed.
+    app.addHook('onRequest', async (request, reply) => {
+      if (hasPublicSurfaceStamp(request)) return replyEarly(request, reply, 404, { code: 'not_found' });
+    });
+  }
+
   const registry = createConnectionRegistry();
   deps.events.subscribe((event) => registry.forward(event));
   registerWebSocket(app, registry);
-
-  const afterMutation: AfterMutation = (userId, change) => {
-    if (change) deps.events.emit({ type: 'task.changed', userId, ...change });
-    void replanAfterMutation(
-      { replan: deps.replan, bus: deps.events, now: deps.now, log: (err) => app.log.error(err) },
-      userId,
-    );
-  };
 
   // A new top-level path must also be routed in packages/web/vite.config.ts (dev proxy) and
   // docker/Caddyfile (prod); if the SPA has a page at the same path, Caddy must
   // content-negotiate it (see @apiData there).
   registerAuthRoutes(app, deps);
+  // Always on (MCP flag or not); the public-host gate above 404s it on the MCP host.
+  registerConnectedAppsRoutes(app, deps);
   registerTaskRoutes(app, deps, afterMutation);
   registerHabitRoutes(app, deps, afterMutation);
   registerSettingsRoutes(app, deps, afterMutation);
   registerScheduleRoutes(app, deps, afterMutation);
   registerCalendarRoutes(app, deps, afterMutation);
   registerCategoryRoutes(app, deps, afterMutation);
-  registerSubtaskRoutes(app, deps);
+  registerSubtaskRoutes(app, deps, afterMutation);
 
   return app;
 }

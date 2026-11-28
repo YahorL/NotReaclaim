@@ -96,6 +96,13 @@ describe('createApiClient', () => {
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer t');
   });
 
+  it('updateScheduledBlock passes a { id, removed: true } answer through', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ id: 'b1', removed: true })));
+    const api = createApiClient({ baseUrl: '', getToken: () => 't' });
+
+    expect(await api.updateScheduledBlock('b1', { pinned: false })).toEqual({ id: 'b1', removed: true });
+  });
+
   it('updateCalendarEvent sends a PATCH to /calendar/events/:id with the patch body', async () => {
     const fetchMock = vi.fn(async () => jsonResponse({ id: 'e1', title: 'Standup' }));
     vi.stubGlobal('fetch', fetchMock);
@@ -122,5 +129,29 @@ describe('createApiClient', () => {
     expect(calls[0][0]).toBe('/auth/register');
     expect(calls[0][1].method).toBe('POST');
     expect(JSON.parse(calls[0][1].body as string)).toMatchObject({ email: 'a@x.com' });
+  });
+
+  it('listConnectedApps GETs /auth/connected-apps', async () => {
+    const apps = [{ id: 'g1', clientName: 'Claude', clientHost: 'claude.ai', createdAt: '2026-11-27T10:00:00.000Z', lastUsedAt: null }];
+    const fetchMock = vi.fn(async () => jsonResponse(apps));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createApiClient({ baseUrl: '', getToken: () => 't' });
+
+    expect(await api.listConnectedApps()).toEqual(apps);
+    const calls = fetchMock.mock.calls as unknown as [[string, RequestInit]];
+    expect(calls[0][0]).toBe('/auth/connected-apps');
+    expect(calls[0][1].method).toBe('GET');
+    expect((calls[0][1].headers as Record<string, string>).Authorization).toBe('Bearer t');
+  });
+
+  it('revokeConnectedApp DELETEs /auth/connected-apps/:id', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 204, json: async () => { throw new Error('no body'); } }) as unknown as Response);
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createApiClient({ baseUrl: '', getToken: () => 't' });
+
+    await expect(api.revokeConnectedApp('g1')).resolves.toBeUndefined();
+    const calls = fetchMock.mock.calls as unknown as [[string, RequestInit]];
+    expect(calls[0][0]).toBe('/auth/connected-apps/g1');
+    expect(calls[0][1].method).toBe('DELETE');
   });
 });

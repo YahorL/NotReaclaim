@@ -12,6 +12,7 @@ export { encryptToken, decryptToken } from './encryption.js';
 export type {
   GoogleClient,
   GoogleTokens,
+  GoogleIdentity,
   GoogleEvent,
   GoogleEventTime,
   ListEventsArgs,

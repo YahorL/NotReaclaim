@@ -8,6 +8,16 @@ export interface GoogleTokens {
   emailVerified: boolean;
 }
 
+/**
+ * Who signed in, from an identity-only exchange: a verified id_token and nothing else — no
+ * refresh token, no calendar access. Used by the public MCP sign-in.
+ */
+export interface GoogleIdentity {
+  googleUserId: string;
+  email: string;
+  emailVerified: boolean;
+}
+
 export interface GoogleEventTime {
   dateTime?: string; // RFC3339, for timed events
   date?: string; // YYYY-MM-DD, for all-day events
@@ -48,6 +58,10 @@ export interface GoogleEventWrite {
 export interface GoogleClient {
   getConsentUrl(redirectUri: string, state?: string): string;
   exchangeCode(code: string, redirectUri: string): Promise<GoogleTokens>;
+  /** Sign-in only: `openid email`, account chooser, never offline access or a calendar scope. */
+  getIdentityConsentUrl(redirectUri: string, state: string): string;
+  /** Verifies the id_token and returns who it names; never requires, returns or stores a refresh token. */
+  exchangeIdentityCode(code: string, redirectUri: string): Promise<GoogleIdentity>;
   refreshAccessToken(refreshToken: string): Promise<{ accessToken: string; expiresAt: number }>;
   listEvents(args: ListEventsArgs): Promise<ListEventsResult>;
   createCalendar(accessToken: string, summary: string): Promise<{ calendarId: string }>;

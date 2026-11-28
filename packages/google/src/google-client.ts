@@ -1,8 +1,18 @@
 import { OAuth2Client } from 'google-auth-library';
-import type { GoogleClient, GoogleEvent, GoogleEventWrite, GoogleTokens, ListEventsArgs, ListEventsResult } from './client.js';
+import type {
+  GoogleClient,
+  GoogleEvent,
+  GoogleEventWrite,
+  GoogleIdentity,
+  GoogleTokens,
+  ListEventsArgs,
+  ListEventsResult,
+} from './client.js';
 import { GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleTimeoutError, SyncTokenExpiredError } from './errors.js';
 
 const SCOPES = ['openid', 'email', 'https://www.googleapis.com/auth/calendar'];
+/** The public MCP sign-in only learns who the owner is: never calendar access. */
+const IDENTITY_SCOPES = ['openid', 'email'];
 const CALENDAR_API = 'https://www.googleapis.com/calendar/v3';
 /** Every Google request (Calendar and OAuth) is cut off after this long. */
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
@@ -171,6 +181,34 @@ export function createGoogleClient(config: GoogleClientConfig): GoogleClient {
         refreshToken: tokens.refresh_token,
         accessToken: tokens.access_token,
         expiresAt: tokens.expiry_date ?? 0,
+        googleUserId: payload.sub,
+        email: payload.email,
+        emailVerified: payload.email_verified === true,
+      };
+    },
+
+    // No access_type (so no refresh token is ever issued) and no calendar scope: this flow
+    // must never touch — or be able to replace — the stored calendar grant.
+    getIdentityConsentUrl(redirectUri, state) {
+      return oauth(redirectUri).generateAuthUrl({
+        prompt: 'select_account',
+        scope: IDENTITY_SCOPES,
+        state,
+      });
+    },
+
+    async exchangeIdentityCode(code, redirectUri): Promise<GoogleIdentity> {
+      const client = oauth(redirectUri);
+      const { tokens } = await client.getToken(code);
+      if (!tokens.id_token) {
+        throw new GoogleAuthError('No id_token in the sign-in response from Google');
+      }
+      const ticket = await client.verifyIdToken({ idToken: tokens.id_token, audience: config.clientId });
+      const payload = ticket.getPayload();
+      if (!payload?.sub || !payload.email) {
+        throw new GoogleAuthError('Missing identity in id_token');
+      }
+      return {
         googleUserId: payload.sub,
         email: payload.email,
         emailVerified: payload.email_verified === true,

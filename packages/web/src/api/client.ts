@@ -1,9 +1,9 @@
 import type {
-  Task, Habit, Settings, ScheduledBlock, SchedulePreview, ReconcileResult, CalendarEvent,
+  Task, Habit, Settings, ScheduledBlock, RemovedBlock, SchedulePreview, ReconcileResult, CalendarEvent,
   TaskStatus, CreateTaskInput, UpdateTaskInput, CreateHabitInput, UpdateHabitInput, SettingsInput,
   UpdateScheduledBlockInput, Category, CreateCategoryInput, UpdateCategoryInput,
   Subtask, CreateSubtaskInput, UpdateSubtaskInput,
-  CreateCalendarEventInput, UpdateCalendarEventInput, CreateScheduledBlockInput, GoogleStatus,
+  CreateCalendarEventInput, UpdateCalendarEventInput, CreateScheduledBlockInput, GoogleStatus, ConnectedApp,
 } from './types';
 
 /** An ApiError's `code` when the response body was not the server's JSON error shape (e.g. a proxy's HTML page). */
@@ -36,7 +36,7 @@ export interface ApiClient {
   /** Partial update: only the given fields are written. 404 when no settings exist yet. */
   patchSettings(patch: Partial<SettingsInput>): Promise<Settings>;
   getSchedule(from?: string, to?: string): Promise<ScheduledBlock[]>;
-  updateScheduledBlock(id: string, patch: UpdateScheduledBlockInput): Promise<ScheduledBlock>;
+  updateScheduledBlock(id: string, patch: UpdateScheduledBlockInput): Promise<ScheduledBlock | RemovedBlock>;
   deleteScheduledBlock(id: string): Promise<void>;
   getCalendarEvents(from?: string, to?: string): Promise<CalendarEvent[]>;
   updateCalendarEvent(id: string, patch: UpdateCalendarEventInput): Promise<CalendarEvent>;
@@ -59,6 +59,8 @@ export interface ApiClient {
   setPassword(password: string): Promise<void>;
   getLinkGoogleUrl(): Promise<{ url: string }>;
   getGoogleStatus(): Promise<GoogleStatus>;
+  listConnectedApps(): Promise<ConnectedApp[]>;
+  revokeConnectedApp(id: string): Promise<void>;
 }
 
 /** `?from=…&to=…` for the set bounds, or '' when neither is set. */
@@ -137,5 +139,7 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
     setPassword: (password) => request('POST', '/auth/set-password', { password }),
     getLinkGoogleUrl: () => request('GET', '/auth/google/link'),
     getGoogleStatus: () => request('GET', '/auth/google/status'),
+    listConnectedApps: () => request('GET', '/auth/connected-apps'),
+    revokeConnectedApp: (id) => request('DELETE', `/auth/connected-apps/${id}`),
   };
 }

@@ -47,6 +47,8 @@ model User {
   scheduledBlocks     ScheduledBlock[]
   calendarSyncStates  CalendarSyncState[]
   invitesCreated      InviteCode[]
+  oauthGrants         OAuthGrant[]
+  oauthAuthCodes      OAuthAuthCode[]
 }
 
 model Settings {
@@ -222,4 +224,66 @@ model InviteCode {
   createdAt       DateTime  @default(now()) @db.Timestamptz
 
   createdBy User @relation(fields: [createdByUserId], references: [id], onDelete: Cascade)
+}
+
+/// One MCP client's authorization by a user (spec "Token model"). Revoked grants keep their row
+/// (revokedAt stamped) but lose their tokens.
+model OAuthGrant {
+  id         String    @id @default(uuid())
+  userId     String
+  clientId   String
+  clientName String
+  createdAt  DateTime  @default(now()) @db.Timestamptz
+  lastUsedAt DateTime? @db.Timestamptz
+  revokedAt  DateTime? @db.Timestamptz
+
+  user          User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessTokens  OAuthAccessToken[]
+  refreshTokens OAuthRefreshToken[]
+  authCodes     OAuthAuthCode[]
+
+  @@index([userId])
+}
+
+/// Single-use authorization code; only its SHA-256 hash is stored.
+model OAuthAuthCode {
+  id            String    @id @default(uuid())
+  codeHash      String    @unique
+  userId        String
+  clientId      String
+  clientName    String
+  codeChallenge String
+  redirectUri   String
+  resource      String
+  expiresAt     DateTime  @db.Timestamptz
+  usedAt        DateTime? @db.Timestamptz
+  grantId       String?
+  createdAt     DateTime  @default(now()) @db.Timestamptz
+
+  user  User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  grant OAuthGrant? @relation(fields: [grantId], references: [id], onDelete: SetNull)
+}
+
+/// Opaque bearer token (`nra_…`); only its SHA-256 hash is stored.
+model OAuthAccessToken {
+  id        String   @id @default(uuid())
+  tokenHash String   @unique
+  grantId   String
+  resource  String
+  expiresAt DateTime @db.Timestamptz
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  grant OAuthGrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
+}
+
+/// Opaque rotating refresh token (`nrr_…`); only its SHA-256 hash is stored.
+model OAuthRefreshToken {
+  id        String    @id @default(uuid())
+  tokenHash String    @unique
+  grantId   String
+  expiresAt DateTime  @db.Timestamptz
+  usedAt    DateTime? @db.Timestamptz
+  createdAt DateTime  @default(now()) @db.Timestamptz
+
+  grant OAuthGrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
 }

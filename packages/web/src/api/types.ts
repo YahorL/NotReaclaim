@@ -110,6 +110,15 @@ export interface ScheduledBlock {
   startedAt?: string | null;
 }
 
+/**
+ * PATCH /schedule/:id's answer when it removed the block instead of updating it: unpinning a
+ * hand-placed task block that was never Started and has not begun (the replan re-places its time).
+ */
+export interface RemovedBlock {
+  id: string;
+  removed: true;
+}
+
 export interface PreviewBlock {
   id: string;                 // e.g. "task:<id>:0"
   sourceType: 'task' | 'habit';
@@ -215,3 +224,12 @@ export interface CreateScheduledBlockInput { taskId: string; startsAt: string; e
 
 /** Health of the Google Calendar link. `brokenAt` is set once a token refresh was rejected. */
 export interface GoogleStatus { connected: boolean; brokenAt: string | null; }
+
+/** An OAuth grant (e.g. Claude) in Settings → Connected apps. `clientHost` is the client id's host, or a static client's raw id. */
+export interface ConnectedApp {
+  id: string;
+  clientName: string;
+  clientHost: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}

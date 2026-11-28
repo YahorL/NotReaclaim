@@ -10,16 +10,21 @@
     "admin": "node scripts/admin.mjs"
   },
   "dependencies": {
+    "@fastify/cookie": "9.4.0",
+    "@fastify/formbody": "7.4.0",
     "@fastify/jwt": "^8.0.0",
     "@fastify/websocket": "8.3.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@node-rs/argon2": "^2.0.2",
     "@notreclaim/core": "*",
     "@notreclaim/db": "*",
     "@notreclaim/google": "*",
     "fastify": "^4.28.0",
-    "zod": "^3.23.8"
+    "luxon": "3.7.2",
+    "zod": "^3.25.0"
   },
   "devDependencies": {
+    "@types/luxon": "3.7.1",
     "@types/node": "^20.0.0",
     "@types/ws": "^8.5.10",
     "typescript": "^5.4.0",
