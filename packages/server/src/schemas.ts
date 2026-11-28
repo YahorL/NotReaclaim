@@ -92,6 +92,8 @@ const settingsFieldsSchema = z.object({
   meetingBufferMs: bufferMsSchema.optional(),
   taskBufferMs: bufferMsSchema.optional(),
   requireStartToTrack: z.boolean().optional(),
+  /** Fill short gaps with shorter task pieces (never below a task's min chunk). Absent on create = off. */
+  fillShortGaps: z.boolean().optional(),
   /** Visual planner day boundary, minutes past local midnight (0 = midnight, 180 = 03:00). */
   dayStartMinute: z.number().int().min(0).max(1439).optional(),
 });

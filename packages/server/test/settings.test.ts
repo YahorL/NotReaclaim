@@ -97,6 +97,30 @@ describe('settings routes', () => {
     expect(put.json().dayStartMinute).toBe(180);
   });
 
+  it('fillShortGaps: absent on a first PUT → off; PUT and PATCH round-trip it; a non-boolean is a 400', async () => {
+    const { app, reconcileCalls } = buildTestApp({ settings: null });
+    const auth = { authorization: `Bearer ${await tokenFor(app)}` };
+    const first = await app.inject({ method: 'PUT', url: '/settings', headers: auth, payload: settingsBody });
+    expect(first.json().fillShortGaps).toBe(false);
+    const on = await app.inject({ method: 'PUT', url: '/settings', headers: auth, payload: { ...settingsBody, fillShortGaps: true } });
+    expect(on.statusCode).toBe(200);
+    expect(on.json().fillShortGaps).toBe(true);
+    const off = await app.inject({ method: 'PATCH', url: '/settings', headers: auth, payload: { fillShortGaps: false } });
+    expect(off.statusCode).toBe(200);
+    expect(off.json()).toMatchObject({ fillShortGaps: false, timezone: 'America/New_York' });
+    expect((await app.inject({ method: 'GET', url: '/settings', headers: auth })).json().fillShortGaps).toBe(false);
+    // A PATCH of other fields leaves it alone.
+    await app.inject({ method: 'PATCH', url: '/settings', headers: auth, payload: { fillShortGaps: true } });
+    await app.inject({ method: 'PATCH', url: '/settings', headers: auth, payload: { taskBufferMs: 300000 } });
+    expect((await app.inject({ method: 'GET', url: '/settings', headers: auth })).json().fillShortGaps).toBe(true);
+    // Every write re-plans (the setting changes the schedule).
+    expect(reconcileCalls.length).toBe(5);
+    for (const fillShortGaps of ['yes', 1, null]) {
+      const bad = await app.inject({ method: 'PATCH', url: '/settings', headers: auth, payload: { fillShortGaps } });
+      expect(bad.statusCode, String(fillShortGaps)).toBe(400);
+    }
+  });
+
   it('rejects an out-of-range dayStartMinute with 400', async () => {
     const { app } = buildTestApp();
     const token = await tokenFor(app);
