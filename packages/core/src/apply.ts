@@ -224,12 +224,21 @@ export async function applyDesiredSchedule(
   // the running ones as pinned blocks) is skipped by row id; their key is released on reissue.
   // Unlike pinned rows they are not pushed by the pinned pass: nothing ever changes their times.
   const pinnedKeyHolders = new Map<string, DbScheduledBlock>();
+  // Unpinned rows with no engine key that have not begun: a hand-placed (POST /schedule) or
+  // drift-pinned row the user unpinned ("unpin zombie"). No engine block ever matches them and
+  // assemble does not count them as busy, so left alone they would sit next to a second
+  // placement of their task, with their Google event, for good: they join the stale sweep below.
+  // Spared: rows that have begun (owner decision 2026-11-27: tracked time stays where it is),
+  // were Started, or belong to no task/habit. Pinned and frozen rows never get here (above).
+  const unpinnedKeyless: DbScheduledBlock[] = [];
   for (const b of existing) {
     if (b.pinned || isFrozenTaskRow(b, now, opts)) {
       pinnedIds.add(b.id);
       if (b.engineKey) pinnedKeyHolders.set(b.engineKey, b);
     } else if (b.engineKey) {
       existingByKey.set(b.engineKey, b);
+    } else if (b.startsAt.getTime() > now && b.startedAt == null && (b.taskId || b.habitId)) {
+      unpinnedKeyless.push(b);
     }
   }
 
@@ -365,8 +374,9 @@ export async function applyDesiredSchedule(
     }
   }
 
-  for (const [key, block] of existingByKey) {
-    if (seenKeys.has(key)) continue;
+  // Stale rows: keyed rows the engine no longer issues, then the unpinned key-less ones (above).
+  const stale = [...existingByKey.values()].filter((b) => !seenKeys.has(b.engineKey!)).concat(unpinnedKeyless);
+  for (const block of stale) {
     if (block.endsAt.getTime() <= now) continue; // ended in the past: history, not a stale placement
     // A habit occurrence that has already STARTED is history too — missed or done, the
     // app has no habit-completion concept — so it freezes in place instead of vanishing
@@ -382,7 +392,7 @@ export async function applyDesiredSchedule(
     } catch (err) {
       skipIfRowScoped(err);
       deleteFailed += 1;
-      report('delete', block, key, err);
+      report('delete', block, block.engineKey, err);
     }
   }
 

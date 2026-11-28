@@ -1454,3 +1454,104 @@ describe('applyDesiredSchedule failure reporting is robust', () => {
     expect(reports).toEqual([{ kind: 'orphan', blockId: 'b-t1', engineKey: 'task:t1:0', error: gone }]);
   });
 });
+
+/**
+ * The "unpin zombie": PATCH /schedule/:id {pinned:false} on a key-less row (hand-placed via
+ * POST /schedule, or pinned by drift) left a row no apply set claimed — never moved, swept or
+ * mirrored, and ignored as busy time, so its task was planned a second time next to it and its
+ * Google event stayed. An unpinned, key-less, never-Started task/habit row that has NOT begun
+ * now joins the stale sweep (same rules: Google first, then the row; isolated per row). Owner
+ * decision 2026-11-27: a block that has already begun, or was Started, stays where it is.
+ */
+describe('applyDesiredSchedule: unpinned key-less rows (the unpin zombie)', () => {
+  const zombie = (over: Partial<DbScheduledBlock> = {}) => dbBlock({
+    id: 'z', engineKey: null, pinned: false,
+    startsAt: new Date('2026-01-05T13:00:00.000Z'), endsAt: new Date('2026-01-05T14:00:00.000Z'), ...over,
+  });
+  const auto = { now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null };
+
+  it('a future, unpinned, key-less, mirrored task row is swept with its event (Google first), and the engine places the task', async () => {
+    const trace: string[] = [];
+    const repo = fakeRepo([zombie({ googleEventId: 'g-z', googleCalendarId: 'cal1' })]);
+    const deleteRow = repo.delete.getMockImplementation()!;
+    repo.delete.mockImplementation(async (u: string, id: string) => { trace.push(`row.delete ${id}`); return deleteRow(u, id); });
+    const mirror: ScheduleMirror = {
+      create: vi.fn(async () => ({ googleEventId: 'g-new', googleCalendarId: 'cal1' })),
+      update: vi.fn(async () => undefined),
+      delete: vi.fn(async (row) => { trace.push(`google.delete ${row.googleEventId}`); }),
+    };
+
+    const res = await applyDesiredSchedule(repo, 'u1', desired([eBlock()]), { ...auto, mirror });
+
+    expect(res).toMatchObject({ created: 1, deleted: 1 });
+    expect(trace).toEqual(['google.delete g-z', 'row.delete z']);
+    expect(repo.rows().map((r) => [r.engineKey, r.startsAt.toISOString(), r.googleEventId])).toEqual([
+      ['task:t1:0', '2026-01-05T09:00:00.000Z', 'g-new'],
+    ]);
+  });
+
+  it('the same in local mode (no mirror): the row is swept', async () => {
+    const repo = fakeRepo([zombie()]);
+    const res = await applyDesiredSchedule(repo, 'u1', desired([eBlock()]), auto);
+    expect(res).toMatchObject({ created: 1, deleted: 1 });
+    expect(repo.rows().map((r) => r.id)).toEqual(['new-2']);
+  });
+
+  it('a future, unpinned, key-less habit row is swept too', async () => {
+    const repo = fakeRepo([zombie({ taskId: null, habitId: 'h1' })]);
+    const res = await applyDesiredSchedule(repo, 'u1', desired([]), auto);
+    expect(res).toMatchObject({ deleted: 1 });
+    expect(repo.rows()).toEqual([]);
+  });
+
+  // Every key-less row that is legitimately there: none is touched, no external call is made.
+  const LATER = Date.parse('2026-01-12T00:00:00.000Z');
+  const inProgressAtNow = { startsAt: new Date('2026-01-04T23:30:00.000Z'), endsAt: new Date('2026-01-05T00:30:00.000Z') };
+  it.each([
+    ['a Started row unpinned later (future start, startedAt set)', zombie({ startedAt: new Date('2026-01-04T23:00:00.000Z') }), auto],
+    ['an ended row (manual tracking: not frozen)', zombie(), { ...auto, now: LATER, horizonEnd: LATER + 86_400_000, requireStartToTrack: true }],
+    ['a begun habit row', zombie({ taskId: null, habitId: 'h1', ...inProgressAtNow }), auto],
+    ['an automatic-tracking frozen task row (start passed)', zombie(inProgressAtNow), auto],
+    ['a manual-tracking row kept as history by requireStartSince', zombie(), { ...auto, now: LATER, horizonEnd: LATER + 86_400_000, requireStartToTrack: true, requireStartSince: new Date('2026-01-06T00:00:00.000Z') }],
+    ['a manual-tracking task row that has begun but was never Started (owner decision: it stays)', zombie(inProgressAtNow), { ...auto, requireStartToTrack: true }],
+    ['a row with neither a task nor a habit', zombie({ taskId: null, habitId: null }), auto],
+    ['a pinned key-less row', zombie({ pinned: true }), auto],
+  ] as const)('left alone: %s', async (_name, row, opts) => {
+    const repo = fakeRepo([{ ...row, googleEventId: 'g-z', googleCalendarId: 'cal1' }]);
+    const mirror: ScheduleMirror = {
+      create: vi.fn(async () => ({ googleEventId: 'g-new', googleCalendarId: 'cal1' })),
+      update: vi.fn(async () => undefined),
+      delete: vi.fn(async () => undefined),
+    };
+
+    const res = await applyDesiredSchedule(repo, 'u1', desired([]), { ...opts, mirror });
+
+    expect(res).toMatchObject({ deleted: 0 });
+    expect(repo.delete).not.toHaveBeenCalled();
+    expect(mirror.delete).not.toHaveBeenCalled();
+    expect(repo.rows()).toHaveLength(1);
+  });
+
+  it('a row-scoped delete failure is isolated (deleteFailed) and the next zombie is still swept', async () => {
+    class Answer extends Error { status = 403; }
+    const repo = fakeRepo([
+      zombie({ id: 'z1', googleEventId: 'g-1', googleCalendarId: 'cal1' }),
+      zombie({ id: 'z2', taskId: 't2', googleEventId: 'g-2', googleCalendarId: 'cal1', startsAt: new Date('2026-01-05T15:00:00.000Z'), endsAt: new Date('2026-01-05T16:00:00.000Z') }),
+    ]);
+    const failure = new Answer('forbidden');
+    const mirror: ScheduleMirror = {
+      create: vi.fn(async () => ({ googleEventId: 'g-new', googleCalendarId: 'cal1' })),
+      update: vi.fn(async () => undefined),
+      delete: vi.fn(async (row) => { if (row.googleEventId === 'g-1') throw failure; }),
+    };
+    const reports: unknown[] = [];
+
+    const res = await applyDesiredSchedule(repo, 'u1', desired([]), {
+      ...auto, mirror, isRowScoped: (e) => e instanceof Answer, onRowFailure: (f) => reports.push(f),
+    });
+
+    expect(res).toMatchObject({ deleted: 1, deleteFailed: 1 });
+    expect(repo.rows().map((r) => r.id)).toEqual(['z1']); // Google first: its failure keeps the row
+    expect(reports).toEqual([{ kind: 'delete', blockId: 'z1', engineKey: null, error: failure }]);
+  });
+});

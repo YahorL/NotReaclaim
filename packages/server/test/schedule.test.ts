@@ -1194,6 +1194,52 @@ describe('POST /schedule/replan realtime', () => {
   });
 });
 
+describe('unpinning a hand-placed block (the unpin zombie)', () => {
+  it('a block placed by hand and then unpinned before it begins is removed by the replan, and the engine places its task', async () => {
+    let ctx!: ReturnType<typeof buildTestApp>;
+    const settings: Settings = {
+      id: 's1', userId: 'u1', timezone: 'utc',
+      workingHours: [{ weekday: 1, startMinute: 540, endMinute: 1020 }] as unknown as Settings['workingHours'],
+      horizonDays: 1, defaultMinChunkMs: 1800000, defaultMaxChunkMs: 1800000,
+      meetingBufferMs: 0, taskBufferMs: 0, requireStartToTrack: false, requireStartSince: null, dayStartMinute: 0,
+      createdAt: new Date(0), updatedAt: new Date(0),
+    };
+    const task = {
+      id: 't1', userId: 'u1', title: 'Focus', priority: 1, sortOrder: 0, durationMs: 1800000, dueBy: null, notBefore: null,
+      minChunkMs: 1800000, maxChunkMs: 1800000, categoryId: null, status: 'pending' as const, completedAt: null,
+      createdAt: new Date(0), updatedAt: new Date(0),
+    };
+    const replan = makeReplan({
+      reconcile: async () => { throw new Error('not connected'); },
+      planLocally: (userId, now, report) => planLocally({
+        settings: ctx.settings,
+        calendarEvents: ctx.calendarEvents,
+        tasks: { listByUser: async () => [task] },
+        habits: { listByUser: async () => [] },
+        scheduledBlocks: ctx.scheduledBlocks,
+        categories: { listByUser: async () => [] },
+      }, ctx.scheduledBlocks, userId, now, undefined, report),
+      isConnected: async () => false,
+    });
+    ctx = buildTestApp({ settings, tasks: [task], replan });
+    const auth = { authorization: `Bearer ${await tokenFor(ctx.app)}` };
+    const all = () => ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+
+    const placed = await ctx.app.inject({ method: 'POST', url: '/schedule', headers: auth, payload: { taskId: 't1', startsAt: '2026-01-05T13:00:00.000Z', endsAt: '2026-01-05T13:30:00.000Z' } });
+    expect(placed.statusCode).toBe(201);
+    await ctx.app.inject({ method: 'POST', url: '/schedule/replan', headers: auth });
+    expect((await all()).map((b) => [b.id, b.pinned, b.engineKey])).toEqual([[placed.json().id, true, null]]); // pinned: the task is satisfied
+
+    const unpinned = await ctx.app.inject({ method: 'PATCH', url: `/schedule/${placed.json().id}`, headers: auth, payload: { pinned: false } });
+    expect(unpinned.statusCode).toBe(200);
+    await ctx.app.inject({ method: 'POST', url: '/schedule/replan', headers: auth });
+
+    expect((await all()).map((b) => [b.pinned, b.engineKey, b.startsAt.toISOString()])).toEqual([
+      [false, 'task:t1:0', '2026-01-05T09:00:00.000Z'],
+    ]);
+  });
+});
+
 describe('POST /schedule/replan failing on Google', () => {
   it('answers 502 with a generic message (no Google body) and logs the error itself at warn', async () => {
     const raw = '{"error":{"code":500,"message":"Backend Error: private detail"}}';
