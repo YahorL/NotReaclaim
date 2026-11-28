@@ -257,8 +257,7 @@ describe('Start on the next piece while one runs reaches Google (automatic track
   });
 
   it('"Start next" on a STARTED running piece: its shortened end reaches Google once, the next one moves', async () => {
-    // Two tasks: once t1's piece is Started, t1 is user-managed (its other pieces are swept), so
-    // the next piece is t2's.
+    // Two one-hour tasks, so the next piece is t2's.
     const w = world({ requireStartToTrack: false, tasks: [task(1), task(1, 't2', 2)] });
     await w.poll(at('08:00'));
     const [p0, p1] = [...w.store.rows()].sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
@@ -276,9 +275,12 @@ describe('Start on the next piece while one runs reaches Google (automatic track
     const before = w.writes();
     await w.poll(at('09:35'));
     expect(w.writes().update - before.update).toBe(2);
-    expect(w.client.times()).toEqual(['09:00–09:30', '09:30–10:30']);
+    // t1's Started piece is over, so its other 30 minutes are planned again, after t2's: inserted once.
+    expect(w.writes().insert - before.insert).toBe(1);
+    expect(w.client.times()).toEqual(['09:00–09:30', '09:30–10:30', '10:30–11:00']);
     await w.poll(at('10:40'));
     expect(w.writes().update - before.update).toBe(2); // pushed once
+    expect(w.writes().insert - before.insert).toBe(1);
     expect(w.store.rows().find((r) => r.id === p0!.id)).toMatchObject({ startedAt: new Date(at('09:00')), endsAt: new Date(at('09:30')) });
     expect(w.spentH(at('10:40'))).toBe(0.5); // t1: 09:00–09:30
     expect(computeSpentMs('t2', w.store.rows(), false, at('10:40')) / H).toBe(1); // t2: 09:30–10:30
@@ -350,5 +352,46 @@ describe('switching manual tracking on keeps the automatically tracked history (
     Object.assign(w.settings, { requireStartToTrack: false, requireStartSince: null });
     expect(w.spentH(at('17:30'))).toBeGreaterThanOrEqual(1);
     expect(computeSpentMs('t1', [w.store.rows().find((r) => r.id === kept.id)!], false, at('17:30'))).toBe(H);
+  });
+});
+
+describe('a Started task through Google: nothing changes at the press, the rest returns once the block is over', () => {
+  it('late Start on a 2-part task: no Google write while it runs; the rest is written once after it ends; tracked == wall time', async () => {
+    const w = world({ requireStartToTrack: false, tasks: [task(2)], taskBufferMs: 10 * M });
+    await w.poll(at('08:00'));
+    expect(w.client.times()).toEqual(['09:00–10:00', '10:10–11:10']);
+    // POST /schedule/<p0>/start at 09:20: the block becomes 09:15–10:00 (pinned, Started).
+    const p0 = [...w.store.rows()].sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())[0]!;
+    w.client.clock = at('09:20');
+    await w.store.update('u1', p0.id, startBlockPatch(p0.startsAt.getTime(), p0.endsAt.getTime(), at('09:20')));
+    const before = w.writes();
+    await w.poll(at('09:20')); // the Start's own replan: pushes the Started block's new start, nothing else
+    await w.poll(at('09:45'));
+    expect(w.writes()).toEqual({ ...before, update: before.update + 1 });
+    expect(w.client.times()).toEqual(['09:15–10:00', '10:10–11:10']); // the 10:10 part was never deleted
+    await w.poll(at('10:00')); // the block is over: 75 minutes left, in two parts
+    await w.poll(at('10:05'));
+    const after = w.writes();
+    expect(after.insert - before.insert).toBe(1);
+    expect(after.delete - before.delete).toBe(0);
+    expect(w.spentH(at('10:00'))).toBe(0.75);
+    expect(w.store.rows().reduce((sum, r) => sum + r.endsAt.getTime() - r.startsAt.getTime(), 0)).toBe(2 * H);
+  });
+
+  it('Stop on a Started block: the rest of the task is inserted on Google once', async () => {
+    const w = world({ requireStartToTrack: false, tasks: [task(1)] });
+    await w.poll(at('08:00'));
+    const p0 = w.store.rows()[0]!;
+    w.client.clock = at('09:00');
+    await w.store.update('u1', p0.id, startBlockPatch(p0.startsAt.getTime(), p0.endsAt.getTime(), at('09:00')));
+    await w.poll(at('09:00'));
+    w.client.clock = at('09:15');
+    await w.store.update('u1', p0.id, { endsAt: new Date(stopBlockEndMs(p0.startsAt.getTime(), p0.endsAt.getTime(), at('09:15'))), pinned: true });
+    const before = w.writes();
+    await w.poll(at('09:15'));
+    await w.poll(at('09:20'));
+    expect(w.writes().insert - before.insert).toBe(1);
+    expect(w.client.times()).toEqual(['09:00–09:15', '09:15–10:00']);
+    expect(w.spentH(at('10:00'))).toBe(1);
   });
 });

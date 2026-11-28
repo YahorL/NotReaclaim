@@ -821,7 +821,7 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
       expect(await s.tracked(['tX', 'tY'], '12:00')).toBe(120); // 60 minutes counted twice (pre-existing)
     });
 
-    it("known limit: a removed block's task with an older Started block stays user-managed — not re-planned, not listed as unscheduled", async () => {
+    it("a removed block's task with an older Started block is planned again (it used to stay user-managed, silently)", async () => {
       const s = await session([
         started('yesterday', 'tX', '09:00', '10:00', '09:00', { startsAt: new Date('2026-01-04T09:00:00.000Z'), endsAt: new Date('2026-01-04T10:00:00.000Z'), startedAt: new Date('2026-01-04T09:00:00.000Z') }),
         block({ id: 'x', taskId: 'tX', engineKey: null, pinned: true, startsAt: iso('09:00'), endsAt: iso('09:30') }), // hand-placed
@@ -835,9 +835,29 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
         tasks: { listByUser: async () => [taskRow('tX'), taskRow('tY')] }, habits: { listByUser: async () => [] }, categories: { listByUser: async () => [] },
       };
       await planLocally(repos, s.ctx.scheduledBlocks, 'u1', iso('09:02').getTime());
-      expect((await s.rows()).filter((r) => r.taskId === 'tX').map((r) => r.id)).toEqual(['yesterday']);
+      const tX = (await s.rows()).filter((r) => r.taskId === 'tX').sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
+      // Yesterday's hour counts; the other hour of the 2 h task is planned again, after the running Y.
+      expect(tX.map((r) => r.id)[0]).toBe('yesterday');
+      expect(tX.slice(1).reduce((sum, r) => sum + r.endsAt.getTime() - r.startsAt.getTime(), 0)).toBe(3_600_000);
+      expect(Math.min(...tX.slice(1).map((r) => r.startsAt.getTime()))).toBeGreaterThanOrEqual(iso('10:00').getTime());
       const preview = await computeDesiredSchedule(repos, 'u1', iso('09:02').getTime());
       expect(preview.unscheduled.filter((u) => u.sourceId === 'tX')).toEqual([]);
+    });
+
+    it.each([false, true])('Stop on a Started block (manual: %s) → the replan after it plans the rest of the task', async (manual) => {
+      const s = await session([planned('x', 'tX', '09:00', '10:00')], { manual });
+      await s.press('start', 'x', '09:00');
+      await s.press('stop', 'x', '09:15');
+      const repos = {
+        settings: s.ctx.settings, calendarEvents: s.ctx.calendarEvents, scheduledBlocks: s.ctx.scheduledBlocks,
+        tasks: { listByUser: async () => [taskRow('tX')] }, habits: { listByUser: async () => [] }, categories: { listByUser: async () => [] },
+      };
+      await planLocally(repos, s.ctx.scheduledBlocks, 'u1', iso('09:15').getTime());
+      const tX = (await s.rows()).filter((r) => r.taskId === 'tX').sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
+      expect(tX[0]).toMatchObject({ id: 'x', startsAt: iso('09:00'), endsAt: iso('09:15'), startedAt: iso('09:00') });
+      // 2 h task, 15 minutes done: the other 105 minutes are planned again, from the Stop on.
+      expect(tX.slice(1).reduce((sum, r) => sum + r.endsAt.getTime() - r.startsAt.getTime(), 0)).toBe(105 * 60_000);
+      expect(tX[1]!.startsAt.getTime()).toBeGreaterThanOrEqual(iso('09:15').getTime());
     });
 
     it('Start on the running Started block itself: never ends itself; the same instant changes nothing; later it touches no other block', async () => {
