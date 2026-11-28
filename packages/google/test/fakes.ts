@@ -25,6 +25,8 @@ export interface FakeStoredEvent extends Omit<GoogleEventWrite, 'status'> {
   id: string;
   calendarId: string;
   status: 'confirmed' | 'cancelled';
+  /** Fields the app never sends (description, location…): a PUT drops them, a PATCH keeps them. */
+  extra: Record<string, unknown>;
 }
 
 export function makeUser(over: Partial<User> = {}): User {
@@ -148,12 +150,22 @@ export class FakeGoogleClient implements GoogleClient {
     return [...this.stored.values()].filter((e) => e.calendarId === calendarId && e.status === 'confirmed');
   }
 
+  /** A user's edit in Google: adds fields the app never sends to a stored event. */
+  editInGoogle(calendarId: string, id: string, fields: Record<string, unknown>): void {
+    const existing = this.stored.get(`${calendarId}/${id}`);
+    if (!existing) throw new Error(`no stored event ${calendarId}/${id}`);
+    existing.extra = { ...existing.extra, ...fields };
+  }
+
   liveEvent(calendarId: string, id: string): FakeStoredEvent | undefined {
     return this.liveEvents(calendarId).find((e) => e.id === id);
   }
 
-  /** Store mode: what Google does with a PUT/PATCH to `id` (throws, or applies the write). */
-  private writeStored(calendarId: string, id: string, event: GoogleEventWrite): void {
+  /**
+   * Store mode: what Google does with a PUT/PATCH to `id` (throws, or applies the write). A PUT
+   * replaces the whole event (fields absent from the body, `extra`, are dropped); a PATCH merges.
+   */
+  private writeStored(calendarId: string, id: string, event: GoogleEventWrite, method: 'PUT' | 'PATCH'): void {
     const existing = this.stored.get(`${calendarId}/${id}`);
     if (!existing) throw new GoogleApiError(404, 'Not Found', 'notFound', 'global');
     if (existing.status === 'cancelled') {
@@ -162,10 +174,12 @@ export class FakeGoogleClient implements GoogleClient {
       if (mode === 'gone') throw new GoogleApiError(410, 'Resource has been deleted', 'deleted', 'global');
       const { status, ...fields } = event;
       Object.assign(existing, fields, mode === 'revives' && status === 'confirmed' ? { status: 'confirmed' } : {});
+      if (method === 'PUT') existing.extra = {};
       return;
     }
     const { status: _status, ...fields } = event;
     Object.assign(existing, fields);
+    if (method === 'PUT') existing.extra = {};
   }
 
   async createCalendar(_accessToken: string, summary: string): Promise<{ calendarId: string }> {
@@ -194,7 +208,7 @@ export class FakeGoogleClient implements GoogleClient {
       }
       this.insertedEvents.push({ calendarId, event, ...(opts?.id ? { id: opts.id } : {}) });
       const { status: _status, ...fields } = event;
-      this.stored.set(`${calendarId}/${id}`, { ...fields, id, calendarId, status: 'confirmed' });
+      this.stored.set(`${calendarId}/${id}`, { ...fields, id, calendarId, status: 'confirmed', extra: {} });
       return { googleEventId: id };
     }
     this.insertCount += 1;
@@ -210,12 +224,12 @@ export class FakeGoogleClient implements GoogleClient {
 
   async updateEvent(_accessToken: string, calendarId: string, googleEventId: string, event: GoogleEventWrite): Promise<void> {
     await this.onUpdateEvent?.(googleEventId);
-    if (this.eventStore) this.writeStored(calendarId, googleEventId, event);
+    if (this.eventStore) this.writeStored(calendarId, googleEventId, event, 'PUT');
     this.updatedEvents.push({ calendarId, googleEventId, event });
   }
 
   async patchEvent(_accessToken: string, calendarId: string, googleEventId: string, event: GoogleEventWrite): Promise<void> {
-    if (this.eventStore) this.writeStored(calendarId, googleEventId, event);
+    if (this.eventStore) this.writeStored(calendarId, googleEventId, event, 'PATCH');
     this.patchedEvents.push({ calendarId, googleEventId, event });
   }
 

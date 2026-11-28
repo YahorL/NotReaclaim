@@ -173,3 +173,17 @@ describe('reconcile: a row whose insert landed but was never adopted is removed 
     expect(client.liveEvents('cal-auto').map((e) => e.id)).toEqual([eventIdFor('block', kept!.id)]);
   });
 });
+
+describe('reconcile adopts a block\'s event with a PUT (G9)', () => {
+  it('a field the user added in Google to the not-yet-adopted event is replaced by the app\'s copy', async () => {
+    const row = makeScheduledBlock({ id: 'b1', engineKey: 'task:t1:0', startsAt: at('09:00'), endsAt: at('09:30') });
+    const { client, deps, failNextIdWrite } = world([row]);
+    failNextIdWrite();
+    await expect(reconcile(deps, 'u1', NOW)).rejects.toThrow('Connection reset');
+    client.editInGoogle('cal-auto', eventIdFor('block', 'b1'), { description: 'typed in Google' });
+
+    await reconcile(deps, 'u1', NOW);
+
+    expect(client.liveEvent('cal-auto', eventIdFor('block', 'b1'))!.extra).toEqual({});
+  });
+});

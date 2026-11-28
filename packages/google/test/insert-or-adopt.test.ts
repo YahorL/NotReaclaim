@@ -84,3 +84,24 @@ describe('insertOrAdopt', () => {
     await expect(insertOrAdopt(client, 'at', 'cal', 'nrbabc12', moved, 'put')).rejects.toBe(err);
   });
 });
+
+// G9 (Review A): the fake's PUT replaces the whole event (fields absent from the body are
+// dropped), its PATCH merges — so swapping the two adopt writes fails here.
+describe('insertOrAdopt: PUT for blocks replaces, PATCH for app events keeps what the user added in Google', () => {
+  it('put mode: a description the user added in Google is gone after the adopt (blocks are wholly app-owned)', async () => {
+    const client = storeClient();
+    await insertOrAdopt(client, 'at', 'cal', 'nrbabc12', write, 'put');
+    client.editInGoogle('cal', 'nrbabc12', { description: 'my notes' });
+    await insertOrAdopt(client, 'at', 'cal', 'nrbabc12', moved, 'put');
+    expect(client.liveEvent('cal', 'nrbabc12')).toMatchObject({ startDateTime: moved.startDateTime });
+    expect(client.liveEvent('cal', 'nrbabc12')!.extra).toEqual({});
+  });
+
+  it('patch mode: the description survives the adopt (an app event the user may enrich in Google)', async () => {
+    const client = storeClient();
+    await insertOrAdopt(client, 'at', 'primary', 'nreabc12', write, 'patch');
+    client.editInGoogle('primary', 'nreabc12', { description: 'my notes' });
+    await insertOrAdopt(client, 'at', 'primary', 'nreabc12', moved, 'patch');
+    expect(client.liveEvent('primary', 'nreabc12')).toMatchObject({ startDateTime: moved.startDateTime, extra: { description: 'my notes' } });
+  });
+});
