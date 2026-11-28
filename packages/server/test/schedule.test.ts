@@ -3,6 +3,7 @@ import type { ScheduledBlock, Settings } from '@notreclaim/db';
 import { GoogleApiError } from '@notreclaim/google';
 import { computeDesiredSchedule, computeSpentMs, planLocally } from '@notreclaim/core';
 import { makeReplan } from '../src/replan-router.js';
+import { withBlockEndWake } from '../src/block-end-wake.js';
 import { buildTestApp, tokenFor } from './fakes.js';
 
 function block(over: Partial<ScheduledBlock> = {}): ScheduledBlock {
@@ -142,6 +143,66 @@ describe('schedule routes', () => {
     const res = await app.inject({ method: 'DELETE', url: '/schedule/b1', headers: { authorization: `Bearer ${token}` } });
     expect(res.statusCode).toBe(204);
     expect(tokenLookups).toBe(0);
+  });
+
+  describe('DELETE of a Started block re-plans its task right away (decision 2026-11-28); any other block still does not', () => {
+    const at = (hm: string) => new Date(`2026-01-05T${hm}:00.000Z`);
+    const taskX = {
+      id: 'tX', userId: 'u1', title: 'tX', priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null,
+      minChunkMs: 1_800_000, maxChunkMs: 3_600_000, categoryId: null, status: 'pending' as const, completedAt: null,
+      createdAt: new Date(0), updatedAt: new Date(0),
+    };
+    function setup(blocks: ScheduledBlock[]) {
+      let clock = at('09:00').getTime();
+      const pending = new Map<number, number>();
+      let n = 0;
+      const timers = { set: (_fn: () => void, ms: number) => { pending.set(++n, clock + ms); return n; }, clear: (h: unknown) => { pending.delete(h as number); } };
+      let ctx: ReturnType<typeof buildTestApp>;
+      const inner = makeReplan({
+        reconcile: async () => { throw new Error('not connected'); },
+        planLocally: (userId, now, report) => planLocally({
+          settings: ctx.settings, calendarEvents: ctx.calendarEvents, tasks: { listByUser: async () => [taskX] },
+          habits: { listByUser: async () => [] }, scheduledBlocks: ctx.scheduledBlocks, categories: { listByUser: async () => [] },
+        }, ctx.scheduledBlocks, userId, now, undefined, report),
+        isConnected: async () => false,
+      });
+      const replanned: number[] = [];
+      const { replan, wake } = withBlockEndWake(async (u, now) => { replanned.push(now); return inner(u, now); }, {
+        listBlocks: (u, from, to) => ctx.scheduledBlocks.listByUserInRange(u, from, to), bus: { emit: () => {}, subscribe: () => () => {} },
+        now: () => clock, timers,
+      });
+      ctx = buildTestApp({ blocks, settings: settings(), replan, now: () => clock });
+      const rows = () => ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+      return { ctx, replan, wake, replanned, pending, rows, setClock: (hm: string) => { clock = at(hm).getTime(); } };
+    }
+
+    it('a running Started block deleted at 09:10: replan requested, the task\'s hour is planned right away, the wake-up cancelled', async () => {
+      const s = setup([block({ id: 'x', taskId: 'tX', engineKey: 'task:tX:0', pinned: true, startedAt: at('09:00'), startsAt: at('09:00'), endsAt: at('10:00') })]);
+      await s.replan('u1', at('09:00').getTime()); // the Start's replan armed the wake-up for 10:00
+      await vi.waitFor(() => expect([...s.pending.values()]).toEqual([at('10:00').getTime() + 1000]));
+      s.setClock('09:10');
+      const token = await tokenFor(s.ctx.app);
+      const res = await s.ctx.app.inject({ method: 'DELETE', url: '/schedule/x', headers: { authorization: `Bearer ${token}` } });
+      expect(res.statusCode).toBe(204);
+      await vi.waitFor(async () => expect((await s.rows()).filter((r) => r.taskId === 'tX')).toHaveLength(1));
+      const [rest] = (await s.rows()).filter((r) => r.taskId === 'tX');
+      expect(rest).toMatchObject({ startedAt: null, pinned: false });
+      expect(rest!.endsAt.getTime() - rest!.startsAt.getTime()).toBe(3_600_000);
+      expect(rest!.startsAt.getTime()).toBeGreaterThanOrEqual(at('09:10').getTime());
+      expect(s.replanned).toEqual([at('09:00').getTime(), at('09:10').getTime()]);
+      await vi.waitFor(() => expect([...s.pending.values()]).toEqual([])); // no Started block left: nothing to wake for
+    });
+
+    it('a never-Started block: still no replan', async () => {
+      const s = setup([block({ id: 'y', taskId: 'tX', engineKey: 'task:tX:0', startsAt: at('11:00'), endsAt: at('12:00') })]);
+      s.setClock('09:10');
+      const token = await tokenFor(s.ctx.app);
+      const res = await s.ctx.app.inject({ method: 'DELETE', url: '/schedule/y', headers: { authorization: `Bearer ${token}` } });
+      expect(res.statusCode).toBe(204);
+      await new Promise((r) => setImmediate(r));
+      expect(s.replanned).toEqual([]);
+      expect(await s.rows()).toEqual([]);
+    });
   });
 
   it('DELETE /schedule/:id 404s for a block the user does not own', async () => {

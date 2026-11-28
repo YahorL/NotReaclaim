@@ -318,6 +318,21 @@ describe('DELETE /schedule/:id: order', () => {
     expect(h.reconcileCalls).toEqual([]);
   });
 
+  it('a mirrored STARTED block: the same order, then ONE replan after the announcement (decision 2026-11-28)', async () => {
+    const h = harness({ settings: settings(), blocks: [{ ...mirrored, startedAt: new Date('2026-01-05T09:00:00.000Z') }] });
+    const res = await h.send('DELETE', '/schedule/b1');
+    expect(res.statusCode).toBe(204);
+    expect(h.trace).toEqual([
+      'blocks.findById b1',
+      'token',
+      'blocks.findById b1',
+      'google.deleteEvent cal-auto/g-1 | blocks=[b1] events=[] announced=0 replans=0',
+      'blocks.delete b1',
+      'emit data.changed [schedule,tasks] | replans=0',
+    ]);
+    expect(h.reconcileCalls).toHaveLength(1);
+  });
+
   it('an unknown id never reaches for a token: the peek 404s before any delete, nothing is announced', async () => {
     const h = harness({ settings: settings(), blocks: [mirrored] });
     const res = await h.send('DELETE', '/schedule/nope');

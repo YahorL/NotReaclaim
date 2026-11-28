@@ -181,7 +181,10 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     const { id } = idParamSchema.parse(request.params);
     const { userId } = request;
     // No reconcile here: deleting a block clears it from the planner. The task (if any)
-    // stays in Priorities and only reappears on an explicit re-plan. Skipping reconcile
+    // stays in Priorities and only reappears on an explicit re-plan — EXCEPT a Started block:
+    // while one runs or lies ahead its task is held (nothing more of it is planned), so removing
+    // it must release the task right away (owner decision 2026-11-28: "ended or removed →
+    // planned again"); the replan below does that, after the delete and the announcement. Skipping reconcile
     // does mean nothing else will ever sweep the mirrored event, so remove it here —
     // best-effort, exactly like the calendar routes: a Google failure must not block the
     // local delete, and a row with no Google ids never even looks up a token.
@@ -194,6 +197,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     const peek = await deps.repos.scheduledBlocks.findById(userId, id);
     if (!peek) throw new NotFoundError(`ScheduledBlock ${id} not found`);
     const onFailure = { fields: { blockId: id }, message: 'google write-back failed: block event not removed remotely' };
+    // Whether the row this request deleted was a Started block (read under the lock).
+    let deletedStarted = false;
 
     const deleteUnderLock = (token: PrefetchedToken | null) => deps.withUserLock(userId, async () => {
       const row = await deps.repos.scheduledBlocks.findById(userId, id);
@@ -204,6 +209,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       // token was fetched: let go of the lock and come back with one.
       if (isMirrored(row) && !token) return 'needs-token';
       if (token) await removeMirroredEventWithToken(app, deps, token, row, onFailure);
+      deletedStarted = row.startedAt != null;
       try {
         await deps.repos.scheduledBlocks.delete(userId, id);
       } catch (err) {
@@ -215,8 +221,10 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
 
     const first = await deleteUnderLock(isMirrored(peek) ? await prefetchAccessToken(deps, userId) : null);
     if (first === 'needs-token') await deleteUnderLock(await prefetchAccessToken(deps, userId));
-    // Still no replan — just tell the other tabs (there are no replan counts to report).
+    // Tell the other tabs; no replan (there are no replan counts to report) unless a Started
+    // block went, see above.
     announceBlockWrite(userId);
+    if (deletedStarted) afterMutation(userId);
     return reply.code(204).send();
   });
 }

@@ -151,7 +151,9 @@ describe('no data.changed on a rejected request', () => {
 
 describe('DELETE /schedule/:id', () => {
   it('still triggers no replan (it only announces the change)', async () => {
-    const { res, reconcileCalls, emitted } = await send(seed, successCases.find((c) => c.name === 'DELETE /schedule/:id')!);
+    // Fresh rows: the shared seed's b1 was Started by the Start case above (the fake repo writes
+    // into the seed objects), and deleting a Started block does replan (2026-11-28).
+    const { res, reconcileCalls, emitted } = await send({ ...seed, blocks: [blockRow()] }, successCases.find((c) => c.name === 'DELETE /schedule/:id')!);
     expect(res.statusCode).toBe(204);
     expect(reconcileCalls).toEqual([]);
     expect(emitted.some((e) => e.type === 'schedule.updated')).toBe(false);
