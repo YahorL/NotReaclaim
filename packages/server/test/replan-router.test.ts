@@ -65,6 +65,14 @@ describe('makeReplan logs the rows a replan skipped', () => {
     expect(warn).toHaveBeenCalledWith({ userId: 'u1', failed: { attachFailed: 1 }, failures: [] }, expect.any(String));
   });
 
+  it('names the blocks not kept over a refused one (createDeferred, updateDeferred) next to the failures', async () => {
+    const { replan, warn } = setup(() => ({ updateFailed: 1, createDeferred: 1, updateDeferred: 2 }));
+    expect(await replan('u1', NOW)).toEqual({ ...COUNTS, updateFailed: 1, createDeferred: 1, updateDeferred: 2 });
+    expect(warn).toHaveBeenCalledWith({
+      userId: 'u1', failed: { updateFailed: 1 }, deferred: { createDeferred: 1, updateDeferred: 2 }, failures: [],
+    }, 'replan skipped blocks that failed to save (retried next cycle)');
+  });
+
   it('caps a long error message', async () => {
     const { replan, warn } = setup((report) => {
       report({ kind: 'delete', blockId: 'b1', engineKey: null, error: new Error('x'.repeat(1000)) });

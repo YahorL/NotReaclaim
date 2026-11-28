@@ -17,6 +17,8 @@ export interface ReplanRouterDeps {
 
 /** The counts that say a replan skipped rows (each retried next cycle). */
 const FAILED_COUNTS = ['createFailed', 'updateFailed', 'deleteFailed', 'attachFailed', 'pinnedFailed'] as const;
+/** Blocks not kept this pass because a refused row still holds their range (apply.ts); logged with the failures. */
+const DEFERRED_COUNTS = ['createDeferred', 'updateDeferred'] as const;
 const MAX_MESSAGE = 300;
 
 /**
@@ -77,12 +79,13 @@ export function makeReplan(deps: ReplanRouterDeps): (userId: string, now: number
         if (!firstPerKind.has(failure.kind)) firstPerKind.set(failure.kind, failure);
       };
       // Logging is best effort: it must never turn a replan's outcome into another one.
-      const warnSkipped = (failed: unknown) => {
+      const warnSkipped = (failed: unknown, deferred?: Record<string, unknown>) => {
         if (!deps.warn) return;
         try {
           deps.warn({
             userId,
             failed,
+            ...(deferred && Object.keys(deferred).length > 0 ? { deferred } : {}),
             failures: [...firstPerKind.values()].map(({ kind, blockId, engineKey, error }) => ({
               kind, blockId, engineKey, error: describeError(error),
             })),
@@ -103,7 +106,9 @@ export function makeReplan(deps: ReplanRouterDeps): (userId: string, now: number
         throw err;
       }
       const failed = Object.fromEntries(FAILED_COUNTS.flatMap((k) => (result[k] ? [[k, result[k]]] : [])));
-      if (Object.keys(failed).length > 0) warnSkipped(failed);
+      const counts = result as ReconcileResult & Partial<Record<(typeof DEFERRED_COUNTS)[number], number>>;
+      const deferred = Object.fromEntries(DEFERRED_COUNTS.flatMap((k) => (counts[k] ? [[k, counts[k]]] : [])));
+      if (Object.keys(failed).length > 0) warnSkipped(failed, deferred);
       return result;
     },
     { clock: deps.clock },

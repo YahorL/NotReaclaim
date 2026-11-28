@@ -934,7 +934,8 @@ describe('applyDesiredSchedule (per-row failure isolation in the diff loop)', ()
     expect(res).toMatchObject({
       created: 2, updated: 1, deleted: 1, pinnedSynced: 0, pinnedFailed: 0, attached: 0, attachFailed: 0, createFailed: 1,
     });
-    expect(writes).toEqual(['update b-t1', 'create task:t2:0', 'create task:t3:0', 'create task:t4:0', 'delete b-t9']);
+    // Moves, then the sweep, then the new blocks (owner decision 2026-11-28, see apply-refused-overlap.test.ts).
+    expect(writes).toEqual(['update b-t1', 'delete b-t9', 'create task:t2:0', 'create task:t3:0', 'create task:t4:0']);
     expect(repo.rows().map((r) => r.engineKey).sort()).toEqual(['task:t1:0', 'task:t2:0', 'task:t4:0']);
   });
 
@@ -1182,8 +1183,9 @@ describe('applyDesiredSchedule reports isolated row failures', () => {
     expect(reports).toEqual([
       { kind: 'update', blockId: 'b-t1', engineKey: 'task:t1:0', error: errors.update },
       { kind: 'attach', blockId: 'b-t2', engineKey: 'task:t2:0', error: errors.attach },
-      { kind: 'attach', blockId: 'new-5', engineKey: 'task:t3:0', error: errors.create },
+      // Moves, then the sweep, then the new blocks.
       { kind: 'delete', blockId: 'b-t9', engineKey: 'task:t9:0', error: errors.delete },
+      { kind: 'attach', blockId: 'new-5', engineKey: 'task:t3:0', error: errors.create },
       { kind: 'pinned', blockId: 'p1', engineKey: null, error: errors.pinned },
     ]);
     expect(JSON.stringify(res)).not.toContain('google'); // the counts carry no error objects
@@ -1294,21 +1296,24 @@ describe('applyDesiredSchedule: a streak of transient external failures opens th
     expect(calls).toHaveLength(4);
   });
 
-  it('one streak per apply: a first-insert 429, a move 500 and a new block\'s insert 500 in a row open the circuit there', async () => {
+  it('one streak per apply: a move 429, a first-insert 500 and a new block\'s insert 500 in a row open the circuit there', async () => {
     const repo = fakeRepo([row('t1', 8) /* unchanged, never mirrored */, mirrored('t2', 14)]);
     const { mirror, calls } = scripted([429, 500, 500]);
     const res = await applyDesiredSchedule(repo, 'u1', desired([want('t1', 8), want('t2', 9), want('t3', 10), want('t4', 11)]), opts(mirror));
-    // t3 and t4 are saved (app first); t3's insert failed, t4's was skipped by the open circuit.
+    // t3 and t4 are saved (app first; they overlap no refused row); t3's insert failed, t4's was
+    // skipped by the open circuit. Mirrored rows' moves run first, then never-mirrored rows, then creates.
     expect(res).toMatchObject({ created: 2, attachFailed: 3, updateFailed: 1 });
     expect(res).not.toHaveProperty('createFailed');
-    expect(calls).toEqual(['create task:t1:0', 'update b-t2', 'create task:t3:0']);
+    expect(calls).toEqual(['update b-t2', 'create task:t1:0', 'create task:t3:0']);
   });
 
   it('a successful create resets the streak', async () => {
-    const repo = fakeRepo([mirrored('t1', 13), mirrored('t2', 14), mirrored('t4', 16), mirrored('t5', 17)]);
+    // Two moves fail, the first new block's insert succeeds (reset), the next two fail: all five attempted.
+    // (Creates now run after every move, so the create sits between the moves and two later creates.)
+    const repo = fakeRepo([mirrored('t1', 13), mirrored('t2', 14)]);
     const { mirror, calls } = scripted([503, 503, 'ok', 503, 503]);
     const res = await applyDesiredSchedule(repo, 'u1', desired([want('t1', 8), want('t2', 9), want('t3', 10), want('t4', 11), want('t5', 12)]), opts(mirror));
-    expect(res).toMatchObject({ created: 1, updateFailed: 4 });
+    expect(res).toMatchObject({ created: 3, updateFailed: 2, attachFailed: 2 });
     expect(calls).toHaveLength(5);
   });
 

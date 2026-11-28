@@ -186,6 +186,13 @@ export interface ApplyCounts {
   createFailed?: number;
   updateFailed?: number;
   deleteFailed?: number;
+  /**
+   * New blocks not created this pass (no row, no external call) because their range overlaps a
+   * mirrored row whose move or delete failed or was skipped, and never-mirrored rows not moved
+   * into such a range: planned again next cycle. Present only when non-zero.
+   */
+  createDeferred?: number;
+  updateDeferred?: number;
 }
 
 /** Apply a desired schedule to the DB as a keyed (engineKey) in-place diff. With a mirror, also writes the external calendar. Without one, blocks persist with null google fields. */
@@ -352,6 +359,8 @@ export async function applyDesiredSchedule(
   let createFailed = 0;
   let updateFailed = 0;
   let deleteFailed = 0;
+  let createDeferred = 0;
+  let updateDeferred = 0;
   const seenKeys = new Set<string>();
 
   // Every row's writes are isolated, like the pinned pass (see mirrorPinnedBlocks): one row
@@ -362,85 +371,119 @@ export async function applyDesiredSchedule(
   // deleteFailed, or attachFailed for a failed first insert) and retried next cycle; a row
   // whose insert failed stays unmirrored and is retried by the unchanged-row branch below.
   // Only errors that belong to the row are isolated (skipIfRowScoped); any other error
-  // aborts. The order of writes is unchanged.
+  // aborts.
+  //
+  // Three phases (owner decision 2026-11-28, "Interim rule now, proper fix next"): (1) the rows
+  // the plan keeps — mirrored ones first, then never-mirrored ones; (2) the sweep; (3) the new
+  // blocks. A mirrored row whose move or delete failed or was skipped (circuit open) still holds
+  // its old range, so a new block over that range is not created this pass (createDeferred: no
+  // row, no Google call — as before app first) and a never-mirrored row is not moved into it
+  // (updateDeferred). New blocks over nothing are still saved app first. Moves run before any
+  // create, so an update with no answer (a timeout) aborts before a new row exists.
+  /** Ranges still held by mirrored rows this pass failed (or skipped) to move or delete. */
+  const refused: Array<{ start: number; end: number }> = [];
+  const refuse = (row: DbScheduledBlock) => {
+    if (row.googleEventId) refused.push({ start: row.startsAt.getTime(), end: row.endsAt.getTime() });
+  };
+  const overlapsRefused = (start: number, end: number) => refused.some((r) => start < r.end && r.start < end);
+  const toCreate: EngineScheduledBlock[] = [];
+
+  /** A planned block whose row exists (matched by engine key): move, rename, or attach it. */
+  const applyMatch = async (block: EngineScheduledBlock, match: DbScheduledBlock): Promise<void> => {
+    const timesDiffer = match.startsAt.getTime() !== block.start || match.endsAt.getTime() !== block.end;
+    // The title must be diffed too: renaming a task/habit leaves its kept slots byte-identical
+    // in time, so a times-only diff would let the stale title persist here and on Google forever.
+    const changed = timesDiffer || match.title !== block.title;
+    if (changed) {
+      // Isolated per row: a failed Google push skips the DB write too (Google goes first),
+      // and a failed DB write (e.g. the row went with its deleted task) leaves the row as
+      // it was. Either way the next cycle retries it.
+      try {
+        const fields = { startsAt: new Date(block.start), endsAt: new Date(block.end), title: block.title };
+        // A never-mirrored row makes the mirror INSERT here (ScheduleMirror.update).
+        const unmirrored = mirror != null && match.googleEventId == null;
+        let ids: MirrorIds | undefined;
+        // A failed first insert is counted once the move below has landed: a row whose move
+        // fails too counts once, as updateFailed (its plan did not apply at all).
+        let insertError: { error: unknown } | null = null;
+        try {
+          ids = await mirror?.update(block, match);
+        } catch (err) {
+          // A Started row is a record of tracked time: never replaced (it then fails like any
+          // isolated row and is kept). Unreachable through assemble — a task's pieces never take
+          // a key a Started row holds — so this only guards against a plan that names one.
+          if (err instanceof MirrorEventGone && !unmirrored && match.startedAt == null) {
+            // Its event was deleted remotely: replace the row (a delete-path failure is the
+            // row's updateFailed below). Nothing references the dead event id any more. Its new
+            // row is created with the other new blocks (phase 3): the key is free from here on —
+            // no other row holds it (the plan issues each key once, the sweep only removes keys
+            // the plan does not issue) — and the create gets the same overlap check.
+            await scheduledBlocks.delete(userId, match.id);
+            deleted += 1;
+            toCreate.push(block);
+            return;
+          }
+          if (!unmirrored) throw err; // an in-place update of a mirrored row fails the row
+          skipIfRowScoped(err);
+          insertError = { error: err }; // the plan still applies below; the row is retried next cycle
+        }
+        if (ids && mirror) {
+          const outcome = await storeInsertedIds(scheduledBlocks, mirror, userId, match, ids, reportOrphan(match, block.id), fields);
+          if (outcome === 'stored') {
+            updated += 1;
+            attached += 1;
+          } else if (outcome === 'orphaned') {
+            attachFailed += 1;
+          }
+          return;
+        }
+        try {
+          await scheduledBlocks.update(userId, match.id, fields);
+        } catch (err) {
+          // The row is gone (a cascade from its deleted task/habit) but Google was just
+          // moved: nothing references that event any more, so remove it (best effort).
+          if (mirror && !unmirrored && isNotFoundError(err)) await deleteQuietly(mirror, match, reportOrphan(match, block.id));
+          throw err;
+        }
+        updated += 1;
+        if (insertError) {
+          attachFailed += 1;
+          report('attach', match, block.id, insertError.error);
+        }
+      } catch (err) {
+        skipIfRowScoped(err);
+        updateFailed += 1;
+        report('update', match, block.id, err);
+        refuse(match);
+      }
+    } else if (mirror && match.googleEventId == null) {
+      // Planned locally before the calendar was linked (or its first insert failed) and
+      // unchanged since: the diff alone would never mirror it, so the block would stay missing
+      // from the calendar for good.
+      if ((await attachEvent(block, match)) === 'stored') attached += 1;
+    }
+  };
+
+  // Phase 1: the rows the plan keeps. Mirrored ones first, so every refused range is known
+  // before a never-mirrored row is moved (in the DB alone) into one.
+  const neverMirrored: Array<[EngineScheduledBlock, DbScheduledBlock]> = [];
   for (const block of desiredNew) {
     seenKeys.add(block.id);
     const match = existingByKey.get(block.id);
-    if (match) {
-      const timesDiffer = match.startsAt.getTime() !== block.start || match.endsAt.getTime() !== block.end;
-      // The title must be diffed too: renaming a task/habit leaves its kept slots byte-identical
-      // in time, so a times-only diff would let the stale title persist here and on Google forever.
-      const changed = timesDiffer || match.title !== block.title;
-      if (changed) {
-        // Isolated per row: a failed Google push skips the DB write too (Google goes first),
-        // and a failed DB write (e.g. the row went with its deleted task) leaves the row as
-        // it was. Either way the next cycle retries it.
-        try {
-          const fields = { startsAt: new Date(block.start), endsAt: new Date(block.end), title: block.title };
-          // A never-mirrored row makes the mirror INSERT here (ScheduleMirror.update).
-          const unmirrored = mirror != null && match.googleEventId == null;
-          let ids: MirrorIds | undefined;
-          // A failed first insert is counted once the move below has landed: a row whose move
-          // fails too counts once, as updateFailed (its plan did not apply at all).
-          let insertError: { error: unknown } | null = null;
-          try {
-            ids = await mirror?.update(block, match);
-          } catch (err) {
-            // A Started row is a record of tracked time: never replaced (it then fails like any
-            // isolated row and is kept). Unreachable through assemble — a task's pieces never take
-            // a key a Started row holds — so this only guards against a plan that names one.
-            if (err instanceof MirrorEventGone && !unmirrored && match.startedAt == null) {
-              // Its event was deleted remotely: replace the row (a delete-path failure is the
-              // row's updateFailed below). Nothing references the dead event id any more.
-              await scheduledBlocks.delete(userId, match.id);
-              deleted += 1;
-              await createAndAttach(block);
-              continue;
-            }
-            if (!unmirrored) throw err; // an in-place update of a mirrored row fails the row
-            skipIfRowScoped(err);
-            insertError = { error: err }; // the plan still applies below; the row is retried next cycle
-          }
-          if (ids && mirror) {
-            const outcome = await storeInsertedIds(scheduledBlocks, mirror, userId, match, ids, reportOrphan(match, block.id), fields);
-            if (outcome === 'stored') {
-              updated += 1;
-              attached += 1;
-            } else if (outcome === 'orphaned') {
-              attachFailed += 1;
-            }
-            continue;
-          }
-          try {
-            await scheduledBlocks.update(userId, match.id, fields);
-          } catch (err) {
-            // The row is gone (a cascade from its deleted task/habit) but Google was just
-            // moved: nothing references that event any more, so remove it (best effort).
-            if (mirror && !unmirrored && isNotFoundError(err)) await deleteQuietly(mirror, match, reportOrphan(match, block.id));
-            throw err;
-          }
-          updated += 1;
-          if (insertError) {
-            attachFailed += 1;
-            report('attach', match, block.id, insertError.error);
-          }
-        } catch (err) {
-          skipIfRowScoped(err);
-          updateFailed += 1;
-          report('update', match, block.id, err);
-        }
-      } else if (mirror && match.googleEventId == null) {
-        // Planned locally before the calendar was linked (or its first insert failed) and
-        // unchanged since: the diff alone would never mirror it, so the block would stay missing
-        // from the calendar for good.
-        if ((await attachEvent(block, match)) === 'stored') attached += 1;
-      }
+    if (!match) toCreate.push(block);
+    else if (mirror && match.googleEventId == null) neverMirrored.push([block, match]);
+    else await applyMatch(block, match);
+  }
+  for (const [block, match] of neverMirrored) {
+    const moves = match.startsAt.getTime() !== block.start || match.endsAt.getTime() !== block.end;
+    if (moves && overlapsRefused(block.start, block.end)) {
+      updateDeferred += 1; // left where it is this pass; the next cycle plans it again
       continue;
     }
-    await createAndAttach(block);
+    await applyMatch(block, match);
   }
 
-  // Stale rows: keyed rows the engine no longer issues, then the unpinned key-less ones (above).
+  // Phase 2: stale rows — keyed rows the engine no longer issues, then the unpinned key-less ones (above).
   const stale = [...existingByKey.values()].filter((b) => !seenKeys.has(b.engineKey!)).concat(unpinnedKeyless);
   for (const block of stale) {
     if (block.endsAt.getTime() <= now) continue; // ended in the past: history, not a stale placement
@@ -460,7 +503,17 @@ export async function applyDesiredSchedule(
       skipIfRowScoped(err);
       deleteFailed += 1;
       report('delete', block, block.engineKey, err);
+      refuse(block);
     }
+  }
+
+  // Phase 3: the new blocks, app first — except over a range a refused row still holds.
+  for (const block of toCreate) {
+    if (overlapsRefused(block.start, block.end)) {
+      createDeferred += 1; // not kept this pass (no row, no Google call); planned again next cycle
+      continue;
+    }
+    await createAndAttach(block);
   }
 
   const { synced: pinnedSynced, failed: pinnedFailed } = mirror
@@ -479,6 +532,8 @@ export async function applyDesiredSchedule(
     ...(createFailed ? { createFailed } : {}),
     ...(updateFailed ? { updateFailed } : {}),
     ...(deleteFailed ? { deleteFailed } : {}),
+    ...(createDeferred ? { createDeferred } : {}),
+    ...(updateDeferred ? { updateDeferred } : {}),
   };
 }
 
