@@ -76,6 +76,11 @@ async function main(): Promise<void> {
     reconcile({
       client, tokens, users, scheduledBlocks, schedulingRepos, exclusive: exclusiveFor(userId), onRowFailure,
       onTimezoneFallback: (zone) => warnTimezoneFallback(userId, zone),
+      // Called only once a replan has run, i.e. after `app` below exists.
+      onCalendarLost: (info) => app.log.warn(
+        { userId, ...info },
+        'NotReclaim calendar was deleted in Google: creating a new one and re-sending the upcoming blocks',
+      ),
     }, userId, now);
   const syncBound = (userId: string, now: number) =>
     syncPrimaryCalendar({ client, tokens, syncState: calendarSyncState, events: calendarEvents }, userId, now);

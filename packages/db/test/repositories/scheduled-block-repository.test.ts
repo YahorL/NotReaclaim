@@ -121,3 +121,27 @@ describe('ScheduledBlockRepository', () => {
     await repo.create(user.id, blockInput(task.id));
   });
 });
+
+describe('ScheduledBlockRepository.clearGoogleIdsForCalendar (the NotReclaim calendar was deleted in Google)', () => {
+  it('nulls the Google ids of the user\'s rows on that calendar only, and returns how many', async () => {
+    const user = await users.create({ email: 'lostcal@example.com' });
+    const other = await users.create({ email: 'lostcal-other@example.com' });
+    const task = await tasks.create(user.id, taskInput());
+    const otherTask = await tasks.create(other.id, taskInput());
+    const onLost = await repo.create(user.id, blockInput(task.id, { googleCalendarId: 'cal-lost', googleEventId: 'e1' }));
+    const pastOnLost = await repo.create(user.id, blockInput(task.id, { googleCalendarId: 'cal-lost', googleEventId: 'e2', startsAt: new Date('2025-01-01T10:00:00.000Z'), endsAt: new Date('2025-01-01T10:30:00.000Z') }));
+    const elsewhere = await repo.create(user.id, blockInput(task.id, { googleCalendarId: 'cal-new', googleEventId: 'e3' }));
+    const otherUsers = await repo.create(other.id, blockInput(otherTask.id, { googleCalendarId: 'cal-lost', googleEventId: 'e1' }));
+
+    expect(await repo.clearGoogleIdsForCalendar(user.id, 'cal-lost')).toBe(2);
+
+    const ids = async (userId: string, id: string) => {
+      const row = await repo.findById(userId, id);
+      return [row?.googleCalendarId, row?.googleEventId];
+    };
+    expect(await ids(user.id, onLost.id)).toEqual([null, null]);
+    expect(await ids(user.id, pastOnLost.id)).toEqual([null, null]);
+    expect(await ids(user.id, elsewhere.id)).toEqual(['cal-new', 'e3']);
+    expect(await ids(other.id, otherUsers.id)).toEqual(['cal-lost', 'e1']);
+  });
+});

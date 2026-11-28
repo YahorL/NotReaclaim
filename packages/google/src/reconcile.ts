@@ -1,4 +1,4 @@
-import type { UserRepository } from '@notreclaim/db';
+import type { ScheduledBlockRepository, UserRepository } from '@notreclaim/db';
 import {
   computeDesiredSchedule,
   applyDesiredSchedule,
@@ -17,7 +17,7 @@ import type { AccessTokenProvider } from './sync.js';
 import { ensureAutoScheduledCalendar } from './ensure-calendar.js';
 import { detectDrift } from './detect-drift.js';
 import { toGoogleEventWrite } from './writeback.js';
-import { GoogleApiError, GoogleTimeoutError } from './errors.js';
+import { GoogleApiError, GoogleTimeoutError, SyncTokenExpiredError } from './errors.js';
 import { eventIdFor } from './event-ids.js';
 import { insertOrAdopt } from './insert-or-adopt.js';
 
@@ -64,7 +64,7 @@ export interface ReconcileDeps {
   client: GoogleClient;
   tokens: AccessTokenProvider;
   users: Pick<UserRepository, 'findById' | 'update'>;
-  scheduledBlocks: BlocksRepo;
+  scheduledBlocks: BlocksRepo & Pick<ScheduledBlockRepository, 'clearGoogleIdsForCalendar'>;
   schedulingRepos: SchedulingRepositories;
   /**
    * Runs the compute + apply phase as one critical section (the server passes its per-user
@@ -76,6 +76,53 @@ export interface ReconcileDeps {
   onRowFailure?: (failure: RowFailure) => void;
   /** Told when the stored time zone is invalid and UTC was planned instead (see ComputeHooks). */
   onTimezoneFallback?: (storedTimezone: string) => void;
+  /** Told once per recovery when the NotReclaim calendar was found deleted in Google (the server warns). */
+  onCalendarLost?: (info: { lostCalendarId: string; clearedRows: number }) => void;
+}
+
+/**
+ * Whether drift's listing failed because the calendar ITSELF is gone. The listing's answer alone
+ * cannot say so (a 404 or 410 there is not documented for a deleted calendar; 410 also reaches us
+ * as SyncTokenExpiredError), so it is only a candidate, confirmed by a second, cheap, independent
+ * call on the calendar resource — which a calendar the user merely hid still answers. Only a
+ * confirming 404/410 counts; a timeout, 5xx, 429, 403 (from either call) never does. A revoked
+ * grant fails at the token refresh, before any listing.
+ */
+async function isCalendarGone(deps: ReconcileDeps, accessToken: string, calendarId: string, listingError: unknown): Promise<boolean> {
+  const candidate = listingError instanceof SyncTokenExpiredError
+    || (listingError instanceof GoogleApiError && !(listingError instanceof GoogleTimeoutError) && listingError.status === 404);
+  if (!candidate) return false;
+  try {
+    return !(await deps.client.calendarExists(accessToken, calendarId));
+  } catch {
+    return false; // no answer about the calendar: act on nothing (the listing error is thrown)
+  }
+}
+
+/**
+ * Under the user lock, and only while `lostCalendarId` is still the stored calendar (a recovery
+ * that already ran is not repeated): clear the Google ids of every row on it — past rows too,
+ * their events are gone with it — THEN forget it, so the ensure path creates a new one. In that
+ * order: a crash in between leaves the lost id stored, and the next cycle recovers again, while
+ * the reverse would leave rows pointing at a calendar drift no longer lists (it would delete
+ * them). Rows without ids are skipped by drift and re-sent by apply's attach paths (upcoming
+ * engine rows and pinned rows in the horizon); past rows and a running unpinned frozen piece are
+ * not re-sent.
+ */
+async function forgetLostCalendar(deps: ReconcileDeps, exclusive: Exclusive, userId: string, lostCalendarId: string): Promise<void> {
+  const clearedRows = await exclusive(async () => {
+    const user = await deps.users.findById(userId);
+    if (user?.autoScheduledCalendarId !== lostCalendarId) return null;
+    const cleared = await deps.scheduledBlocks.clearGoogleIdsForCalendar(userId, lostCalendarId);
+    await deps.users.update(userId, { autoScheduledCalendarId: null });
+    return cleared;
+  });
+  if (clearedRows == null) return;
+  try {
+    deps.onCalendarLost?.({ lostCalendarId, clearedRows });
+  } catch {
+    // logging is best effort
+  }
 }
 
 /** Same counts as a local replan; `pinned`/`removed` here are detectDrift's pulls from Google. */
@@ -84,17 +131,15 @@ export type ReconcileResult = ReplanCounts;
 /** Detect drift, recompute the desired schedule, and apply a keyed diff to Google + DB. */
 export async function reconcile(deps: ReconcileDeps, userId: string, now: number): Promise<ReconcileResult> {
   const accessToken = await deps.tokens.getAccessToken(userId, now);
-  const calendarId = await ensureAutoScheduledCalendar(
-    { client: deps.client, users: deps.users },
-    userId,
-    accessToken,
-  );
+  const ensure = () => ensureAutoScheduledCalendar({ client: deps.client, users: deps.users }, userId, accessToken);
+  let calendarId = await ensure();
+  const exclusive = deps.exclusive ?? ((fn) => fn());
 
   // Read here only for drift's listing window; compute and apply use their own read below.
   const driftSettings = await deps.schedulingRepos.settings.getByUserId(userId);
   if (!driftSettings) throw new SettingsRequiredError(userId);
 
-  const { pinned, removed, observed } = await detectDrift(
+  const drift = () => detectDrift(
     { client: deps.client, scheduledBlocks: deps.scheduledBlocks },
     userId,
     calendarId,
@@ -102,6 +147,18 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
     now,
     horizonEndMs(now, driftSettings.horizonDays),
   );
+  let driftResult: Awaited<ReturnType<typeof detectDrift>>;
+  try {
+    driftResult = await drift();
+  } catch (err) {
+    // The NotReclaim calendar itself may have been deleted in Google: recover once, then list
+    // the (new) calendar again; any failure of that second listing is thrown as it is.
+    if (!(await isCalendarGone(deps, accessToken, calendarId, err))) throw err;
+    await forgetLostCalendar(deps, exclusive, userId, calendarId);
+    calendarId = await ensure();
+    driftResult = await drift();
+  }
+  const { pinned, removed, observed } = driftResult;
 
   // Every insert carries the id derived from its row (eventIdFor; the row is always saved first):
   // repeating an insert whose reply or id write was lost adopts the event it made (409) instead
@@ -136,7 +193,6 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
   // between them and be overwritten, swept, or pushed stale to Google. They also share ONE
   // settings read taken inside it: the tracking mode decides which rows are frozen, and a
   // PUT /settings landing during drift or the lock wait must not give them different modes.
-  const exclusive = deps.exclusive ?? ((fn) => fn());
   const counts = await exclusive(async () => {
     const settings = await deps.schedulingRepos.settings.getByUserId(userId);
     if (!settings) throw new SettingsRequiredError(userId);

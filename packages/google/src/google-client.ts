@@ -286,6 +286,11 @@ export function createGoogleClient(config: GoogleClientConfig): GoogleClient {
       return { calendarId: data.id };
     },
 
+    async calendarExists(accessToken, calendarId) {
+      const res = await call(accessToken, `${CALENDAR_API}/calendars/${encodeURIComponent(calendarId)}`, {}, [404, 410]);
+      return res.status !== 404 && res.status !== 410;
+    },
+
     async insertEvent(accessToken, calendarId, event: GoogleEventWrite, opts) {
       const res = await call(accessToken, eventsPath(calendarId), { method: 'POST', json: toEventBody(event, opts?.id) });
       const data = res.json<{ id: string }>();

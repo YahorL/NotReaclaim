@@ -33,6 +33,18 @@ export function createScheduledBlockRepository(prisma: PrismaClient) {
       return prisma.scheduledBlock.findFirst({ where: { id, userId } });
     },
 
+    /**
+     * Forget every Google id of the user's rows on one calendar (the NotReclaim calendar was
+     * deleted in Google: those events are gone with it). Returns how many rows were cleared.
+     */
+    async clearGoogleIdsForCalendar(userId: string, googleCalendarId: string): Promise<number> {
+      const { count } = await prisma.scheduledBlock.updateMany({
+        where: { userId, googleCalendarId },
+        data: { googleEventId: null, googleCalendarId: null },
+      });
+      return count;
+    },
+
     /** Blocks whose [startsAt, endsAt) overlaps [start, end). */
     listByUserInRange(userId: string, start: Date, end: Date): Promise<ScheduledBlock[]> {
       return prisma.scheduledBlock.findMany({

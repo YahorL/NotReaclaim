@@ -1,0 +1,169 @@
+import { describe, it, expect } from 'vitest';
+import { reconcile } from '../src/reconcile.js';
+import { eventIdFor } from '../src/event-ids.js';
+import { GoogleApiError, GoogleGrantRevokedError, GoogleTimeoutError } from '../src/errors.js';
+import {
+  FakeGoogleClient, fakeUserRepo, fakeScheduledBlockStore, fakeSchedulingRepos, fakeTokenProvider,
+  makeUser, makeSettings, makeTask, makeScheduledBlock,
+} from './fakes.js';
+
+/**
+ * The user deleted the NotReclaim calendar in Google (owner decision 2026-11-27: "fix the lost
+ * calendar in this batch"). Drift's listing of it fails; only when the calendar resource ITSELF
+ * then answers 404/410 is it taken as gone. Under the user lock (and only if it is still the
+ * stored one): the Google ids of the user's rows on it are cleared, then the stored id forgotten;
+ * the ensure path creates a new calendar, and the same cycle's apply re-sends the upcoming blocks
+ * through the ordinary attach paths. One warn hook per recovery.
+ */
+const NOW = Date.parse('2026-01-05T00:00:00.000Z'); // Monday; the engine places t1 at 09:00–09:30
+
+function world(opts: { exclusive?: (fn: () => Promise<unknown>) => Promise<unknown> } = {}) {
+  const blocks = fakeScheduledBlockStore([
+    // An engine row of t1 where the engine wants it (unchanged), mirrored on the lost calendar.
+    makeScheduledBlock({ id: 'up', engineKey: 'task:t1:0', googleEventId: 'e-up', googleCalendarId: 'cal-lost', startsAt: new Date('2026-01-05T09:00:00.000Z'), endsAt: new Date('2026-01-05T09:30:00.000Z') }),
+    // A pinned upcoming block of t2.
+    makeScheduledBlock({ id: 'pin', taskId: 't2', pinned: true, googleEventId: 'e-pin', googleCalendarId: 'cal-lost', startsAt: new Date('2026-01-05T13:00:00.000Z'), endsAt: new Date('2026-01-05T13:30:00.000Z') }),
+    // History: a past block of t2 (pinned, ended).
+    makeScheduledBlock({ id: 'past', taskId: 't2', pinned: true, googleEventId: 'e-past', googleCalendarId: 'cal-lost', startsAt: new Date('2026-01-02T09:00:00.000Z'), endsAt: new Date('2026-01-02T09:30:00.000Z') }),
+  ]);
+  const all = blocks.listByUserInRange.bind(blocks);
+  blocks.listByUserInRange = async (...args: Parameters<typeof all>) => {
+    const [, start, end] = args as unknown as [string, Date, Date];
+    return (await all()).filter((b) => b.startsAt < end && b.endsAt > start);
+  };
+  const client = new FakeGoogleClient();
+  client.eventStore = { reserveDeletedIds: false, writeToDeleted: 'notFound' };
+  client.goneCalendars.add('cal-lost');
+  const users = fakeUserRepo([makeUser({ id: 'u1', autoScheduledCalendarId: 'cal-lost' })]);
+  const lost: unknown[] = [];
+  const deps = {
+    client, tokens: fakeTokenProvider(), users, scheduledBlocks: blocks,
+    schedulingRepos: fakeSchedulingRepos({ settings: makeSettings(), tasks: [makeTask({ id: 't1' }), makeTask({ id: 't2', durationMs: 1_800_000 })], blockStore: blocks }),
+    onCalendarLost: (info: unknown) => lost.push(info),
+    ...(opts.exclusive ? { exclusive: opts.exclusive as never } : {}),
+  };
+  const row = (id: string) => blocks.all().find((b) => b.id === id)!;
+  return { blocks, client, users, deps, lost, row };
+}
+
+describe('reconcile: the NotReclaim calendar was deleted in Google', () => {
+  it.each([
+    ['its listing answers 404', 'notFound' as const],
+    ['its listing answers 410', 'gone' as const],
+  ])('%s and the calendar itself is gone: a new calendar is created and the upcoming blocks are re-sent to it in the same cycle', async (_name, listing) => {
+    const w = world();
+    w.client.goneCalendarListing = listing;
+
+    await reconcile(w.deps, 'u1', NOW);
+
+    const user = await w.users.findById('u1');
+    expect(user!.autoScheduledCalendarId).toBe('cal-auto');
+    expect(w.client.createdCalendars).toEqual(['NotReclaim']);
+    expect(w.lost).toEqual([{ lostCalendarId: 'cal-lost', clearedRows: 3 }]);
+    // Upcoming blocks are on the new calendar under their row ids; the past one is not re-sent.
+    expect(w.client.liveEvents('cal-auto').map((e) => e.id).sort()).toEqual([eventIdFor('block', 'pin'), eventIdFor('block', 'up')].sort());
+    expect([w.row('up').googleCalendarId, w.row('pin').googleCalendarId]).toEqual(['cal-auto', 'cal-auto']);
+    expect(w.row('past')).toMatchObject({ googleEventId: null, googleCalendarId: null });
+
+    // Next cycle: drift lists the new calendar, finds every re-sent row, removes none; no second recovery.
+    const next = await reconcile(w.deps, 'u1', NOW);
+    expect(next).toMatchObject({ removed: 0, created: 0, attached: 0, pinnedSynced: 0 });
+    expect(w.client.createdCalendars).toHaveLength(1);
+    expect(w.lost).toHaveLength(1);
+    expect(w.blocks.all().map((b) => b.id).sort()).toEqual(['past', 'pin', 'up']);
+  });
+
+  it('a calendar that still exists (its listing failed for another reason, or it is only hidden) is not replaced: the original error is thrown', async () => {
+    const w = world();
+    w.client.calendarExistsAnswer = true;
+    await expect(reconcile(w.deps, 'u1', NOW)).rejects.toMatchObject({ status: 404 });
+    expect(w.client.createdCalendars).toEqual([]);
+    expect(w.row('up').googleEventId).toBe('e-up');
+    expect((await w.users.findById('u1'))!.autoScheduledCalendarId).toBe('cal-lost');
+  });
+
+  it.each([
+    ['a timeout', new GoogleTimeoutError(15_000)],
+    ['a 503', new GoogleApiError(503, 'backend error')],
+    ['a 403', new GoogleApiError(403, 'forbidden')],
+  ])('the confirming call failing with %s acts on nothing: the original listing error is thrown', async (_name, err) => {
+    const w = world();
+    w.client.calendarExistsAnswer = err;
+    await expect(reconcile(w.deps, 'u1', NOW)).rejects.toMatchObject({ status: 404 });
+    expect(w.client.createdCalendars).toEqual([]);
+    expect(w.row('up').googleEventId).toBe('e-up');
+  });
+
+  it.each([
+    ['a timeout', new GoogleTimeoutError(15_000)],
+    ['a 5xx', new GoogleApiError(503, 'backend error')],
+    ['a 429', new GoogleApiError(429, 'rate limited')],
+    ['a 403', new GoogleApiError(403, 'forbidden')],
+  ])('a listing failing with %s is never taken for a lost calendar (no confirming call)', async (_name, err) => {
+    const w = world();
+    w.client.goneCalendars.clear();
+    w.client.listFailure = err;
+    await expect(reconcile(w.deps, 'u1', NOW)).rejects.toBe(err);
+    expect(w.client.calendarExistsCalls).toEqual([]);
+    expect(w.client.createdCalendars).toEqual([]);
+  });
+
+  it('a revoked grant fails before any listing: nothing is recovered', async () => {
+    const w = world();
+    const revoked = new GoogleGrantRevokedError();
+    await expect(reconcile({ ...w.deps, tokens: { getAccessToken: async () => { throw revoked; } } }, 'u1', NOW)).rejects.toBe(revoked);
+    expect(w.client.calendarExistsCalls).toEqual([]);
+    expect(w.row('up').googleEventId).toBe('e-up');
+  });
+
+  it('creating the new calendar fails: the cycle fails with the rows already cleared and the id forgotten; the next cycle creates it and re-sends', async () => {
+    const w = world();
+    w.client.createCalendarFailure = new GoogleApiError(503, 'backend error');
+    await expect(reconcile(w.deps, 'u1', NOW)).rejects.toMatchObject({ status: 503 });
+    expect((await w.users.findById('u1'))!.autoScheduledCalendarId).toBeNull();
+    expect(w.row('up').googleEventId).toBeNull();
+
+    w.client.createCalendarFailure = null;
+    await reconcile(w.deps, 'u1', NOW);
+    expect((await w.users.findById('u1'))!.autoScheduledCalendarId).toBe('cal-auto');
+    expect(w.client.liveEvents('cal-auto')).toHaveLength(2);
+    expect(w.lost).toHaveLength(1); // one warn per detection
+  });
+
+  it('the rows are cleared BEFORE the lost id is forgotten: a failure in between leaves it stored, so the next cycle recovers again (no row is ever left pointing at a calendar drift no longer lists)', async () => {
+    const w = world();
+    const clear = w.blocks.clearGoogleIdsForCalendar.bind(w.blocks);
+    w.blocks.clearGoogleIdsForCalendar = async () => { throw Object.assign(new Error('Connection reset'), { code: 'P1017' }); };
+    await expect(reconcile(w.deps, 'u1', NOW)).rejects.toThrow('Connection reset');
+    expect((await w.users.findById('u1'))!.autoScheduledCalendarId).toBe('cal-lost');
+
+    w.blocks.clearGoogleIdsForCalendar = clear;
+    const next = await reconcile(w.deps, 'u1', NOW);
+    expect(next.removed).toBe(0);
+    expect(w.blocks.all().map((b) => b.id).sort()).toEqual(['past', 'pin', 'up']);
+    expect(w.client.liveEvents('cal-auto')).toHaveLength(2);
+  });
+
+  it('under the lock the stored calendar is no longer the lost one (recovered meanwhile): nothing is cleared again', async () => {
+    let w!: ReturnType<typeof world>;
+    w = world({
+      exclusive: async (fn) => {
+        // Another recovery finished while this one waited for the lock.
+        if ((await w.users.findById('u1'))!.autoScheduledCalendarId === 'cal-lost') await w.users.update('u1', { autoScheduledCalendarId: 'cal-other' });
+        return fn();
+      },
+    });
+    w.client.goneCalendars.add('cal-other'); // keep the test to one recovery attempt
+    await expect(reconcile(w.deps, 'u1', NOW)).rejects.toBeTruthy();
+    expect(w.row('up').googleEventId).toBe('e-up');
+    expect(w.lost).toEqual([]);
+  });
+
+  it('at most one recovery per cycle: if the new calendar\'s listing fails too, that error is thrown', async () => {
+    const w = world();
+    w.client.goneCalendars.add('cal-auto'); // the new one "vanishes" as well
+    await expect(reconcile(w.deps, 'u1', NOW)).rejects.toMatchObject({ status: 404 });
+    expect(w.client.createdCalendars).toEqual(['NotReclaim']);
+    expect(w.lost).toHaveLength(1);
+  });
+});

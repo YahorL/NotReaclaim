@@ -155,6 +155,11 @@ export function fakeScheduledBlockRepo(seed: ScheduledBlock[] = []) {
       rows = rows.filter((b) => !(b.id === id && b.userId === userId));
       if (rows.length === before) throw new NotFoundError(`ScheduledBlock ${id}`);
     },
+    async clearGoogleIdsForCalendar(userId: string, googleCalendarId: string): Promise<number> {
+      const on = rows.filter((b) => b.userId === userId && b.googleCalendarId === googleCalendarId);
+      for (const b of on) Object.assign(b, { googleEventId: null, googleCalendarId: null });
+      return on.length;
+    },
     /** Test-only: the cascade from a deleted task or habit (not part of the repository). */
     removeWhere(match: (b: ScheduledBlock) => boolean): void {
       rows = rows.filter((b) => !match(b));

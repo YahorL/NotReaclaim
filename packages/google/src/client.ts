@@ -68,6 +68,11 @@ export interface GoogleClient {
   listEvents(args: ListEventsArgs): Promise<ListEventsResult>;
   createCalendar(accessToken: string, summary: string): Promise<{ calendarId: string }>;
   /**
+   * Whether the calendar itself still exists (Calendars: get — the calendar resource, which a user
+   * hiding it from their list does not affect): false on 404/410, true on 200; anything else throws.
+   */
+  calendarExists(accessToken: string, calendarId: string): Promise<boolean>;
+  /**
    * Create an event. `opts.id` is a client-chosen event id (base32hex, 5-1024 characters, unique
    * per calendar — see eventIdFor); Google answers 409 when the calendar already holds it.
    */

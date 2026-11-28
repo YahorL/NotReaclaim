@@ -84,8 +84,31 @@ export class FakeGoogleClient implements GoogleClient {
     return this.refreshResponses.shift() ?? { accessToken: 'access-refreshed', expiresAt: 0 };
   }
 
+  /** Calendars deleted in Google: listing one fails like Google does, and calendarExists says no. */
+  goneCalendars = new Set<string>();
+  /** How a listing of a gone calendar fails: 404, or 410 (which the real client reports as SyncTokenExpiredError). */
+  goneCalendarListing: 'notFound' | 'gone' = 'notFound';
+  /** When set, every listing throws it. */
+  listFailure: Error | null = null;
+  /** calendarExists' answer: a boolean, an error to throw, or null = "not in goneCalendars". */
+  calendarExistsAnswer: boolean | Error | null = null;
+  calendarExistsCalls: string[] = [];
+  createCalendarFailure: Error | null = null;
+
+  async calendarExists(_accessToken: string, calendarId: string): Promise<boolean> {
+    this.calendarExistsCalls.push(calendarId);
+    const answer = this.calendarExistsAnswer;
+    if (answer instanceof Error) throw answer;
+    return answer ?? !this.goneCalendars.has(calendarId);
+  }
+
   async listEvents(args: ListEventsArgs): Promise<ListEventsResult> {
     this.listCalls.push(args);
+    if (this.listFailure) throw this.listFailure;
+    if (this.goneCalendars.has(args.calendarId)) {
+      if (this.goneCalendarListing === 'gone') throw new SyncTokenExpiredError();
+      throw new GoogleApiError(404, 'Not Found', 'notFound', 'global');
+    }
     const next = this.listQueue.shift();
     // Store mode with nothing scripted: list the calendar's live events, as Google would.
     if (next === undefined && this.eventStore) {
@@ -146,8 +169,10 @@ export class FakeGoogleClient implements GoogleClient {
   }
 
   async createCalendar(_accessToken: string, summary: string): Promise<{ calendarId: string }> {
+    if (this.createCalendarFailure) throw this.createCalendarFailure;
     this.createdCalendars.push(summary);
-    return { calendarId: 'cal-auto' };
+    const n = this.createdCalendars.length;
+    return { calendarId: n === 1 ? 'cal-auto' : `cal-auto-${n}` };
   }
 
   /**
@@ -382,6 +407,11 @@ export function fakeScheduledBlockStore(seed: ScheduledBlock[] = [], opts: FakeB
     },
     async delete(_userId: string, id: string): Promise<void> {
       blocks = blocks.filter((b) => b.id !== id);
+    },
+    async clearGoogleIdsForCalendar(_userId: string, googleCalendarId: string): Promise<number> {
+      const on = blocks.filter((b) => b.googleCalendarId === googleCalendarId);
+      for (const b of on) Object.assign(b, { googleEventId: null, googleCalendarId: null });
+      return on.length;
     },
     all(): ScheduledBlock[] {
       return read();

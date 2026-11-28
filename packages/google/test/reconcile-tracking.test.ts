@@ -89,6 +89,7 @@ function blockStore(clock: () => number) {
       return { ...row };
     },
     async delete(_u: string, id: string) { rows = rows.filter((r) => r.id !== id); },
+    async clearGoogleIdsForCalendar(): Promise<number> { throw new Error('unused: the calendar is never lost here'); },
   };
 }
 

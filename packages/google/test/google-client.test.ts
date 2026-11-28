@@ -69,6 +69,26 @@ describe('googleClient.insertEvent', () => {
   });
 });
 
+describe('googleClient.calendarExists (Calendars: get — the calendar itself, not its calendar-list entry)', () => {
+  it('GETs the calendar resource; 200 means it exists', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{"id":"cal one"}', { status: 200 }));
+    expect(await client.calendarExists('at-1', 'cal one')).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://www.googleapis.com/calendar/v3/calendars/cal%20one');
+    expect(init.method).toBeUndefined();
+  });
+
+  it.each([404, 410])('%s means it no longer exists', async (status) => {
+    fetchMock.mockResolvedValueOnce(new Response('{"error":{"code":404}}', { status }));
+    expect(await client.calendarExists('at-1', 'cal one')).toBe(false);
+  });
+
+  it.each([403, 429, 500, 503])('%s is no answer about existence: it throws', async (status) => {
+    fetchMock.mockResolvedValueOnce(new Response('nope', { status }));
+    await expect(client.calendarExists('at-1', 'cal one')).rejects.toBeInstanceOf(GoogleApiError);
+  });
+});
+
 describe('GoogleApiError reason and domain', () => {
   it('are parsed from Google\'s JSON error body', async () => {
     const body = JSON.stringify({ error: { errors: [{ domain: 'usageLimits', reason: 'rateLimitExceeded', message: 'Rate Limit Exceeded' }], code: 403, message: 'Rate Limit Exceeded' } });
