@@ -22,6 +22,7 @@ import { planLocally, type Exclusive } from '@notreclaim/core';
 import { buildApp } from './app.js';
 import { createEventBus } from './events.js';
 import { makeReplan, type ReplanPath } from './replan-router.js';
+import { withBlockEndWake } from './block-end-wake.js';
 import { pollAndReplan } from './replan.js';
 import { startPoller } from './poller.js';
 import { loadServerConfig } from './config.js';
@@ -71,13 +72,23 @@ async function main(): Promise<void> {
   const isConnected = async (userId: string): Promise<boolean> => isGoogleConnected(await users.findById(userId));
   // The ONE replan every entry point uses (routes via buildApp AND the poll below): it is
   // serialised per user, so a second instance or a direct reconcileBound call would bypass it.
-  const replan = makeReplan({
-    reconcile: reconcileBound,
-    planLocally: planLocallyBound,
-    isConnected,
-    // Called only once a replan has run, i.e. after `app` below exists.
-    warn: (fields, message) => app.log.warn(fields, message),
-  });
+  // Wrapped so every run re-arms the user's block-end wake-up: when a running Started block
+  // ends, the server re-plans that user by itself through this same replan (block-end-wake.ts).
+  const { replan, wake } = withBlockEndWake(
+    makeReplan({
+      reconcile: reconcileBound,
+      planLocally: planLocallyBound,
+      isConnected,
+      // Called only once a replan has run, i.e. after `app` below exists.
+      warn: (fields, message) => app.log.warn(fields, message),
+    }),
+    {
+      listBlocks: (userId, from, to) => scheduledBlocks.listByUserInRange(userId, from, to),
+      bus,
+      now: () => Date.now(),
+      log: (err) => app.log.error(err),
+    },
+  );
 
   const app = buildApp({
     logger: true,
@@ -97,6 +108,16 @@ async function main(): Promise<void> {
   await app.listen({ port: serverConfig.port, host: '0.0.0.0' });
   app.log.info(`NotReclaim server listening on :${serverConfig.port}`);
 
+  // Timers do not survive a restart: arm every user who has a Started block still running or
+  // ahead (one read across users; each arm then reads that user's rows like after a replan).
+  const bootNow = Date.now();
+  const startedUsers = await prisma.scheduledBlock.findMany({
+    where: { startedAt: { not: null }, taskId: { not: null }, endsAt: { gt: new Date(bootNow) } },
+    select: { userId: true },
+    distinct: ['userId'],
+  });
+  for (const { userId } of startedUsers) await wake.arm(userId, bootNow);
+
   const poller = startPoller({
     listConnectedIds: () => users.listConnectedIds(),
     pollAndReplan: (userId) =>
@@ -113,6 +134,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     poller.stop();
+    wake.stop();
     await app.close();
     process.exit(0);
   };
