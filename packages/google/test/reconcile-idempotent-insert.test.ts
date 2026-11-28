@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { reconcile } from '../src/reconcile.js';
 import { eventIdFor } from '../src/event-ids.js';
+import { GoogleApiError } from '../src/errors.js';
 import {
   FakeGoogleClient, fakeUserRepo, fakeScheduledBlockStore, fakeSchedulingRepos, fakeTokenProvider,
   makeUser, makeSettings, makeTask, makeScheduledBlock,
@@ -25,15 +26,22 @@ function world(seed: Parameters<typeof fakeScheduledBlockStore>[0], store: Parti
     scheduledBlocks: blocks,
     schedulingRepos: fakeSchedulingRepos({ settings: makeSettings(), tasks: [makeTask({ id: 't1' })], blockStore: blocks }),
   };
-  /** The next ids write onto a row fails like a reset connection (not a vanished row). */
+  /**
+   * The next DB write that stores an event id (an update, or a create carrying one) fails like a
+   * reset connection — the process "dies" between Google's insert and the id write.
+   */
   const failNextIdWrite = () => {
     const update = blocks.update.bind(blocks);
+    const create = blocks.create.bind(blocks);
+    const restore = () => { blocks.update = update; blocks.create = create; };
+    const reset = () => Object.assign(new Error('Connection reset'), { code: 'P1017' });
     blocks.update = async (userId, id, data) => {
-      if (data.googleEventId) {
-        blocks.update = update;
-        throw Object.assign(new Error('Connection reset'), { code: 'P1017' });
-      }
+      if (data.googleEventId) { restore(); throw reset(); }
       return update(userId, id, data);
+    };
+    blocks.create = async (userId, data) => {
+      if (data.googleEventId) { restore(); throw reset(); }
+      return create(userId, data);
     };
   };
   return { blocks, client, deps, failNextIdWrite };
@@ -64,6 +72,32 @@ describe('reconcile: a lost id write never duplicates the event', () => {
     await reconcile(deps, 'u1', NOW);
     expect(client.insertedEvents).toHaveLength(inserts);
     expect(client.liveEvents('cal-auto')).toHaveLength(1);
+  });
+
+  it('a NEW block (the create branch): its row is saved first, so a lost id write is adopted next cycle — one event', async () => {
+    const { blocks, client, deps, failNextIdWrite } = world([]);
+    failNextIdWrite();
+    await expect(reconcile(deps, 'u1', NOW)).rejects.toThrow('Connection reset');
+    expect(client.liveEvents('cal-auto')).toHaveLength(1);
+
+    await reconcile(deps, 'u1', NOW);
+
+    const [row] = blocks.all();
+    expect(blocks.all()).toHaveLength(1);
+    expect(client.liveEvents('cal-auto').map((e) => e.id)).toEqual([eventIdFor('block', row!.id)]);
+    expect(row!.googleEventId).toBe(eventIdFor('block', row!.id));
+  });
+
+  it('a NEW block while Google refuses inserts: the row is saved at once (app first), unmirrored; the next cycle sends it', async () => {
+    const { blocks, client, deps } = world([]);
+    client.insertFailure = () => new GoogleApiError(503, 'backend error');
+
+    expect(await reconcile(deps, 'u1', NOW)).toMatchObject({ created: 1, attachFailed: 1 });
+    expect(blocks.all().map((b) => [b.engineKey, b.googleEventId])).toEqual([['task:t1:0', null]]);
+
+    client.insertFailure = null;
+    expect(await reconcile(deps, 'u1', NOW)).toMatchObject({ created: 0, attached: 1 });
+    expect(client.liveEvents('cal-auto').map((e) => e.id)).toEqual([eventIdFor('block', blocks.all()[0]!.id)]);
   });
 
   describe('the user deleted the event in Google before the next cycle (Google behaviours the docs leave open)', () => {

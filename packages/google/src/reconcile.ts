@@ -102,13 +102,11 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
     horizonEndMs(now, driftSettings.horizonDays),
   );
 
-  // A block with a row gets the id derived from that row (eventIdFor): repeating an insert whose
-  // reply or id write was lost then adopts the event it made (409) instead of adding a second.
+  // Every insert carries the id derived from its row (eventIdFor; the row is always saved first):
+  // repeating an insert whose reply or id write was lost adopts the event it made (409) instead
+  // of adding a second one.
   const insert: ScheduleMirror['create'] = async (block, row) => {
-    const write = toGoogleEventWrite(block);
-    const googleEventId = row
-      ? await insertOrAdopt(deps.client, accessToken, calendarId, eventIdFor('block', row.id), write, 'put')
-      : (await deps.client.insertEvent(accessToken, calendarId, write)).googleEventId;
+    const googleEventId = await insertOrAdopt(deps.client, accessToken, calendarId, eventIdFor('block', row.id), toGoogleEventWrite(block), 'put');
     return { googleEventId, googleCalendarId: calendarId };
   };
   const mirror: ScheduleMirror = {

@@ -1,4 +1,4 @@
-import type { ScheduledBlock as DbScheduledBlock, ScheduledBlockRepository, CreateScheduledBlockInput } from '@notreclaim/db';
+import type { ScheduledBlock as DbScheduledBlock, ScheduledBlockRepository } from '@notreclaim/db';
 import { toScheduledBlock } from '@notreclaim/db/mappers';
 import type { ScheduledBlock as EngineScheduledBlock, ScheduleResult } from '@notreclaim/scheduler';
 import { toScheduledBlockInput } from './bridge.js';
@@ -17,11 +17,11 @@ export interface MirrorIds {
 /** Side-effect adapter: mirror committed blocks to an external calendar (e.g. Google). */
 export interface ScheduleMirror {
   /**
-   * Insert the block's event. `row` is the stored row the event belongs to (absent only for a
-   * block whose row does not exist yet): the mirror derives the event's id from it, so an
-   * insert whose outcome was lost is repeated as the same event, not a second one.
+   * Insert the block's event. `row` is the stored row the event belongs to (always saved first):
+   * the mirror derives the event's id from it, so an insert whose outcome was lost is repeated
+   * as the same event, not a second one.
    */
-  create(block: EngineScheduledBlock, row?: DbScheduledBlock): Promise<MirrorIds>;
+  create(block: EngineScheduledBlock, row: DbScheduledBlock): Promise<MirrorIds>;
   /**
    * Push a changed block. `existing` may have never been mirrored (planned locally before the
    * calendar was linked: null ids); the mirror then creates the event and returns its ids,
@@ -210,6 +210,34 @@ export async function applyDesiredSchedule(
   };
   const reportOrphan = (row: DbScheduledBlock | null, engineKey: string | null) =>
     (err: unknown) => report('orphan', row, engineKey, err);
+  /**
+   * Insert the event of a stored row that has none and store its ids (needs `mirror`). Failures
+   * are isolated here (counted attachFailed and reported); returns whether the ids were stored.
+   */
+  const attachEvent = async (block: EngineScheduledBlock, row: DbScheduledBlock): Promise<'stored' | 'not-stored'> => {
+    let ids: MirrorIds;
+    try {
+      ids = await mirror!.create(block, row);
+    } catch (err) {
+      skipIfRowScoped(err);
+      attachFailed += 1;
+      report('attach', row, block.id, err);
+      return 'not-stored';
+    }
+    try {
+      const outcome = await storeInsertedIds(scheduledBlocks, mirror!, userId, row, ids, reportOrphan(row, block.id));
+      if (outcome === 'orphaned') attachFailed += 1;
+      return outcome === 'stored' ? 'stored' : 'not-stored';
+    } catch (err) {
+      // Storing the ids failed for another reason than a vanished row: the row may still
+      // exist (and may even hold the ids), so the event is not deleted blind; the next cycle's
+      // insert under the same id adopts it.
+      skipIfRowScoped(err);
+      attachFailed += 1;
+      report('attach', row, block.id, err);
+      return 'not-stored';
+    }
+  };
   // The keyed map must span ALL prior placements, not just [now, horizonEnd]: engine keys
   // (task:<id>:<chunk>, habit:<id>:<occurrence>) are horizon-relative and recur over time,
   // so a reissued key must not collide on create (unique (userId, engineKey)). A key held by a
@@ -324,59 +352,39 @@ export async function applyDesiredSchedule(
           report('update', match, block.id, err);
         }
       } else if (mirror && match.googleEventId == null) {
-        // Planned locally before the calendar was linked and unchanged since: the diff alone
-        // would never mirror it, so the block would stay missing from the calendar for good.
-        let ids: MirrorIds;
-        try {
-          ids = await mirror.create(block, match);
-        } catch (err) {
-          skipIfRowScoped(err);
-          attachFailed += 1;
-          report('attach', match, block.id, err);
-          continue;
-        }
-        try {
-          const outcome = await storeInsertedIds(scheduledBlocks, mirror, userId, match, ids, reportOrphan(match, block.id));
-          if (outcome === 'stored') attached += 1;
-          else if (outcome === 'orphaned') attachFailed += 1;
-        } catch (err) {
-          // Storing the ids failed for another reason than a vanished row: the row may still
-          // exist (and may even hold the ids), so the event is not deleted blind.
-          skipIfRowScoped(err);
-          attachFailed += 1;
-          report('attach', match, block.id, err);
-        }
+        // Planned locally before the calendar was linked (or its first insert failed) and
+        // unchanged since: the diff alone would never mirror it, so the block would stay missing
+        // from the calendar for good.
+        if ((await attachEvent(block, match)) === 'stored') attached += 1;
       }
       continue;
     }
+    // App first (owner decision 2026-11-27): the new block's row is saved BEFORE its Google
+    // insert, unmirrored, then attached exactly like a row planned before Google was linked. So
+    // while Google fails the block still appears (counted attachFailed, sent by a later cycle);
+    // the insert's event id is derived from the saved row, so an insert whose id write is lost
+    // is adopted next cycle, not duplicated; and a create the database refuses never reaches
+    // Google at all. Drift skips a row with no event id, so the unmirrored row is never taken
+    // for one deleted in Google.
+    let row: DbScheduledBlock;
     try {
       const holder = pinnedKeyHolders.get(block.id);
       if (holder) {
         // Release the key from the pinned holder so the reissued placement can be created.
         await scheduledBlocks.update(userId, holder.id, { engineKey: null });
       }
-      const ids = mirror ? await mirror.create(block) : null;
-      const input = {
-        ...toScheduledBlockInput(block),
-        engineKey: block.id,
-        googleEventId: ids?.googleEventId ?? null,
-        googleCalendarId: ids?.googleCalendarId ?? null,
-      };
-      try {
-        await scheduledBlocks.create(userId, input);
-      } catch (err) {
-        // A foreign-key or unique-key rejection proves the row was never stored, so nothing
-        // will ever reference the just-inserted event: remove it (best effort). Any other
-        // failure may have committed anyway (a lost reply), so that event is left alone.
-        if (mirror && ids && isRejectedCreate(err)) await deleteQuietly(mirror, unsavedRow(userId, input, now), reportOrphan(null, block.id));
-        throw err;
-      }
+      row = await scheduledBlocks.create(userId, {
+        ...toScheduledBlockInput(block), engineKey: block.id, googleEventId: null, googleCalendarId: null,
+      });
       created += 1;
     } catch (err) {
       skipIfRowScoped(err);
       createFailed += 1;
       report('create', null, block.id, err);
+      continue;
     }
+    // A fresh row that gets its event counts as `created` only; a failed insert is attachFailed.
+    if (mirror) await attachEvent(block, row);
   }
 
   // Stale rows: keyed rows the engine no longer issues, then the unpinned key-less ones (above).
@@ -563,22 +571,6 @@ function guardedMirror(mirror: ScheduleMirror, circuit: { isOpen: () => boolean;
     update: (block, existing) => call(() => mirror.update(block, existing)),
     // Falsiness, exactly like reconcile's mirror (`if (existing.googleEventId) deleteEvent…`).
     delete: (existing) => (!existing.googleEventId ? mirror.delete(existing) : call(() => mirror.delete(existing))),
-  };
-}
-
-/** A create the database refused outright: the row provably does not exist. */
-function isRejectedCreate(err: unknown): boolean {
-  return err instanceof Error && (err.name === 'ConflictError' || (err as { code?: unknown }).code === 'P2003');
-}
-
-/** The shape mirror.delete expects, for an event whose row was never stored (it reads only the ids). */
-function unsavedRow(userId: string, input: CreateScheduledBlockInput, now: number): DbScheduledBlock {
-  const at = new Date(now);
-  return {
-    id: '', userId, taskId: input.taskId ?? null, habitId: input.habitId ?? null, title: input.title,
-    startsAt: input.startsAt, endsAt: input.endsAt, pinned: false, engineKey: input.engineKey ?? null,
-    googleEventId: input.googleEventId ?? null, googleCalendarId: input.googleCalendarId ?? null,
-    startedAt: null, createdAt: at, updatedAt: at,
   };
 }
 

@@ -101,7 +101,7 @@ describe('applyDesiredSchedule (local, no mirror)', () => {
 });
 
 describe('applyDesiredSchedule (with mirror)', () => {
-  it('calls the mirror and stores the returned google ids on create', async () => {
+  it('saves a new block first, then calls the mirror and stores the returned google ids on that row', async () => {
     const repo = fakeRepo([]);
     const mirror: ScheduleMirror = {
       create: vi.fn(async () => ({ googleEventId: 'g1', googleCalendarId: 'cal1' })),
@@ -110,7 +110,8 @@ describe('applyDesiredSchedule (with mirror)', () => {
     };
     await applyDesiredSchedule(repo, 'u1', desired([eBlock()]), { now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror });
     expect(mirror.create).toHaveBeenCalledTimes(1);
-    expect(repo.create).toHaveBeenCalledWith('u1', expect.objectContaining({ googleEventId: 'g1', googleCalendarId: 'cal1' }));
+    expect(repo.create).toHaveBeenCalledWith('u1', expect.objectContaining({ googleEventId: null, googleCalendarId: null }));
+    expect(repo.rows()).toEqual([expect.objectContaining({ engineKey: 'task:t1:0', googleEventId: 'g1', googleCalendarId: 'cal1' })]);
   });
 
   it('calls mirror.update when times changed and mirror.delete for removed blocks', async () => {
@@ -675,7 +676,7 @@ describe('applyDesiredSchedule across time (stale past blocks)', () => {
     expect(repo.create).not.toHaveBeenCalled(); // the unique key would still be held
   });
 
-  it('automatic tracking: the key release needs no external call, so it lands even with the circuit open; the create follows next cycle', async () => {
+  it('automatic tracking: the key release and the new row need no external call, so they land even with the circuit open; the event follows next cycle', async () => {
     const mirrored = (id: string, hh: number) => dbBlock({
       id, taskId: id, engineKey: `task:${id}:0`, googleEventId: `g-${id}`, googleCalendarId: 'cal1',
       startsAt: new Date(`2026-01-12T${hh}:00:00.000Z`), endsAt: new Date(`2026-01-12T${hh}:30:00.000Z`),
@@ -693,11 +694,12 @@ describe('applyDesiredSchedule across time (stale past blocks)', () => {
       delete: vi.fn(async () => undefined),
     };
     const opts = { now: LATER, horizonEnd: LATER_HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, isRowScoped: (e: unknown) => e instanceof Answer, isTransient: (e: unknown) => e instanceof Answer };
-    expect(await applyDesiredSchedule(repo, 'u1', plan, opts)).toMatchObject({ created: 0, createFailed: 1, updateFailed: 3 });
+    expect(await applyDesiredSchedule(repo, 'u1', plan, opts)).toMatchObject({ created: 1, attachFailed: 1, updateFailed: 3 });
     expect(mirror.create).not.toHaveBeenCalled();
     expect(repo.rows().find((r) => r.id === 'b1')).toMatchObject({ engineKey: null, startsAt: new Date('2026-01-05T09:00:00.000Z') });
+    expect(repo.rows().find((r) => r.engineKey === 'task:t1:0')).toMatchObject({ googleEventId: null, startsAt: new Date('2026-01-12T09:00:00.000Z') });
     failing = false;
-    expect(await applyDesiredSchedule(repo, 'u1', plan, opts)).toMatchObject({ created: 1, updated: 3 });
+    expect(await applyDesiredSchedule(repo, 'u1', plan, opts)).toMatchObject({ created: 0, updated: 3, attached: 1 });
     expect(repo.rows().find((r) => r.id === 'b1')).toMatchObject({ startsAt: new Date('2026-01-05T09:00:00.000Z') });
   });
 
@@ -880,7 +882,7 @@ describe('applyDesiredSchedule (per-row failure isolation in the diff loop)', ()
     const calls: string[] = [];
     let n = 0;
     const mirror = {
-      create: vi.fn(async (block: { id: string }) => {
+      create: vi.fn(async (block: { id: string }, _row?: DbScheduledBlock) => {
         calls.push(`create ${block.id}`);
         if (block.id === fails.create) throw err;
         return { googleEventId: `g-new-${++n}`, googleCalendarId: 'cal1' };
@@ -973,15 +975,24 @@ describe('applyDesiredSchedule (per-row failure isolation in the diff loop)', ()
     expect(calls).toEqual(['update b-t1']); // exactly one Google push, then stop
   });
 
-  it('a row-scoped Google insert failure for a new block skips its DB create (Google first) and is counted', async () => {
+  it('a row-scoped Google insert failure for a new block still saves its row (app first), unmirrored and counted attachFailed; the next cycle sends it', async () => {
     const repo = fakeRepo([]);
     const { mirror, calls } = failingMirror({ create: 'task:t2:0' });
+    const opts = { now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, isRowScoped };
 
-    const res = await applyDesiredSchedule(repo, 'u1', desired([want('t1', 9), want('t2', 10), want('t3', 11)]), { now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, isRowScoped });
+    const res = await applyDesiredSchedule(repo, 'u1', desired([want('t1', 9), want('t2', 10), want('t3', 11)]), opts);
 
-    expect(res).toMatchObject({ created: 2, createFailed: 1 });
+    expect(res).toEqual({ created: 3, updated: 0, deleted: 0, pinnedSynced: 0, pinnedFailed: 0, attached: 0, attachFailed: 1 });
     expect(calls).toEqual(['create task:t1:0', 'create task:t2:0', 'create task:t3:0']);
-    expect(repo.rows().map((r) => r.engineKey)).toEqual(['task:t1:0', 'task:t3:0']);
+    expect(repo.rows().map((r) => [r.engineKey, r.googleEventId])).toEqual([
+      ['task:t1:0', 'g-new-1'], ['task:t2:0', null], ['task:t3:0', 'g-new-2'],
+    ]);
+    // Each insert names the row it belongs to (its event id is derived from it).
+    expect(mirror.create.mock.calls.map(([, row]) => (row as DbScheduledBlock | undefined)?.engineKey)).toEqual(['task:t1:0', 'task:t2:0', 'task:t3:0']);
+
+    const next = await applyDesiredSchedule(repo, 'u1', desired([want('t1', 9), want('t2', 10), want('t3', 11)]), { ...opts, mirror: failingMirror({}).mirror });
+    expect(next).toMatchObject({ created: 0, attached: 1, attachFailed: 0 });
+    expect(repo.rows().every((r) => r.googleEventId != null)).toBe(true);
   });
 
   it('a never-mirrored changed row whose insert AND move both fail is counted once, as updateFailed', async () => {
@@ -997,38 +1008,29 @@ describe('applyDesiredSchedule (per-row failure isolation in the diff loop)', ()
     });
   });
 
+  // App first: a new block's row is saved BEFORE its Google insert, so a create the database
+  // refuses never reaches Google — there is no just-inserted event to take back any more.
   it.each([
     ['a foreign-key violation (its task was just deleted)', prisma('P2003')],
     ['a unique-key conflict', named('ConflictError')],
-  ])('a create rejected by %s after its Google insert deletes the just-inserted event again', async (_name, err) => {
-    // The DB rejected the row outright, so nothing will ever reference the event: remove it.
+  ])('a create rejected by %s makes no Google call for that block; the others are saved and sent', async (_name, err) => {
     const { repo } = failingRepo([], 'create', 'task:t2:0', err);
     const { mirror, calls } = failingMirror({});
 
     const res = await applyDesiredSchedule(repo, 'u1', desired([want('t1', 9), want('t2', 10), want('t3', 11)]), { now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, isRowScoped });
 
-    expect(res).toMatchObject({ created: 2, createFailed: 1 });
-    expect(calls).toEqual(['create task:t1:0', 'create task:t2:0', 'delete ', 'create task:t3:0']);
-    expect(mirror.delete).toHaveBeenCalledWith(expect.objectContaining({ googleEventId: 'g-new-2', googleCalendarId: 'cal1' }));
+    expect(res).toMatchObject({ created: 2, createFailed: 1, attachFailed: 0 });
+    expect(calls).toEqual(['create task:t1:0', 'create task:t3:0']);
+    expect(mirror.delete).not.toHaveBeenCalled();
   });
 
-  it('a failing compensating delete after a rejected create is swallowed: still one createFailed, the apply goes on', async () => {
-    const { repo } = failingRepo([], 'create', 'task:t1:0', prisma('P2003'));
-    const { mirror } = failingMirror({});
-    mirror.delete.mockImplementation(async () => { throw new TypeError('fetch failed'); });
-
-    const res = await applyDesiredSchedule(repo, 'u1', desired([want('t1', 9), want('t2', 10)]), { now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, isRowScoped });
-
-    expect(res).toMatchObject({ created: 1, createFailed: 1 });
-  });
-
-  it('a create that fails for any other reason after its Google insert does NOT delete the event (the row may have committed)', async () => {
-    const lost = new Error('connection reset'); // aborts the apply; the event is not touched
+  it('a create that fails for any other reason aborts the apply before any Google insert for it', async () => {
+    const lost = new Error('connection reset');
     const { repo } = failingRepo([], 'create', 'task:t1:0', lost);
-    const { mirror } = failingMirror({});
+    const { mirror, calls } = failingMirror({});
     await expect(applyDesiredSchedule(repo, 'u1', desired([want('t1', 9)]), { now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, isRowScoped }))
       .rejects.toBe(lost);
-    expect(mirror.delete).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
   });
 
   it('a mirrored row whose Google move succeeded but whose row is gone (NotFound) gets its event deleted', async () => {
@@ -1174,11 +1176,13 @@ describe('applyDesiredSchedule reports isolated row failures', () => {
       now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, isRowScoped, onRowFailure: (f) => reports.push(f),
     });
 
-    expect(res).toMatchObject({ updateFailed: 1, attachFailed: 1, createFailed: 1, deleteFailed: 1, pinnedFailed: 1 });
+    // t3's row is saved first (app first): its failed insert is an 'attach' failure of that row.
+    expect(res).toMatchObject({ updateFailed: 1, attachFailed: 2, created: 1, deleteFailed: 1, pinnedFailed: 1 });
+    expect(res).not.toHaveProperty('createFailed');
     expect(reports).toEqual([
       { kind: 'update', blockId: 'b-t1', engineKey: 'task:t1:0', error: errors.update },
       { kind: 'attach', blockId: 'b-t2', engineKey: 'task:t2:0', error: errors.attach },
-      { kind: 'create', blockId: null, engineKey: 'task:t3:0', error: errors.create },
+      { kind: 'attach', blockId: 'new-5', engineKey: 'task:t3:0', error: errors.create },
       { kind: 'delete', blockId: 'b-t9', engineKey: 'task:t9:0', error: errors.delete },
       { kind: 'pinned', blockId: 'p1', engineKey: null, error: errors.pinned },
     ]);
@@ -1290,11 +1294,13 @@ describe('applyDesiredSchedule: a streak of transient external failures opens th
     expect(calls).toHaveLength(4);
   });
 
-  it('one streak per apply: a first-insert 429, a move 500 and a create 500 in a row open the circuit at the create', async () => {
+  it('one streak per apply: a first-insert 429, a move 500 and a new block\'s insert 500 in a row open the circuit there', async () => {
     const repo = fakeRepo([row('t1', 8) /* unchanged, never mirrored */, mirrored('t2', 14)]);
     const { mirror, calls } = scripted([429, 500, 500]);
     const res = await applyDesiredSchedule(repo, 'u1', desired([want('t1', 8), want('t2', 9), want('t3', 10), want('t4', 11)]), opts(mirror));
-    expect(res).toMatchObject({ attachFailed: 1, updateFailed: 1, createFailed: 2 });
+    // t3 and t4 are saved (app first); t3's insert failed, t4's was skipped by the open circuit.
+    expect(res).toMatchObject({ created: 2, attachFailed: 3, updateFailed: 1 });
+    expect(res).not.toHaveProperty('createFailed');
     expect(calls).toEqual(['create task:t1:0', 'update b-t2', 'create task:t3:0']);
   });
 
@@ -1337,8 +1343,8 @@ describe('applyDesiredSchedule: a streak of transient external failures opens th
 
     expect(sick.calls).toEqual(['update b-f1', 'update b-f2', 'update b-f3']);
     expect(res).toEqual({
-      created: 0, updated: 1, deleted: 1, pinnedSynced: 0, pinnedFailed: 1, attached: 0, attachFailed: 2, // c1's and a1's inserts
-      createFailed: 1, updateFailed: 3, deleteFailed: 1,
+      created: 1, updated: 1, deleted: 1, pinnedSynced: 0, pinnedFailed: 1, attached: 0, attachFailed: 3, // c1's, a1's and the new n1's inserts
+      updateFailed: 3, deleteFailed: 1,
     });
     expect(repo.rows().find((r) => r.id === 'b-a1')!.googleEventId).toBeNull();
     expect(repo.rows().find((r) => r.id === 'b-c1')!.startsAt).toEqual(at(21).startsAt); // DB-only move done
@@ -1349,7 +1355,7 @@ describe('applyDesiredSchedule: a streak of transient external failures opens th
     const healthy = scripted([]);
     const next = await applyDesiredSchedule(repo, 'u1', plan, opts(healthy.mirror));
     expect(next).toEqual({
-      created: 1, updated: 3, deleted: 1, pinnedSynced: 1, pinnedFailed: 0, attached: 2, attachFailed: 0, // c1 and a1
+      created: 0, updated: 3, deleted: 1, pinnedSynced: 1, pinnedFailed: 0, attached: 3, attachFailed: 0, // c1, a1 and n1
     });
     expect(repo.rows().find((r) => r.id === 'b-a1')!.googleEventId).toBe('g-task:a1:0');
   });
@@ -1418,9 +1424,10 @@ describe('applyDesiredSchedule failure reporting is robust', () => {
     expect(res).toMatchObject({ created: 1, createFailed: 1 });
   });
 
-  it("a compensating delete that fails is reported as an 'orphan' (counts unchanged): after a rejected create", async () => {
+  it("a new block's row that vanished right after its insert: the event is removed again, and a failing removal is reported as an 'orphan'", async () => {
+    // The task was deleted between the create and the ids write: storeInsertedIds' 'orphaned'.
     const repo = fakeRepo([]);
-    repo.create.mockImplementation(async () => { throw fk(); });
+    repo.update.mockImplementation(async () => { throw Object.assign(new Error('gone'), { name: 'NotFoundError' }); });
     const gone = new Error('google 503');
     const mirror = {
       create: vi.fn(async () => ({ googleEventId: 'g-1', googleCalendarId: 'cal1' })),
@@ -1432,14 +1439,11 @@ describe('applyDesiredSchedule failure reporting is robust', () => {
       now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, onRowFailure: (f) => reports.push(f),
     });
 
-    expect(res).toEqual({ created: 0, updated: 0, deleted: 0, pinnedSynced: 0, pinnedFailed: 0, attached: 0, attachFailed: 0, createFailed: 1 });
-    expect(reports).toEqual([
-      { kind: 'orphan', blockId: null, engineKey: 'task:t1:0', error: gone },
-      { kind: 'create', blockId: null, engineKey: 'task:t1:0', error: expect.objectContaining({ code: 'P2003' }) },
-    ]);
+    expect(res).toEqual({ created: 1, updated: 0, deleted: 0, pinnedSynced: 0, pinnedFailed: 0, attached: 0, attachFailed: 1 });
+    expect(reports).toEqual([{ kind: 'orphan', blockId: 'new-1', engineKey: 'task:t1:0', error: gone }]);
   });
 
-  it("…and after a first insert whose row vanished (storeInsertedIds' 'orphaned')", async () => {
+  it("…and after a first insert (attach) whose row vanished (storeInsertedIds' 'orphaned')", async () => {
     const repo = fakeRepo([row('t1', 9)]);
     repo.update.mockImplementation(async () => { throw Object.assign(new Error('gone'), { name: 'NotFoundError' }); });
     const gone = new Error('google 503');
