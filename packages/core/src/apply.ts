@@ -34,6 +34,20 @@ export interface ScheduleMirror {
 
 export type BlocksRepo = Pick<ScheduledBlockRepository, 'listByUserInRange' | 'create' | 'update' | 'delete'>;
 
+/**
+ * Thrown by a mirror's `update` when the external calendar says the row's event no longer exists
+ * (Google: 404/410 on the write). The diff loop then REPLACES the row — deletes it and creates the
+ * block anew, with a new row and so a new event id — instead of failing it on every cycle. Only
+ * reachable for rows drift does not list (outside [now, horizon]); in the window drift removes a
+ * row whose event is gone before apply runs. The pinned pass treats it as a failed row.
+ */
+export class MirrorEventGone extends Error {
+  constructor(readonly googleEventId: string, readonly cause: unknown) {
+    super(`external event ${googleEventId} no longer exists`);
+    this.name = 'MirrorEventGone';
+  }
+}
+
 /** What the external calendar currently holds for one mirrored event. */
 export interface MirrorEventState {
   start: number;
@@ -211,6 +225,35 @@ export async function applyDesiredSchedule(
   const reportOrphan = (row: DbScheduledBlock | null, engineKey: string | null) =>
     (err: unknown) => report('orphan', row, engineKey, err);
   /**
+   * A new block. App first (owner decision 2026-11-27): its row is saved BEFORE its Google
+   * insert, unmirrored, then attached exactly like a row planned before Google was linked. So
+   * while Google fails the block still appears (counted attachFailed, sent by a later cycle);
+   * the insert's event id is derived from the saved row, so an insert whose id write is lost is
+   * adopted next cycle, not duplicated; and a create the database refuses never reaches Google
+   * at all. Drift skips a row with no event id, so the unmirrored row is never taken for one
+   * deleted in Google. A fresh row that gets its event counts as `created` only.
+   */
+  const createAndAttach = async (block: EngineScheduledBlock): Promise<void> => {
+    let row: DbScheduledBlock;
+    try {
+      const holder = pinnedKeyHolders.get(block.id);
+      if (holder) {
+        // Release the key from the pinned holder so the reissued placement can be created.
+        await scheduledBlocks.update(userId, holder.id, { engineKey: null });
+      }
+      row = await scheduledBlocks.create(userId, {
+        ...toScheduledBlockInput(block), engineKey: block.id, googleEventId: null, googleCalendarId: null,
+      });
+      created += 1;
+    } catch (err) {
+      skipIfRowScoped(err);
+      createFailed += 1;
+      report('create', null, block.id, err);
+      return;
+    }
+    if (mirror) await attachEvent(block, row);
+  };
+  /**
    * Insert the event of a stored row that has none and store its ids (needs `mirror`). Failures
    * are isolated here (counted attachFailed and reported); returns whether the ids were stored.
    */
@@ -319,6 +362,14 @@ export async function applyDesiredSchedule(
           try {
             ids = await mirror?.update(block, match);
           } catch (err) {
+            if (err instanceof MirrorEventGone && !unmirrored) {
+              // Its event was deleted remotely: replace the row (a delete-path failure is the
+              // row's updateFailed below). Nothing references the dead event id any more.
+              await scheduledBlocks.delete(userId, match.id);
+              deleted += 1;
+              await createAndAttach(block);
+              continue;
+            }
             if (!unmirrored) throw err; // an in-place update of a mirrored row fails the row
             skipIfRowScoped(err);
             insertError = { error: err }; // the plan still applies below; the row is retried next cycle
@@ -359,32 +410,7 @@ export async function applyDesiredSchedule(
       }
       continue;
     }
-    // App first (owner decision 2026-11-27): the new block's row is saved BEFORE its Google
-    // insert, unmirrored, then attached exactly like a row planned before Google was linked. So
-    // while Google fails the block still appears (counted attachFailed, sent by a later cycle);
-    // the insert's event id is derived from the saved row, so an insert whose id write is lost
-    // is adopted next cycle, not duplicated; and a create the database refuses never reaches
-    // Google at all. Drift skips a row with no event id, so the unmirrored row is never taken
-    // for one deleted in Google.
-    let row: DbScheduledBlock;
-    try {
-      const holder = pinnedKeyHolders.get(block.id);
-      if (holder) {
-        // Release the key from the pinned holder so the reissued placement can be created.
-        await scheduledBlocks.update(userId, holder.id, { engineKey: null });
-      }
-      row = await scheduledBlocks.create(userId, {
-        ...toScheduledBlockInput(block), engineKey: block.id, googleEventId: null, googleCalendarId: null,
-      });
-      created += 1;
-    } catch (err) {
-      skipIfRowScoped(err);
-      createFailed += 1;
-      report('create', null, block.id, err);
-      continue;
-    }
-    // A fresh row that gets its event counts as `created` only; a failed insert is attachFailed.
-    if (mirror) await attachEvent(block, row);
+    await createAndAttach(block);
   }
 
   // Stale rows: keyed rows the engine no longer issues, then the unpinned key-less ones (above).

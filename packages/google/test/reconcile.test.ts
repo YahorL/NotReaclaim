@@ -530,7 +530,8 @@ describe('reconcile: an error about one event is isolated to its row; anything e
     ['a 500', new GoogleApiError(500, 'backend error')],
     ['a 429 (rate limited)', new GoogleApiError(429, 'Rate Limit Exceeded')],
     ['a 403', new GoogleApiError(403, 'forbidden')],
-    ['a 404 (the event is gone)', new GoogleApiError(404, 'Not Found')],
+    // A 404 (the event is gone) is no longer isolated: the row is replaced (see
+    // reconcile-event-gone.test.ts).
   ])('Google answering %s about one event is isolated: the other rows move, the failure is counted', async (_name, err) => {
     const { store, client, deps } = seeded();
     failOn(client, 'g-b', err);

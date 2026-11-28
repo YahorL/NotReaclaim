@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { ScheduledBlock as DbScheduledBlock, CreateScheduledBlockInput, UpdateScheduledBlockInput } from '@notreclaim/db';
 import type { ScheduleResult } from '@notreclaim/scheduler';
-import { applyDesiredSchedule, planLocally, type ScheduleMirror } from '../src/apply.js';
+import { applyDesiredSchedule, planLocally, MirrorEventGone, type ScheduleMirror } from '../src/apply.js';
 import { SettingsRequiredError } from '../src/errors.js';
 import { fakeRepos, makeSettings, makeHabit, makeEvent, makeTask } from './fakes.js';
 
@@ -1560,5 +1560,80 @@ describe('applyDesiredSchedule: unpinned key-less rows (the unpin zombie)', () =
     expect(res).toMatchObject({ deleted: 1, deleteFailed: 1 });
     expect(repo.rows().map((r) => r.id)).toEqual(['z1']); // Google first: its failure keeps the row
     expect(reports).toEqual([{ kind: 'delete', blockId: 'z1', engineKey: null, error: failure }]);
+  });
+});
+
+/**
+ * An update answered "this event no longer exists" (MirrorEventGone) — reachable for rows outside
+ * drift's window (beyond a shortened horizon, or a past row moved forward by a reissued key in
+ * manual tracking), whose event the user deleted in Google: the row is REPLACED in the same pass
+ * (deleted, then a fresh row created and sent under a new id) instead of failing every cycle.
+ * These rows are unpinned engine rows, so they hold no user state. The pinned pass keeps such an
+ * answer as a failed row: the next drift honours the user's Google-side delete.
+ */
+describe('applyDesiredSchedule: an update whose event is gone replaces the row', () => {
+  const far = (over: Partial<DbScheduledBlock> = {}) => dbBlock({
+    id: 'far', engineKey: 'task:t1:0', googleEventId: 'g-far', googleCalendarId: 'cal1',
+    startsAt: new Date('2026-02-01T09:00:00.000Z'), endsAt: new Date('2026-02-01T10:00:00.000Z'), ...over,
+  });
+  const gone = () => new MirrorEventGone('g-far', new Error('google 404'));
+  const opts = (mirror: ScheduleMirror, extra = {}) => ({ now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, ...extra });
+
+  it('deletes the row and creates a new one for the same key, whose event is inserted under the NEW row', async () => {
+    const repo = fakeRepo([far()]);
+    const trace: string[] = [];
+    const mirror: ScheduleMirror = {
+      create: vi.fn(async (_b, row) => { trace.push(`create ${row.id}`); return { googleEventId: `g-${row.id}`, googleCalendarId: 'cal1' }; }),
+      update: vi.fn(async () => { trace.push('update far'); throw gone(); }),
+      delete: vi.fn(async () => { trace.push('delete'); }),
+    };
+
+    const res = await applyDesiredSchedule(repo, 'u1', desired([eBlock()]), opts(mirror));
+
+    expect(res).toEqual({ created: 1, updated: 0, deleted: 1, pinnedSynced: 0, pinnedFailed: 0, attached: 0, attachFailed: 0 });
+    expect(trace).toEqual(['update far', 'create new-2']); // no Google delete: the event is already gone
+    expect(repo.rows().map((r) => [r.id, r.engineKey, r.startsAt.toISOString(), r.googleEventId])).toEqual([
+      ['new-2', 'task:t1:0', '2026-01-05T09:00:00.000Z', 'g-new-2'],
+    ]);
+  });
+
+  it('the new row is saved even when its insert then fails (app first): created + attachFailed', async () => {
+    class Answer extends Error {}
+    const repo = fakeRepo([far()]);
+    const mirror: ScheduleMirror = {
+      create: vi.fn(async () => { throw new Answer('google 503'); }),
+      update: vi.fn(async () => { throw gone(); }),
+      delete: vi.fn(async () => undefined),
+    };
+    const res = await applyDesiredSchedule(repo, 'u1', desired([eBlock()]), opts(mirror, { isRowScoped: (e: unknown) => e instanceof Answer }));
+    expect(res).toMatchObject({ created: 1, deleted: 1, attachFailed: 1 });
+    expect(repo.rows().map((r) => [r.engineKey, r.googleEventId])).toEqual([['task:t1:0', null]]);
+  });
+
+  it('a row-scoped failure deleting the gone row is counted once as updateFailed; nothing is created', async () => {
+    const repo = fakeRepo([far()]);
+    repo.delete.mockImplementation(async () => { throw Object.assign(new Error('gone'), { name: 'NotFoundError' }); });
+    const mirror: ScheduleMirror = {
+      create: vi.fn(async () => ({ googleEventId: 'g-x', googleCalendarId: 'cal1' })),
+      update: vi.fn(async () => { throw gone(); }),
+      delete: vi.fn(async () => undefined),
+    };
+    const res = await applyDesiredSchedule(repo, 'u1', desired([eBlock()]), opts(mirror));
+    expect(res).toMatchObject({ created: 0, deleted: 0, updateFailed: 1 });
+    expect(mirror.create).not.toHaveBeenCalled();
+  });
+
+  it('the pinned pass keeps it a failed row (the next drift honours the user\'s delete)', async () => {
+    const pinned = dbBlock({ id: 'p1', pinned: true, engineKey: null, googleEventId: 'g-p1', googleCalendarId: 'cal1' });
+    const repo = fakeRepo([pinned]);
+    const mirror: ScheduleMirror = {
+      create: vi.fn(async () => ({ googleEventId: 'g-x', googleCalendarId: 'cal1' })),
+      update: vi.fn(async () => { throw new MirrorEventGone('g-p1', new Error('google 404')); }),
+      delete: vi.fn(async () => undefined),
+    };
+    const snapshot = new Map([['g-p1', { start: Date.parse('2026-01-05T15:00:00.000Z'), end: Date.parse('2026-01-05T16:00:00.000Z'), title: 'A' }]]);
+    const res = await applyDesiredSchedule(repo, 'u1', desired([]), opts(mirror, { mirrorSnapshot: snapshot }));
+    expect(res).toMatchObject({ pinnedFailed: 1, deleted: 0, created: 0 });
+    expect(repo.rows()).toEqual([expect.objectContaining({ id: 'p1', googleEventId: 'g-p1' })]);
   });
 });

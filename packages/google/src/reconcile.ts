@@ -3,6 +3,7 @@ import {
   computeDesiredSchedule,
   applyDesiredSchedule,
   horizonEndMs,
+  MirrorEventGone,
   SettingsRequiredError,
   type BlocksRepo,
   type Exclusive,
@@ -115,7 +116,14 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
       // A block planned locally before Google was linked has no event yet: create it (apply
       // stores the returned ids) instead of PUTting to `events/null`, which Google 404s.
       if (existing.googleEventId == null) return insert(block, existing);
-      await deps.client.updateEvent(accessToken, calendarId, existing.googleEventId, toGoogleEventWrite(block));
+      try {
+        await deps.client.updateEvent(accessToken, calendarId, existing.googleEventId, toGoogleEventWrite(block));
+      } catch (err) {
+        // The event is gone (the user deleted it, and drift did not see it: outside its window).
+        // Only this PUT of an already-mirrored row says so; insertOrAdopt keeps its own 404 rule.
+        if (err instanceof GoogleApiError && (err.status === 404 || err.status === 410)) throw new MirrorEventGone(existing.googleEventId, err);
+        throw err;
+      }
       return undefined;
     },
     delete: async (existing) => {
