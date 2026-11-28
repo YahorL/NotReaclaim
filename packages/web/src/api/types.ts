@@ -93,6 +93,8 @@ export interface Settings {
   requireStartToTrack?: boolean;
   /** Visual planner day boundary, minutes past local midnight (0 = midnight). */
   dayStartMinute?: number;
+  /** Fill short gaps with shorter task pieces (never below a task's min chunk). */
+  fillShortGaps?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -210,6 +212,7 @@ export interface SettingsInput {
   taskBufferMs?: number;
   requireStartToTrack?: boolean;
   dayStartMinute?: number;
+  fillShortGaps?: boolean;
 }
 
 export interface UpdateScheduledBlockInput {

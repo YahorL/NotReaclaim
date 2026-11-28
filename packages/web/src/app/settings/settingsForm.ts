@@ -14,6 +14,8 @@ export interface SettingsFormState {
   /** Visual planner day boundary, minutes past local midnight. Optional so callers built before
    *  Review 20 (and their fixtures) stay valid; treated as 0 when absent. */
   dayStartMinute?: number;
+  /** Fill short gaps with shorter task pieces. Optional like dayStartMinute; absent = off. */
+  fillShortGaps?: boolean;
 }
 
 export function toFormState(s: Settings): SettingsFormState {
@@ -27,6 +29,7 @@ export function toFormState(s: Settings): SettingsFormState {
     taskBufferMs: s.taskBufferMs ?? 0,
     requireStartToTrack: s.requireStartToTrack ?? false,
     dayStartMinute: s.dayStartMinute ?? 0,
+    fillShortGaps: s.fillShortGaps ?? false,
   };
 }
 
@@ -41,6 +44,7 @@ export function defaultFormState(timezone: string): SettingsFormState {
     taskBufferMs: 0,
     requireStartToTrack: false,
     dayStartMinute: 0,
+    fillShortGaps: false,
   };
 }
 
@@ -117,6 +121,7 @@ export function toSettingsInput(s: SettingsFormState): SettingsInput {
     taskBufferMs: s.taskBufferMs,
     requireStartToTrack: s.requireStartToTrack,
     dayStartMinute: s.dayStartMinute ?? 0,
+    fillShortGaps: s.fillShortGaps ?? false,
   };
 }
 

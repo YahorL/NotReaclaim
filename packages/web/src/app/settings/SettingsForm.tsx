@@ -181,6 +181,25 @@ export function SettingsForm({ initial, onSave, saving = false, error = null, ju
           />
           Only count time after I press Start
         </label>
+
+        <div className="flex flex-col gap-1.5">
+          <label className="flex cursor-pointer items-center gap-2.5 text-[15px]">
+            <input
+              type="checkbox"
+              data-testid="fill-short-gaps"
+              aria-describedby="fill-short-gaps-help"
+              checked={form.fillShortGaps ?? false}
+              onChange={(e) => setForm((f) => ({ ...f, fillShortGaps: e.target.checked }))}
+              className={CHECKBOX}
+            />
+            Fill short gaps
+          </label>
+          <p id="fill-short-gaps-help" data-testid="fill-short-gaps-help" className="pl-[30px] text-[13px] leading-relaxed text-fg-2">
+            Use free gaps that are shorter than a task&apos;s max chunk, never shorter than its min chunk. Work finishes
+            earlier, in more and shorter blocks, and the rest of a task can get odd lengths (like 37½ min). With
+            &ldquo;Only count time after I press Start&rdquo; on, the gap that starts right now only takes full-size blocks.
+          </p>
+        </div>
       </section>
 
       {error && <p data-testid="form-error" className={errCls}>{error.message}</p>}

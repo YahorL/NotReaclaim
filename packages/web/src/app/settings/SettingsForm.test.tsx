@@ -58,6 +58,32 @@ describe('SettingsForm', () => {
     expect((onSave.mock.calls[0]![0] as SettingsInput).timezone).toBe('America/New_York');
   });
 
+  it('"Fill short gaps": a checkbox in the Scheduling card, off by default, saved with the rest', () => {
+    const onSave = vi.fn();
+    render(<SettingsForm initial={initial()} onSave={onSave} timezones={['UTC']} />);
+    const box = screen.getByTestId('fill-short-gaps');
+    expect(box).not.toBeChecked();
+    expect(box).toHaveAccessibleName('Fill short gaps');
+    // Plain-language help: what the user will notice, including the Require Start interplay.
+    expect(screen.getByTestId('fill-short-gaps-help')).toHaveTextContent(/never shorter than its min chunk/);
+    expect(screen.getByTestId('fill-short-gaps-help')).toHaveTextContent(/odd lengths/);
+    expect(screen.getByTestId('fill-short-gaps-help')).toHaveTextContent(/only takes full-size blocks/);
+    expect(screen.getByRole('region', { name: 'Scheduling' })).toContainElement(box);
+    fireEvent.click(box);
+    expect(screen.getByTestId('unsaved')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('save'));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ fillShortGaps: true }), expect.any(Function));
+  });
+
+  it('"Fill short gaps" prefills from the stored setting and turning it off saves false', () => {
+    const onSave = vi.fn();
+    render(<SettingsForm initial={initial({ fillShortGaps: true })} onSave={onSave} timezones={['UTC']} />);
+    expect(screen.getByTestId('fill-short-gaps')).toBeChecked();
+    fireEvent.click(screen.getByTestId('fill-short-gaps'));
+    fireEvent.click(screen.getByTestId('save'));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ fillShortGaps: false }), expect.any(Function));
+  });
+
   it('toggles requireStartToTrack and includes it on save', () => {
     const onSave = vi.fn();
     render(<SettingsForm initial={{ ...initial(), requireStartToTrack: false }} onSave={onSave} timezones={['UTC']} />);

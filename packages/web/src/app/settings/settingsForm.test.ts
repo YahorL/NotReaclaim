@@ -29,6 +29,14 @@ describe('settingsForm', () => {
     expect(s.days.find((d) => d.weekday === 0)!).toEqual({ weekday: 0, enabled: false, start: '09:00', end: '17:00' });
   });
 
+  it('fillShortGaps: absent (an older server) reads as off; the stored value round-trips; new users start off', () => {
+    expect(toFormState(settings()).fillShortGaps).toBe(false);
+    expect(toFormState(settings({ fillShortGaps: true })).fillShortGaps).toBe(true);
+    expect(toSettingsInput(toFormState(settings({ fillShortGaps: true }))).fillShortGaps).toBe(true);
+    expect(toSettingsInput(validState()).fillShortGaps).toBe(false);
+    expect(defaultFormState('UTC').fillShortGaps).toBe(false);
+  });
+
   it('defaultFormState enables Mon–Fri with sensible defaults', () => {
     const s = defaultFormState('UTC');
     expect(s.timezone).toBe('UTC');

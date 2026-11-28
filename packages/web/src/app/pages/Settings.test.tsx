@@ -45,9 +45,21 @@ describe('Settings page', () => {
     expect(input).not.toHaveProperty('meetingBufferMs');
     expect(input).not.toHaveProperty('taskBufferMs');
     expect(Object.keys(input).sort()).toEqual(
-      ['dayStartMinute', 'defaultMaxChunkMs', 'defaultMinChunkMs', 'horizonDays', 'requireStartToTrack', 'timezone', 'workingHours'],
+      ['dayStartMinute', 'defaultMaxChunkMs', 'defaultMinChunkMs', 'fillShortGaps', 'horizonDays', 'requireStartToTrack', 'timezone', 'workingHours'],
     );
     expect(putSettings).not.toHaveBeenCalled();
+  });
+
+  it('turning "Fill short gaps" on is saved with the page\'s PATCH and shows as saved', async () => {
+    const patchSettings = vi.fn(async () => settings({ fillShortGaps: true }));
+    renderWithProviders(<SettingsPage />, { api: fakeApiClient({ getSettings: async () => settings(), patchSettings } as never) });
+    await waitFor(() => expect(screen.getByTestId('settings-form')).toBeInTheDocument());
+    expect(screen.getByTestId('fill-short-gaps')).not.toBeChecked();
+    fireEvent.click(screen.getByTestId('fill-short-gaps'));
+    fireEvent.click(screen.getByTestId('save'));
+    await waitFor(() => expect(patchSettings).toHaveBeenCalled());
+    expect((patchSettings.mock.calls[0] as unknown[])[0]).toMatchObject({ fillShortGaps: true });
+    await waitFor(() => expect(screen.getByTestId('saved')).toBeInTheDocument());
   });
 
   it('a stored buffer above 24 h (from before the cap) no longer blocks a Settings save', async () => {
