@@ -205,7 +205,7 @@ export async function completeTaskTool(ctx: ToolContext, input: { taskId: string
   return writeResult(ctx, input.taskId, replan);
 }
 
-/** `DELETE /tasks/:id`. Known, out of scope: the task's Google events are left behind (as on the web). */
+/** `DELETE /tasks/:id`: its upcoming and in-progress Google events go with it (services/tasks.ts → owner-delete.ts). */
 export async function deleteTaskTool(ctx: ToolContext, input: { taskId: string }): Promise<{ deleted: true }> {
   const { replan } = await deleteTask(ctx, ctx.userId, input.taskId);
   await awaitReplan(replan, ctx.replanWaitMs);

@@ -117,6 +117,17 @@
 - **`planLocally`'s 7th parameter / `ReconcileDeps`.** Every caller the batch added passes at most six arguments; the new `ReconcileDeps` fields are optional except `clearGoogleIdsForCalendar` on the block repository, which every caller's repository has (typecheck).
 - **New known limit (C7 × automatic tracking).** A piece saved while Google refused it and that BEGINS before Google is back is frozen in automatic tracking and is never sent (neither the diff nor the pinned pass writes a frozen row; pinned by a test). Before C7 such a piece did not exist and the next cycle placed it anew. Follow-up candidate: attach frozen never-mirrored rows that are still running.
 
+## Interactions with the MCP connector (verified 2026-11-28, after the rebase onto `b7fc1c2`)
+
+The remote MCP connector (`2026-11-27-mcp-connector-design.md`) moved the task and block writes into a shared service layer (`server/src/services/`) that the HTTP routes and the MCP tools both call.
+
+- **Task delete.** `delete_task` and `DELETE /tasks/:id` both call `services/tasks.ts` `deleteTask`, which now goes through `deleteWithMirroredEvents` (C5): the MCP tool removes the task's upcoming Google events too. Its test (`mcp/task-tools.test.ts` "delete_task") asserted the old orphaning ("deleteEvent never called", the connector's documented out-of-scope bug) and now asserts the removal. There is no MCP habit tool; `DELETE /habits/:id` and the `GET /tasks` purge keep using the helper directly.
+- **App calendar events.** No MCP tool writes calendar events (`get_calendar` only reads), so C9/C10 apply to the HTTP routes only.
+- **Blocks.** `pin_task`, `move_block` and `unpin_block` use the same `services/blocks.ts` as `/schedule` (lock choreography, Google removal). The connector's "unpin fix" (`block-removal.ts` `isOrphanOnUnpin`: a task block with no key, never Started, not begun is removed at the unpin, with its event) uses the same rule as C4; C4 still matters for habit rows and for rows unpinned before that fix (its decision D9 "pre-existing orphans aren't healed" no longer holds: the next replan sweeps them). `unpin_block`'s text stays true: "removed" is the route's removal, "unpinned" rows are keyed or begun, which C4 never sweeps. There are no MCP Start/Stop/delete-block tools.
+- **Errors.** Tools map errors with the same `mapDomainError`, so a failed Google call answers `google_api_error: Google Calendar request failed (HTTP …)` and never Google's body; `defineTool` now also logs a 502 at warn, like the HTTP error handler (`mcp/endpoint.test.ts`).
+- **Composition.** The MCP surface gets `{ app, deps, afterMutation }` from `buildApp`, so its writes replan through the same `deps.replan` (the wake-up wrapper over `makeReplan` with the time-zone warn-once and `onCalendarLost`). Shutdown order unchanged (poller, wake-up, `app.close()`).
+- **Identity sign-in.** The MCP Google sign-in (`exchangeIdentityCode`) never stores a refresh token or touches `autoScheduledCalendarId`, so it cannot trigger C11's "different account" case.
+
 ## Google behaviours the docs leave open, and how each is tolerated
 
 | Behaviour | Tolerated by | Tested through |

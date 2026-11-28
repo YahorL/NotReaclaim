@@ -28,9 +28,10 @@ export async function removeBlockAndEvent(
 
 /**
  * True when unpinning `row` must remove it instead (spec, "Unpin fix"): a task block with no
- * engineKey, never Started and not yet begun. Unpinned, such a row is invisible to the replan —
- * apply diffs or sweeps only keyed unpinned rows, and assemble treats only pinned or frozen rows
- * as busy — so it would stay (with its Google event) while the engine places its time again.
+ * engineKey, never Started and not yet begun. Unpinned, such a row is not busy time for assemble
+ * (only pinned or frozen rows are), so the engine places its time again; removing it here makes
+ * that immediate. Apply's sweep would remove it at the next replan too (B2c C4, the same rule; it
+ * also heals rows unpinned before this fix existed).
  * Every other unpin stays a plain update: apply reclaims a keyed row, and in automatic tracking a
  * begun row is frozen history whose finished part is spent time.
  */

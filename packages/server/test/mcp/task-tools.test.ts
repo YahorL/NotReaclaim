@@ -301,11 +301,12 @@ describe('waiting for the replan', () => {
 });
 
 describe('delete_task', () => {
-  it('delete_task → { deleted: true }, task.changed emitted, deleteEvent never called', async () => {
+  it('delete_task → { deleted: true }, task.changed emitted, and its upcoming Google event removed (the same helper as DELETE /tasks/:id)', async () => {
     const deleteEvent = vi.fn(async () => {});
     const built = buildTestApp({
       now: () => NOW, settings: settingsRow(), tasks: [taskRow('t1')], accessToken: 'at', deleteEvent,
-      // A block mirrored to Google: the known out-of-scope bug leaves its event behind.
+      // A block mirrored to Google that ends after now: deleting the task removes its event too
+      // (owner decision 2026-11-27, B2c C5: upcoming and in-progress go, past ones stay).
       blocks: [blockRow('b1', { googleEventId: 'ev1', googleCalendarId: 'cal' })],
     });
 
@@ -315,7 +316,7 @@ describe('delete_task', () => {
     expect(await stored(built, 't1')).toBeNull();
     expect(built.emitted).toContainEqual({ type: 'task.changed', userId: 'u1', taskId: 't1', action: 'deleted' });
     expect(built.reconcileCalls).toHaveLength(1);
-    expect(deleteEvent).not.toHaveBeenCalled();
+    expect(deleteEvent.mock.calls).toEqual([['at', 'cal', 'ev1']]);
   });
 });
 

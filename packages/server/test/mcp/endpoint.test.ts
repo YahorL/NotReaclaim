@@ -6,6 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { NotFoundError } from '@notreclaim/db';
+import { GoogleApiError } from '@notreclaim/google';
 import type { FastifyInstance } from 'fastify';
 import { buildTestApp, tokenFor, TEST_MCP_PUBLIC_URL } from '../fakes.js';
 import { signTx } from '../../src/mcp/oauth/tx.js';
@@ -402,5 +403,23 @@ describe('defineTool', () => {
 
     const listed = await client.listTools();
     expect(listed.tools.find((t) => t.name === 'echo')).toMatchObject({ title: 'Echo', annotations });
+  });
+
+  it('a failed Google call (502) answers a generic line — never Google\'s body — and is logged at warn, like the HTTP error handler', async () => {
+    const failure = new GoogleApiError(500, '{"error":{"message":"private backend detail"}}');
+    const log = { error: vi.fn(), warn: vi.fn() };
+    const server = new McpServer({ name: 't', version: '0' });
+    defineTool(server, { app: { log } as unknown as FastifyInstance }, 'google', { title: 'G', description: 'x', inputSchema: {}, annotations }, async () => {
+      throw failure;
+    });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'c', version: '0' });
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+
+    expect(await client.callTool({ name: 'google', arguments: {} })).toEqual({
+      isError: true, content: [{ type: 'text', text: 'google_api_error: Google Calendar request failed (HTTP 500)' }],
+    });
+    expect(log.warn.mock.calls).toEqual([[{ err: failure }, 'Google Calendar request failed']]);
+    expect(log.error).not.toHaveBeenCalled();
   });
 });
