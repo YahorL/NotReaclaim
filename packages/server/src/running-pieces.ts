@@ -63,8 +63,9 @@ export async function endRunningPiecesUnderLock(
   now: number,
   isTarget: (b: ScheduledBlock) => boolean,
   token: PrefetchedToken | null,
+  removed?: ScheduledBlock[],
 ): Promise<number | 'needs-token'> {
-  return endRunningPieces(app, deps, userId, now, await runningTargets(deps, userId, now, isTarget), token);
+  return endRunningPieces(app, deps, userId, now, await runningTargets(deps, userId, now, isTarget), token, undefined, removed);
 }
 
 /**
@@ -96,6 +97,9 @@ export async function endRunningPieces(
   targets: ScheduledBlock[],
   token: PrefetchedToken | null,
   startedBlock?: { start: number; exact: boolean },
+  // Collects every row deleted here, so the caller can look for a lost insert's event after the
+  // lock (unadopted-events.ts).
+  removed?: ScheduledBlock[],
 ): Promise<number | 'needs-token'> {
   // What becomes of each piece: a new end, 'delete' (begun less than SHORT_PIECE_MS ago), or
   // 'keep' (a hand-placed block that Start may not shorten to nothing).
@@ -146,6 +150,7 @@ export async function endRunningPieces(
     } catch (err) {
       if (!(err instanceof NotFoundError)) throw err; // gone meanwhile (a cascade or drift): already done
     }
+    removed?.push(b);
   }
   return plan.length;
 }

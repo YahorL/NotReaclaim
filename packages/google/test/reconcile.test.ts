@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { planLocally } from '@notreclaim/core';
 import { reconcile } from '../src/reconcile.js';
+import { eventIdFor } from '../src/event-ids.js';
 import { GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleTimeoutError } from '../src/errors.js';
 import type { GoogleEventWrite } from '../src/client.js';
 import {
@@ -364,8 +365,9 @@ describe('reconcile: blocks planned locally before Google was linked (googleEven
     expect(store.all()).toHaveLength(1);
   });
 
-  it('removed: drops the row without calling Google delete on a null id', async () => {
+  it('removed: drops the row without calling Google delete on a null id (only the row-derived id is asked for, in case an insert landed)', async () => {
     const store = await plannedLocally([makeTask({ id: 't1' })]);
+    const rowId = store.all()[0]!.id;
     const client = new StrictIdGoogleClient();
     client.listQueue = [{ events: [] }];
     const deps = buildDeps({ store, tasks: [], client }); // the task is gone: its block is no longer desired
@@ -373,7 +375,9 @@ describe('reconcile: blocks planned locally before Google was linked (googleEven
     const result = await reconcile(deps, 'u1', NOW);
 
     expect(result).toMatchObject({ created: 0, updated: 0, deleted: 1 });
-    expect(client.deletedEvents).toHaveLength(0);
+    // Review A: a row with no stored id may still have an event its lost insert left under the
+    // row-derived id. Never a delete on `null`; one speculative delete of that id (404 = nothing).
+    expect(client.deletedEvents).toEqual([{ calendarId: 'cal-auto', googleEventId: eventIdFor('block', rowId) }]);
     expect(client.insertedEvents).toHaveLength(0);
     expect(store.all()).toHaveLength(0);
   });

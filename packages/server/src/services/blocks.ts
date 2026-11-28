@@ -1,6 +1,7 @@
 import { NotFoundError, type ScheduledBlock, type TaskWithSubtasks } from '@notreclaim/db';
 import type { AppDeps } from '../app.js';
 import { isOrphanOnUnpin, removeBlockAndEvent } from '../block-removal.js';
+import { removeUnadoptedEvents } from '../unadopted-events.js';
 import { dataChanged } from '../events.js';
 import { isMirrored, prefetchAccessToken, type PrefetchedToken } from '../google-writeback.js';
 import type { ServiceContext } from './context.js';
@@ -91,6 +92,8 @@ export async function updateBlock(
   const removes = (row: ScheduledBlock, data: BlockPatch) => data.pinned === false && isOrphanOnUnpin(row, now);
   const onFailure = { fields: { blockId: id }, message: 'google write-back failed: unpinned block event not removed remotely' };
 
+  // The row an unpin removed (for its possible unadopted event, after the lock).
+  const removedRow: { row?: ScheduledBlock } = {};
   const attempt = (token: PrefetchedToken | null) => deps.withUserLock(userId, async (): Promise<UpdateBlockResult | 'needs-token'> => {
     if (blind) return { kind: 'updated', block: await deps.repos.scheduledBlocks.update(userId, id, blind) };
     const row = await deps.repos.scheduledBlocks.findById(userId, id);
@@ -99,6 +102,7 @@ export async function updateBlock(
     if (removes(row, data)) {
       if (isMirrored(row) && !token) return 'needs-token';
       await removeBlockAndEvent(app, deps, userId, row, token, onFailure);
+      removedRow.row = row;
       return { kind: 'removed', id: row.id };
     }
     return { kind: 'updated', block: await deps.repos.scheduledBlocks.update(userId, row.id, data) };
@@ -119,6 +123,8 @@ export async function updateBlock(
   // Mirrored by a replan while this waited, with no token fetched: come back once with one.
   if (result === 'needs-token') result = await attempt(await prefetchAccessToken(deps, userId));
   if (result === 'needs-token') throw new Error('unreachable: a token was passed');
+  // A removed row with no id: the event a lost insert may have left (unadopted-events.ts).
+  if (removedRow.row) await removeUnadoptedEvents(app, deps, userId, [removedRow.row], now);
   announceBlockWrite(deps, userId);
   const replan = ctx.afterMutation(userId);
   return { result, replan };

@@ -3,6 +3,7 @@ import type { ScheduledBlock } from '@notreclaim/db';
 import { GoogleApiError } from '@notreclaim/google';
 import type { AppDeps } from './app.js';
 import { isMirrored, prefetchAccessToken } from './google-writeback.js';
+import { removeUnadoptedEvents } from './unadopted-events.js';
 
 /** Upper bound for "every row from now on": a plain ISO year the database stores as is. */
 const END_OF_TIME = new Date('9999-12-31T23:59:59.999Z');
@@ -31,23 +32,26 @@ const END_OF_TIME = new Date('9999-12-31T23:59:59.999Z');
  */
 export async function deleteWithMirroredEvents<T>(
   app: FastifyInstance,
-  deps: Pick<AppDeps, 'google' | 'now' | 'withUserLock'> & { repos: Pick<AppDeps['repos'], 'scheduledBlocks'> },
+  deps: Pick<AppDeps, 'google' | 'now' | 'withUserLock'> & { repos: Pick<AppDeps['repos'], 'scheduledBlocks' | 'users'> },
   userId: string,
   owns: (block: ScheduledBlock) => boolean,
   deleteOwners: () => Promise<T>,
   logFields: Record<string, unknown>,
 ): Promise<T> {
-  const { result, events } = await deps.withUserLock(userId, async () => {
+  const from = new Date(deps.now());
+  const { result, events, unmirrored } = await deps.withUserLock(userId, async () => {
     // Rows overlapping [now, ∞): exactly the blocks that end after now. One `now` for both
     // reads, so a row that merely ends meanwhile is never taken for a deleted one.
-    const from = new Date(deps.now());
     const upcoming = () => deps.repos.scheduledBlocks.listByUserInRange(userId, from, END_OF_TIME);
-    const captured = (await upcoming()).filter((b) => owns(b) && isMirrored(b));
+    const captured = (await upcoming()).filter(owns);
     const result = await deleteOwners();
-    if (captured.length === 0) return { result, events: [] };
+    if (captured.length === 0) return { result, events: [], unmirrored: [] };
     const remaining = new Set((await upcoming()).map((b) => b.id));
-    return { result, events: captured.filter((b) => !remaining.has(b.id)) };
+    const gone = captured.filter((b) => !remaining.has(b.id));
+    return { result, events: gone.filter(isMirrored), unmirrored: gone.filter((b) => !isMirrored(b)) };
   });
+  // Rows with no id: the event a lost insert may have left under each one's derived id.
+  await removeUnadoptedEvents(app, deps, userId, unmirrored, from.getTime());
   if (events.length === 0) return result;
 
   const warnLeft = (err: unknown, left: number) => app.log.warn(

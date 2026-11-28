@@ -203,6 +203,9 @@ describe('reconcile: a lost calendar × Started, frozen, past and beyond-horizon
     const ids = Object.fromEntries(after.map((b) => [b.id, b.googleEventId]));
     expect(ids).toEqual({ run: eventIdFor('block', 'run'), frozen: null, far: null, past: null });
     expect(client.liveEvents('cal-auto').map((e) => e.id)).toEqual([eventIdFor('block', 'run')]);
+    // Clearing ids never turns into bulk deletes of derived ids against the NEW calendar: no row
+    // here is swept (pinned, frozen, past), so no delete at all (Review A bound).
+    expect(client.deletedEvents).toEqual([]);
 
     const next = await reconcile(deps, 'u1', NOW);
     expect(next.removed).toBe(0);

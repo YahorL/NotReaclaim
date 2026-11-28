@@ -139,3 +139,37 @@ describe('reconcile: a lost id write never duplicates the event', () => {
     });
   });
 });
+
+describe('reconcile: a row whose insert landed but was never adopted is removed WITH that event (Review A)', () => {
+  it('the task is completed before the next cycle adopts the event: the sweep removes the derived event too — no orphan', async () => {
+    const { blocks, client, deps, failNextIdWrite } = world([]);
+    failNextIdWrite();
+    await expect(reconcile(deps, 'u1', NOW)).rejects.toThrow('Connection reset');
+    const [row] = blocks.all();
+    expect(row!.googleEventId).toBeNull();
+    expect(client.liveEvents('cal-auto').map((e) => e.id)).toEqual([eventIdFor('block', row!.id)]);
+
+    // The task leaves the plan: its row is stale and swept.
+    const res = await reconcile({ ...deps, schedulingRepos: fakeSchedulingRepos({ settings: makeSettings(), tasks: [], blockStore: blocks }) }, 'u1', NOW);
+
+    expect(res).toMatchObject({ deleted: 1 });
+    expect(blocks.all()).toEqual([]);
+    expect(client.liveEvents('cal-auto')).toEqual([]);
+  });
+
+  it('a mirrored sibling keeps its own event: the derived id is the swept row\'s alone', async () => {
+    const { blocks, client, deps, failNextIdWrite } = world([]);
+    await reconcile(deps, 'u1', NOW); // t1 mirrored under its row's id
+    const [kept] = blocks.all();
+    const tasks2 = [makeTask({ id: 't1' }), makeTask({ id: 't2', dueBy: new Date('2026-01-05T17:00:00.000Z') })];
+    failNextIdWrite();
+    await expect(reconcile({ ...deps, schedulingRepos: fakeSchedulingRepos({ settings: makeSettings(), tasks: tasks2, blockStore: blocks }) }, 'u1', NOW)).rejects.toThrow('Connection reset');
+    const lost = blocks.all().find((b) => b.id !== kept!.id)!;
+    expect(lost.googleEventId).toBeNull();
+
+    await reconcile(deps, 'u1', NOW); // t2 dropped again: its row swept
+
+    expect(blocks.all().map((b) => b.id)).toEqual([kept!.id]);
+    expect(client.liveEvents('cal-auto').map((e) => e.id)).toEqual([eventIdFor('block', kept!.id)]);
+  });
+});

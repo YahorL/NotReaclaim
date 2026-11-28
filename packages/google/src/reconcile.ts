@@ -186,6 +186,11 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
     delete: async (existing) => {
       if (existing.googleEventId) await deps.client.deleteEvent(accessToken, calendarId, existing.googleEventId);
     },
+    // A row with no stored id whose insert under its derived id may have landed (apply calls this
+    // only before removing such a row). The client treats 404/410 as done: usually nothing is there.
+    deleteUnmirrored: async (existing) => {
+      await deps.client.deleteEvent(accessToken, calendarId, eventIdFor('block', existing.id));
+    },
   };
 
   // Compute reads the blocks and apply writes from that read (with a Google call before most

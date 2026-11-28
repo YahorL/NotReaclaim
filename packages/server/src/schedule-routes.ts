@@ -4,6 +4,7 @@ import { NotFoundError, type ScheduledBlock, type UpdateScheduledBlockInput } fr
 import type { AppDeps, AfterMutation } from './app.js';
 import { isMirrored, prefetchAccessToken, type PrefetchedToken } from './google-writeback.js';
 import { removeBlockAndEvent } from './block-removal.js';
+import { removeUnadoptedEvents } from './unadopted-events.js';
 import { discardUnstartedPastBlocks } from './manual-sweep.js';
 import { deletedOnStart, endRunningPieces, runningTargets, SHORT_PIECE_MS } from './running-pieces.js';
 import { resolveRange } from './range.js';
@@ -133,6 +134,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     // it runs in automatic tracking, so the one the user moves on from must end ("Start next").
     // Used in automatic tracking only.
     const others = (b: ScheduledBlock) => b.id !== id;
+    // Every piece this Start deleted (filled under the lock, looked at after it).
+    const removedPieces: ScheduledBlock[] = [];
     const attempt = (token: PrefetchedToken | null) => deps.withUserLock(userId, async () => {
       const row = await deps.repos.scheduledBlocks.findById(userId, id);
       if (!row) throw new NotFoundError(`ScheduledBlock ${id} not found`);
@@ -163,7 +166,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
         const exact = exactPatch?.startsAt != null;
         if (exact) patch = exactPatch!;
         const started = { start: (patch.startsAt ?? row.startsAt).getTime(), exact };
-        const ended = await endRunningPieces(app, deps, userId, now, targets, token, started);
+        const ended = await endRunningPieces(app, deps, userId, now, targets, token, started, removedPieces);
         if (ended === 'needs-token') return 'needs-token' as const;
       }
       return deps.repos.scheduledBlocks.update(userId, row.id, patch);
@@ -172,6 +175,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     // A piece to delete got a Google event while this waited: come back once with a token.
     if (block === 'needs-token') block = await attempt(await prefetchAccessToken(deps, userId));
     if (block === 'needs-token') throw new Error('unreachable: a token was passed');
+    // A deleted piece with no id: the event a lost insert may have left (unadopted-events.ts).
+    await removeUnadoptedEvents(app, deps, userId, removedPieces, now);
     if (!block) return reply.code(400).send({ code: 'bad_request', message: 'Only task blocks can be started' });
     announceBlockWrite(userId);
     afterMutation(userId);
@@ -204,6 +209,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     const onFailure = { fields: { blockId: id }, message: 'google write-back failed: block event not removed remotely' };
     // Whether the row this request deleted was a Started block (read under the lock).
     let deletedStarted = false;
+    // The row as this request deleted it (for its possible unadopted event, after the lock).
+    const deleted: { row?: ScheduledBlock } = {};
 
     const deleteUnderLock = (token: PrefetchedToken | null) => deps.withUserLock(userId, async () => {
       const row = await deps.repos.scheduledBlocks.findById(userId, id);
@@ -216,11 +223,14 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       deletedStarted = row.startedAt != null;
       // Drift (which runs outside the lock) removing it after the read above still counts as deleted.
       await removeBlockAndEvent(app, deps, userId, row, token, onFailure);
+      deleted.row = row;
       return 'done';
     });
 
     const first = await deleteUnderLock(isMirrored(peek) ? await prefetchAccessToken(deps, userId) : null);
     if (first === 'needs-token') await deleteUnderLock(await prefetchAccessToken(deps, userId));
+    // A row with no id: the event a lost insert may have left under its derived id (unadopted-events.ts).
+    if (deleted.row) await removeUnadoptedEvents(app, deps, userId, [deleted.row], deps.now());
     // Tell the other tabs; no replan (there are no replan counts to report) unless a Started
     // block went, see above.
     announceBlockWrite(userId);

@@ -6,6 +6,7 @@ import { NotFoundError, type CategoryRepository, type ScheduledBlock, type Setti
 import { prefetchAccessToken, type PrefetchedToken } from '../google-writeback.js';
 import { endRunningPiecesUnderLock } from '../running-pieces.js';
 import { deleteWithMirroredEvents } from '../owner-delete.js';
+import { removeUnadoptedEvents } from '../unadopted-events.js';
 import type { AppDeps } from '../app.js';
 import { dataChanged } from '../events.js';
 import { CHUNK_ORDER, type createTaskSchema, type updateTaskSchema } from '../schemas.js';
@@ -45,13 +46,15 @@ async function endTaskRunningPieces(
 ): Promise<number> {
   const targetFor = (settings: Settings | null) => (b: ScheduledBlock) =>
     b.taskId === taskId && (b.pinned || (settings != null && isFrozenTaskRow(b, now, settings)));
+  const removed: ScheduledBlock[] = [];
   const attempt = (token: PrefetchedToken | null) => deps.withUserLock(userId, async () =>
-    endRunningPiecesUnderLock(app, deps, userId, now, targetFor(await deps.repos.settings.getByUserId(userId)), token));
-  const first = await attempt(null);
-  if (first !== 'needs-token') return first;
+    endRunningPiecesUnderLock(app, deps, userId, now, targetFor(await deps.repos.settings.getByUserId(userId)), token, removed));
+  let changed = await attempt(null);
   // A piece to delete got a Google event while this waited: come back once with a token.
-  const second = await attempt(await prefetchAccessToken(deps, userId));
-  return second === 'needs-token' ? 0 : second; // unreachable: a token was passed
+  if (changed === 'needs-token') changed = await attempt(await prefetchAccessToken(deps, userId));
+  // A deleted piece with no id: the event a lost insert may have left (unadopted-events.ts).
+  await removeUnadoptedEvents(app, deps, userId, removed, now);
+  return changed === 'needs-token' ? 0 : changed; // unreachable: a token was passed
 }
 
 /** Each task with the time spent on it so far. A read only: it never purges. */

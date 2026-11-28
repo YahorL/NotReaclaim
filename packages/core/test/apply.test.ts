@@ -1727,3 +1727,80 @@ describe('applyDesiredSchedule: the unpin-zombie sweep never takes a Started row
     expect(mirror.delete).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * Review A (MEDIUM): an un-mirrored row whose insert DID land (the reply or the id write was
+ * lost) and that is swept before a later cycle adopts that event would leave the event in the
+ * calendar for good — nothing references the row-derived id any more. So sweeping a row with no
+ * stored event id that has not ended also asks the mirror to remove the event an insert under
+ * its own derived id may have left (`deleteUnmirrored`; "not there" is no error). It is an
+ * external call like any other (isolated per row, transient ones count toward the circuit,
+ * skipped once it is open) — but speculative, so its failure never keeps the row: it is reported
+ * as an 'orphan', like a compensating delete.
+ */
+describe('applyDesiredSchedule: sweeping a row with no event id also removes a lost insert\'s event', () => {
+  const at = (hh: number) => ({
+    startsAt: new Date(`2026-01-05T${String(hh).padStart(2, '0')}:00:00.000Z`),
+    endsAt: new Date(`2026-01-05T${String(hh).padStart(2, '0')}:30:00.000Z`),
+  });
+  const stale = (id: string, hh: number, over: Partial<DbScheduledBlock> = {}) =>
+    dbBlock({ id, taskId: id, engineKey: `task:${id}:0`, ...at(hh), ...over });
+  class Answer extends Error { constructor(readonly status: number) { super(`google ${status}`); } }
+  const isRowScoped = (e: unknown) => e instanceof Answer;
+  const isTransient = (e: unknown) => e instanceof Answer && e.status >= 500;
+  const mirrorWith = (unmirrored: (row: DbScheduledBlock) => Promise<void>) => ({
+    create: vi.fn(async () => ({ googleEventId: 'g-x', googleCalendarId: 'cal1' })),
+    update: vi.fn(async () => undefined),
+    delete: vi.fn(async (_row: DbScheduledBlock) => undefined),
+    deleteUnmirrored: vi.fn(async (row: DbScheduledBlock) => unmirrored(row)),
+  });
+  const opts = (mirror: ScheduleMirror, extra = {}) => ({ now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, isRowScoped, isTransient, ...extra });
+
+  it('a swept row with no event id: deleteUnmirrored runs for it (a "not there" answer is no failure), then the row goes', async () => {
+    const repo = fakeRepo([stale('a', 13), stale('m', 14, { googleEventId: 'g-m', googleCalendarId: 'cal1' })]);
+    const mirror = mirrorWith(async () => undefined);
+    const reports: unknown[] = [];
+    const res = await applyDesiredSchedule(repo, 'u1', desired([]), opts(mirror, { onRowFailure: (f: unknown) => reports.push(f) }));
+    expect(res).toMatchObject({ deleted: 2 });
+    expect(res).not.toHaveProperty('deleteFailed');
+    expect(mirror.deleteUnmirrored.mock.calls.map(([r]) => r.id)).toEqual(['a']); // the mirrored one goes through delete
+    expect(mirror.delete.mock.calls.map(([r]) => r.id)).toEqual(['a', 'm']);
+    expect(reports).toEqual([]);
+    expect(repo.rows()).toEqual([]);
+  });
+
+  it('its failure never keeps the row: reported as an orphan, not counted; row-scoped ones are isolated', async () => {
+    const repo = fakeRepo([stale('a', 13), stale('b', 14)]);
+    const refused = new Answer(403);
+    const mirror = mirrorWith(async (row) => { if (row.id === 'a') throw refused; });
+    const reports: unknown[] = [];
+    const res = await applyDesiredSchedule(repo, 'u1', desired([]), opts(mirror, { onRowFailure: (f: unknown) => reports.push(f) }));
+    expect(res).toMatchObject({ deleted: 2 });
+    expect(res).not.toHaveProperty('deleteFailed');
+    expect(reports).toEqual([{ kind: 'orphan', blockId: 'a', engineKey: 'task:a:0', error: refused }]);
+  });
+
+  it('transient failures count toward the circuit; once open the call is skipped (not reported) and the rows still go', async () => {
+    const repo = fakeRepo([stale('a', 13), stale('b', 14), stale('c', 15), stale('d', 16)]);
+    const mirror = mirrorWith(async () => { throw new Answer(503); });
+    const reports: Array<{ kind: string }> = [];
+    const res = await applyDesiredSchedule(repo, 'u1', desired([]), opts(mirror, { onRowFailure: (f: { kind: string }) => reports.push(f) }));
+    expect(mirror.deleteUnmirrored).toHaveBeenCalledTimes(3); // the fourth is skipped
+    expect(res).toMatchObject({ deleted: 4 });
+    expect(reports.map((r) => r.kind)).toEqual(['orphan', 'orphan', 'circuit-open', 'orphan']);
+  });
+
+  it('a call with no answer at all aborts the apply, like any other external call (the row is kept)', async () => {
+    const repo = fakeRepo([stale('a', 13)]);
+    const down = new TypeError('fetch failed');
+    const mirror = mirrorWith(async () => { throw down; });
+    await expect(applyDesiredSchedule(repo, 'u1', desired([]), opts(mirror))).rejects.toBe(down);
+    expect(repo.rows().map((r) => r.id)).toEqual(['a']);
+  });
+
+  it('a mirror without deleteUnmirrored (or no mirror: a local plan) makes no such call', async () => {
+    const repo = fakeRepo([stale('a', 13)]);
+    const res = await applyDesiredSchedule(repo, 'u1', desired([]), { now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null });
+    expect(res).toMatchObject({ deleted: 1 });
+  });
+});

@@ -30,6 +30,12 @@ export interface ScheduleMirror {
   update(block: EngineScheduledBlock, existing: DbScheduledBlock): Promise<MirrorIds | undefined>;
   /** Remove a row's event. A row with no googleEventId has none: that call is a no-op (no external call). */
   delete(existing: DbScheduledBlock): Promise<void>;
+  /**
+   * Remove the event a lost insert may have left for a row that holds NO event id (the insert
+   * under the row-derived id landed, its reply or id write did not). Optional; "no such event" is
+   * no error. Only the row itself could ever have used that id, so no live row's event is touched.
+   */
+  deleteUnmirrored?(existing: DbScheduledBlock): Promise<void>;
 }
 
 export type BlocksRepo = Pick<ScheduledBlockRepository, 'listByUserInRange' | 'create' | 'update' | 'delete'>;
@@ -225,6 +231,23 @@ export async function applyDesiredSchedule(
   };
   const reportOrphan = (row: DbScheduledBlock | null, engineKey: string | null) =>
     (err: unknown) => report('orphan', row, engineKey, err);
+  /**
+   * Before a row with NO event id that has not ended is removed: the event an insert under its
+   * derived id may have left (reply or id write lost, not yet adopted) would otherwise stay in the
+   * calendar for good, and show twice once the block is planned again. An external call like any
+   * other (isolated, transient ones counted, skipped once the circuit is open; a call with no
+   * answer aborts), but speculative — usually nothing is there — so a failure never keeps the row:
+   * it is reported as an 'orphan', like a compensating delete. Ended rows are never swept.
+   */
+  const removeUnadoptedEvent = async (row: DbScheduledBlock): Promise<void> => {
+    if (!mirror?.deleteUnmirrored || row.googleEventId || row.endsAt.getTime() <= now) return;
+    try {
+      await mirror.deleteUnmirrored(row);
+    } catch (err) {
+      skipIfRowScoped(err);
+      report('orphan', row, row.engineKey, err);
+    }
+  };
   /**
    * A new block. App first (owner decision 2026-11-27): its row is saved BEFORE its Google
    * insert, unmirrored, then attached exactly like a row planned before Google was linked. So
@@ -430,6 +453,7 @@ export async function applyDesiredSchedule(
     try {
       // Google first: a failed event delete keeps the row, so the next cycle retries both.
       await mirror?.delete(block);
+      await removeUnadoptedEvent(block);
       await scheduledBlocks.delete(userId, block.id);
       deleted += 1;
     } catch (err) {
@@ -601,6 +625,7 @@ function guardedMirror(mirror: ScheduleMirror, circuit: { isOpen: () => boolean;
     update: (block, existing) => call(() => mirror.update(block, existing)),
     // Falsiness, exactly like reconcile's mirror (`if (existing.googleEventId) deleteEvent…`).
     delete: (existing) => (!existing.googleEventId ? mirror.delete(existing) : call(() => mirror.delete(existing))),
+    ...(mirror.deleteUnmirrored ? { deleteUnmirrored: (existing: DbScheduledBlock) => call(() => mirror.deleteUnmirrored!(existing)) } : {}),
   };
 }
 
