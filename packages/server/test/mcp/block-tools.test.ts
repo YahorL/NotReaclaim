@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { ScheduledBlock, Settings, Task } from '@notreclaim/db';
+import { planLocally } from '@notreclaim/core';
+import { makeReplan } from '../../src/replan-router.js';
 import type { WithUserLock } from '../../src/user-lock.js';
 import { buildTestApp, toolContext, type TestAppOptions } from '../fakes.js';
 import { lockProbe } from '../helpers/lock-probe.js';
@@ -309,6 +311,44 @@ describe('unpin_block', () => {
 
     expect(dataChanged(h.emitted)).toEqual([SCHEDULE_AND_TASKS, SCHEDULE_AND_TASKS]);
     expect(h.reconcileCalls).toHaveLength(2);
+  });
+
+  it('unpin_block (removed) on a task held by a running Started block: its time is planned again only once that block ends', async () => {
+    // Core's hold (assemble.ts heldTaskIds): while a Started block runs or lies ahead, the task
+    // gets no more than its un-pinned pieces already planned ahead — a removed hand-placed block
+    // was coverage, never "planned ahead", so its hour waits for the block-end replan.
+    let clock = NOW;
+    let built!: ReturnType<typeof app>;
+    const inner = makeReplan({
+      reconcile: async () => { throw new Error('not connected'); },
+      planLocally: (userId, now, report) => planLocally({
+        settings: built.settings, calendarEvents: built.calendarEvents, tasks: built.deps.repos.tasks,
+        habits: { listByUser: async () => [] }, scheduledBlocks: built.scheduledBlocks, categories: { listByUser: async () => [] },
+      }, built.scheduledBlocks, userId, now, undefined, report),
+      isConnected: async () => false,
+    });
+    built = app({
+      now: () => clock,
+      replan: inner,
+      blocks: [
+        // Started at 09:30 today, running until 10:30 (keyed: it was an auto piece).
+        blockRow('s', { pinned: true, startedAt: ny('2026-11-27', '09:30'), startsAt: ny('2026-11-27', '09:30'), endsAt: ny('2026-11-27', '10:30') }),
+        blockRow('hand', { pinned: true, engineKey: null, startsAt: ny('2026-11-30', '09:00'), endsAt: ny('2026-11-30', '10:00') }),
+      ],
+    });
+    const h = built;
+
+    const removed = await unpinBlockTool(h.ctx, { blockId: 'hand' });
+    expect(removed.mode).toBe('removed');
+    expect(removed.placement.replanned).toBe(true);
+    expect((await h.allBlocks()).map((b) => b.id)).toEqual(['s']); // held: nothing re-placed yet
+
+    clock = ny('2026-11-27', '10:31').getTime(); // the Started block has ended (the wake-up's replan)
+    await h.deps.replan('u1', clock);
+    const after = (await h.allBlocks()).filter((b) => b.id !== 's');
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ taskId: 't1', pinned: false, startedAt: null });
+    expect(after[0]!.endsAt.getTime() - after[0]!.startsAt.getTime()).toBe(HOUR);
   });
 
   it('unpin_block: an unkeyed block that has begun stays (mode unpinned): it is tracked history', async () => {

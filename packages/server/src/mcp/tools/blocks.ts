@@ -161,7 +161,9 @@ export async function moveBlockTool(
 /**
  * `PATCH /schedule/:id {pinned: false}`: hands the block back to auto-scheduling. A block placed by
  * hand that has not begun is removed (with its Google event) and the replan re-places its time
- * (`mode: 'removed'`); any other is unpinned (`mode: 'unpinned'`), and the replan may move it or,
+ * (`mode: 'removed'`) — but while a Started block of the same task runs or lies ahead the task is
+ * held (core assemble.ts), so that time is placed only by the replan once that block ends
+ * (block-end-wake.ts); any other is unpinned (`mode: 'unpinned'`), and the replan may move it or,
  * with manual tracking (`requireStartToTrack`), clear a begun one that was never Started. Task
  * blocks only; a Started block is rejected (it is the user's tracked work).
  */
@@ -236,7 +238,8 @@ export function registerBlockTools(server: McpServer, ctx: ToolContext): void {
     title: 'Unpin a task block',
     description:
       'Hand a pinned task block back to auto-scheduling. mode removed: the block was placed by hand and had not begun, so it is ' +
-      'gone and NotReclaim schedules that time again; mode unpinned: the block is unpinned and NotReclaim may move it, or ' +
+      'gone and NotReclaim schedules that time again (if another block of the task was started and has not ended yet, only once it ' +
+      'ends); mode unpinned: the block is unpinned and NotReclaim may move it, or ' +
       '(when the user tracks time only for started blocks) clear it. ' +
       'Task blocks only; a started block cannot be unpinned. ' +
       `Answers with the mode and the task's ${PLACEMENT_NOTE}`,
