@@ -69,6 +69,15 @@ export function createTaskRepository(prisma: PrismaClient) {
       return deleteOwned(`Task ${id} not found for user`, () => prisma.task.deleteMany({ where: { id, userId } }));
     },
 
+    /** Ids of the user's tasks completed before `cutoff` (what purgeCompletedBefore would delete): ids only. */
+    async listCompletedIdsBefore(userId: string, cutoff: Date): Promise<string[]> {
+      const rows = await prisma.task.findMany({
+        where: { userId, status: 'completed', completedAt: { not: null, lt: cutoff } },
+        select: { id: true },
+      });
+      return rows.map((r) => r.id);
+    },
+
     async purgeCompletedBefore(userId: string, cutoff: Date): Promise<number> {
       const result = await prisma.task.deleteMany({
         where: {

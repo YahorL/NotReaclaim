@@ -26,8 +26,7 @@ export function registerTaskRoutes(app: FastifyInstance, deps: AppDeps, afterMut
     // Google events with them, like DELETE /tasks/:id), and a plain list must not queue behind
     // a running replan to find nothing. The cutoff is fixed, so the purge can only remove a
     // subset of what the peek saw (a task completed meanwhile is far newer than the cutoff).
-    const purgeable = new Set((await deps.repos.tasks.listByUser(userId, { status: 'completed' }))
-      .filter((t) => t.completedAt != null && t.completedAt < cutoff).map((t) => t.id));
+    const purgeable = new Set(await deps.repos.tasks.listCompletedIdsBefore(userId, cutoff));
     // Announce only a purge that removed something, so the refetch it triggers can't loop.
     // Purged tasks cascade-delete their blocks, so the schedule changes too.
     if (purgeable.size > 0 && (await deleteWithMirroredEvents(

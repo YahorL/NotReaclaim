@@ -174,3 +174,21 @@ describe('TaskRepository', () => {
     expect(updated.title).toBe('Owned 2');
   });
 });
+
+describe('TaskRepository.listCompletedIdsBefore (the GET /tasks purge peek)', () => {
+  it('ids only, of this user\'s tasks completed before the cutoff', async () => {
+    const user = await users.create({ email: 'peek@example.com' });
+    const other = await users.create({ email: 'peek-other@example.com' });
+    const cutoff = new Date('2026-05-01T00:00:00.000Z');
+    const make = async (userId: string, title: string, status: 'completed' | 'pending', completedAt: Date | null) => {
+      const t = await repo.create(userId, taskInput({ title }));
+      await repo.update(userId, t.id, { status, completedAt });
+      return t.id;
+    };
+    const old = await make(user.id, 'old', 'completed', new Date('2026-04-01T00:00:00.000Z'));
+    await make(user.id, 'recent', 'completed', new Date('2026-05-15T00:00:00.000Z'));
+    await make(user.id, 'pending-old', 'pending', new Date('2026-04-01T00:00:00.000Z'));
+    await make(other.id, 'other-old', 'completed', new Date('2026-04-01T00:00:00.000Z'));
+    expect(await repo.listCompletedIdsBefore(user.id, cutoff)).toEqual([old]);
+  });
+});

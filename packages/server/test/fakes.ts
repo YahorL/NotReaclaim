@@ -54,6 +54,9 @@ export function fakeTaskRepo(seed: Task[] = [], onDeleted: OnDeleted = () => {})
       if (rows.length === before) throw new NotFoundError(`Task ${id}`);
       onDeleted(userId, [id]);
     },
+    async listCompletedIdsBefore(userId: string, cutoff: Date): Promise<string[]> {
+      return rows.filter((r) => r.userId === userId && r.status === 'completed' && r.completedAt != null && r.completedAt < cutoff).map((r) => r.id);
+    },
     async purgeCompletedBefore(userId: string, cutoff: Date): Promise<number> {
       const purged = rows.filter((r) => (
         r.userId === userId &&

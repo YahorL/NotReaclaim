@@ -332,6 +332,15 @@ describe('GET /tasks purge of tasks completed over 30 days ago', () => {
     expect(await h.rowIds()).toEqual(['b1']);
   });
 
+  it('the peek reads ids only (Review B): never every completed task with its subtasks', async () => {
+    const h = harness({ tasks: [task({ status: 'completed', completedAt: RECENT })] });
+    const listByUser = vi.spyOn(h.tasks, 'listByUser');
+    const peek = vi.spyOn(h.tasks, 'listCompletedIdsBefore');
+    expect((await h.send('GET', '/tasks')).statusCode).toBe(200);
+    expect(peek).toHaveBeenCalledWith('u1', new Date(h.FIXED_NOW - 30 * 24 * 60 * 60 * 1000));
+    expect(listByUser.mock.calls.filter(([, opts]) => (opts as { status?: string } | undefined)?.status === 'completed')).toEqual([]);
+  });
+
   it('nothing to purge: no purge, no lock, no token', async () => {
     // GET /tasks must not queue behind a running replan just to find nothing to purge.
     const h = harness({ tasks: [task({ status: 'completed', completedAt: RECENT })], blocks: [mirrored('b', { pinned: true })] });
