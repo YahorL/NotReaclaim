@@ -97,3 +97,109 @@ export function placeItem(
 
   return { placements, free: remainingFree, unplaced };
 }
+
+/**
+ * True when `ms` of work can be cut into pieces that are each within [min, max] (0 trivially
+ * can). The fewest pieces that respect max is `ceil(ms / max)`; that count is the best chance
+ * for min too, so it decides.
+ */
+export function isCuttable(ms: number, minChunkMs: number, maxChunkMs: number): boolean {
+  return ms === 0 || (ms > 0 && Math.ceil(ms / maxChunkMs) * minChunkMs <= ms);
+}
+
+/**
+ * The largest legal shortened piece for `slot` (0 = none): it starts at the slot's start moved
+ * up to the 5-minute grid, its length is a 5-minute multiple, it is at least `minChunkMs` and
+ * shorter than `target`, it ends by both the slot's end and the deadline, and it leaves a rest
+ * that can still be cut into [min, max] pieces (`isCuttable`). "Leave at least min" alone is not
+ * enough when min > max / 2: with 45/60, a 75-minute rest cannot be cut legally.
+ */
+function shortenedPieceMs(
+  slot: Interval, target: number, rest: number, minChunkMs: number, maxChunkMs: number, deadline: number,
+): number {
+  const start = Math.ceil(slot.start / GRID_MS) * GRID_MS;
+  let p = Math.floor(Math.min(Math.min(slot.end, deadline) - start, target - 1) / GRID_MS) * GRID_MS;
+  for (; p > 0 && p >= minChunkMs; p -= GRID_MS) {
+    if (isCuttable(rest - p, minChunkMs, maxChunkMs)) return p;
+  }
+  return 0;
+}
+
+/**
+ * "Fill short gaps" placement for one task's remaining `durationMs`.
+ *
+ * Pieces are today's even split (`splitDuration`) placed earliest-first with `placeItem`'s exact
+ * fit and grid rule — until a candidate slot comes BEFORE any slot the next piece fits in full and
+ * can hold a legal shortened piece (`shortenedPieceMs`). That shorter piece is placed there and
+ * the rest is split evenly again, exactly as a fresh task of that size would be. So:
+ *   - nothing shortened → the very same placements as `placeItem(splitDuration(...))`;
+ *   - a replan after a piece is done (or Started) cuts the rest just as this run did: the even
+ *     split is self-similar, so later pieces never change when an earlier one begins (owner
+ *     decision 2026-11-28, "equal parts" — a greedy re-cut changed them at every hand-over).
+ *
+ * A task that cannot be cut into [min, max] pieces at all ("min wins", or less than min in total)
+ * is never shortened. Slots starting at or before `protectUntil` (the gap that starts at "now",
+ * manual tracking) take full pieces only. The buffer is reserved around each piece exactly as in
+ * `placeItem`; the fit never consults it.
+ */
+export function placeTaskPieces(
+  free: Interval[],
+  durationMs: number,
+  minChunkMs: number,
+  maxChunkMs: number,
+  deadline: number,
+  candidateWindows?: Interval[],
+  gapMs = 0,
+  protectUntil?: number,
+): PlaceItemResult {
+  let queue = splitDuration(durationMs, maxChunkMs, minChunkMs);
+  if (!(durationMs >= minChunkMs && isCuttable(durationMs, minChunkMs, maxChunkMs))) {
+    return placeItem(free, queue, deadline, candidateWindows, gapMs);
+  }
+
+  let remainingFree = mergeIntervals(free);
+  const placements: Placement[] = [];
+  const unplaced: number[] = [];
+
+  while (queue.length > 0) {
+    const target = queue[0]!;
+    const rest = queue.reduce((a, b) => a + b, 0);
+    const candidates = candidateWindows
+      ? intersectIntervals(remainingFree, candidateWindows)
+      : remainingFree;
+
+    let placement: Placement | undefined;
+    let shortened = 0;
+    for (const s of candidates) {
+      if (s.end - s.start >= target && s.start + target <= deadline) {
+        // placeItem's rule, verbatim: aligned when the piece still fits, raw start otherwise.
+        const aligned = Math.ceil(s.start / GRID_MS) * GRID_MS;
+        const start = aligned + target <= s.end && aligned + target <= deadline ? aligned : s.start;
+        placement = { start, end: start + target };
+        break;
+      }
+      if (protectUntil !== undefined && s.start <= protectUntil) continue;
+      const p = shortenedPieceMs(s, target, rest, minChunkMs, maxChunkMs, deadline);
+      if (p > 0) {
+        const start = Math.ceil(s.start / GRID_MS) * GRID_MS;
+        placement = { start, end: start + p };
+        shortened = p;
+        break;
+      }
+    }
+
+    if (!placement) {
+      unplaced.push(target);
+      queue = queue.slice(1);
+      continue;
+    }
+
+    placements.push(placement);
+    remainingFree = subtractIntervals(remainingFree, [
+      { start: placement.start - gapMs, end: placement.end + gapMs },
+    ]);
+    queue = shortened > 0 ? splitDuration(rest - shortened, maxChunkMs, minChunkMs) : queue.slice(1);
+  }
+
+  return { placements, free: remainingFree, unplaced };
+}

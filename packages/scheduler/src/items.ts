@@ -6,7 +6,7 @@ import type {
   UnscheduledItem,
 } from './types.js';
 import { intersectIntervals, mergeIntervals, subtractIntervals } from './intervals.js';
-import { placeItem, splitDuration } from './placement.js';
+import { placeItem, placeTaskPieces, splitDuration } from './placement.js';
 
 export interface ScheduleItemResult {
   blocks: ScheduledBlock[];
@@ -14,13 +14,41 @@ export interface ScheduleItemResult {
   unscheduled: UnscheduledItem[];
 }
 
-/** Split a task into chunks and place them before its due date. */
-export function scheduleTask(free: Interval[], task: FlexibleTask, gapMs = 0): ScheduleItemResult {
-  const chunkSizes = splitDuration(task.durationMs, task.maxChunkMs, task.minChunkMs);
-  const result = placeItem(free, chunkSizes, task.dueBy, task.allowedWindows, gapMs);
+/** How `scheduleTask` cuts a task; absent = today's even split, no piece ever shortened. */
+export interface TaskPlacementOptions {
+  /** Shorten a piece to fit an earlier gap (`placeTaskPieces`). */
+  fillShortGaps?: boolean;
+  /** With `fillShortGaps`: slots starting at or before this time take full pieces only. */
+  protectUntil?: number;
+}
 
+/**
+ * The piece indexes of a task's ids: from `firstChunkIndex` up, never one in `skipChunkIndexes`.
+ * Without skips this is exactly `firstChunkIndex + i`.
+ */
+function pieceIndexes(task: FlexibleTask, count: number): number[] {
+  const skip = new Set(task.skipChunkIndexes ?? []);
+  const out: number[] = [];
+  for (let k = task.firstChunkIndex ?? 0; out.length < count; k++) if (!skip.has(k)) out.push(k);
+  return out;
+}
+
+/** Split a task into chunks and place them before its due date. */
+export function scheduleTask(
+  free: Interval[],
+  task: FlexibleTask,
+  gapMs = 0,
+  options: TaskPlacementOptions = {},
+): ScheduleItemResult {
+  const result = options.fillShortGaps
+    ? placeTaskPieces(
+      free, task.durationMs, task.minChunkMs, task.maxChunkMs, task.dueBy, task.allowedWindows, gapMs, options.protectUntil,
+    )
+    : placeItem(free, splitDuration(task.durationMs, task.maxChunkMs, task.minChunkMs), task.dueBy, task.allowedWindows, gapMs);
+
+  const indexes = pieceIndexes(task, result.placements.length);
   const blocks: ScheduledBlock[] = result.placements.map((p, i) => ({
-    id: `task:${task.id}:${(task.firstChunkIndex ?? 0) + i}`,
+    id: `task:${task.id}:${indexes[i]}`,
     sourceType: 'task',
     sourceId: task.id,
     title: task.title,

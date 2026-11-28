@@ -42,6 +42,12 @@ export interface FlexibleTask {
    * already worked on), so the remaining pieces keep the ids they had instead of shifting down.
    */
   firstChunkIndex?: number;
+  /**
+   * Piece indexes the ids never take, whatever the number of pieces (core: the keys held by the
+   * task's Started rows). The pieces are numbered from `firstChunkIndex` up, skipping these.
+   * Absent or empty = plain `firstChunkIndex + i`.
+   */
+  skipChunkIndexes?: number[];
 }
 
 /** A recurring flexible block. `perPeriod` occurrences of `chunkMs` within each period. */
@@ -149,6 +155,19 @@ export interface ScheduleInput {
    * block. Fixed events are not padded here (meeting padding happens upstream). Default 0.
    */
   blockBufferMs?: number;
+  /**
+   * Fill short gaps (tasks only): a task piece that fits no earlier gap may be shortened to fit
+   * one — never below the task's min, on the 5-minute grid, leaving a rest that can still be cut
+   * into [min, max] pieces — and the rest is then split evenly again. Absent/false = today's
+   * placement, byte for byte.
+   */
+  fillShortGaps?: boolean;
+  /**
+   * With `fillShortGaps`: the gap that starts at `horizon.start` ("now") takes full pieces only
+   * (manual tracking — an un-started piece there would shrink at every replan). No effect without
+   * `fillShortGaps` or without a `horizon`.
+   */
+  protectNowGap?: boolean;
 }
 
 /** Result of the scheduling engine. */

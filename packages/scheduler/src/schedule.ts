@@ -166,6 +166,11 @@ export function schedule(input: ScheduleInput): ScheduleResult {
 
   const blocks: ScheduledBlock[] = [...input.pinnedBlocks];
   const unscheduled: UnscheduledItem[] = [];
+  // Fill short gaps (tasks only; habits are never shortened). The gap that starts at "now" is the
+  // free slot beginning at the horizon start: protected, it takes full pieces only.
+  const taskOptions = input.fillShortGaps
+    ? { fillShortGaps: true, protectUntil: input.protectNowGap ? input.horizon?.start : undefined }
+    : {};
 
   // One pass, one buffer rule (R25): every item — task chunk, habit occurrence, kept
   // sticky slot — takes `[start − gap, end + gap]` out of the shared free timeline as
@@ -176,7 +181,7 @@ export function schedule(input: ScheduleInput): ScheduleResult {
   for (const item of work) {
     const res =
       item.kind === 'task'
-        ? scheduleTask(free, confineTask(item.task, taskBound), gapMs)
+        ? scheduleTask(free, confineTask(item.task, taskBound), gapMs, taskOptions)
         // Habits may leave the working windows, but only as a fallback: they are
         // offered as the middle tier so a habit whose preference is booked out
         // lands in the user's day rather than at midnight.
