@@ -5,6 +5,7 @@ import { computeSpentMs, isFrozenTaskRow } from '@notreclaim/core';
 import { NotFoundError, type CategoryRepository, type ScheduledBlock, type Settings, type Task } from '@notreclaim/db';
 import { prefetchAccessToken, type PrefetchedToken } from '../google-writeback.js';
 import { endRunningPiecesUnderLock } from '../running-pieces.js';
+import { deleteWithMirroredEvents } from '../owner-delete.js';
 import type { AppDeps } from '../app.js';
 import { dataChanged } from '../events.js';
 import { CHUNK_ORDER, type createTaskSchema, type updateTaskSchema } from '../schemas.js';
@@ -118,6 +119,8 @@ export async function updateTask(
 }
 
 export async function deleteTask(ctx: ServiceContext, userId: string, id: string): Promise<{ replan: Promise<void> }> {
-  await ctx.deps.repos.tasks.delete(userId, id);
+  // Its upcoming and in-progress Google events go with it (owner-delete.ts), for the route and
+  // the MCP tool alike.
+  await deleteWithMirroredEvents(ctx.app, ctx.deps, userId, (b) => b.taskId === id, () => ctx.deps.repos.tasks.delete(userId, id), { taskId: id });
   return { replan: ctx.afterMutation(userId, { taskId: id, action: 'deleted' }) };
 }

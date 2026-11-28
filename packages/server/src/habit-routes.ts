@@ -6,6 +6,7 @@ import {
   createHabitSchema, updateHabitSchema, idParamSchema, PREFERRED_ORDER, preferredWindowInOrder,
 } from './schemas.js';
 import { dataChanged } from './events.js';
+import { deleteWithMirroredEvents } from './owner-delete.js';
 
 export function registerHabitRoutes(app: FastifyInstance, deps: AppDeps, afterMutation: AfterMutation): void {
   const guard = { onRequest: [app.authenticate] };
@@ -47,7 +48,9 @@ export function registerHabitRoutes(app: FastifyInstance, deps: AppDeps, afterMu
 
   app.delete('/habits/:id', guard, async (request, reply) => {
     const { id } = idParamSchema.parse(request.params);
-    await deps.repos.habits.delete(request.userId, id);
+    const { userId } = request;
+    // Its upcoming and in-progress Google events go with it (owner-delete.ts).
+    await deleteWithMirroredEvents(app, deps, userId, (b) => b.habitId === id, () => deps.repos.habits.delete(userId, id), { habitId: id });
     announce(request.userId);
     afterMutation(request.userId);
     return reply.code(204).send();

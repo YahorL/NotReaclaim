@@ -19,7 +19,10 @@ import type { ServerEvent } from '../src/events.js';
 
 const FIXED_NOW = Date.parse('2026-01-05T00:00:00.000Z'); // Monday
 
-export function fakeTaskRepo(seed: Task[] = []) {
+/** Called with the ids of the rows a delete removed, like the schema's onDelete: Cascade to blocks. */
+type OnDeleted = (userId: string, ids: string[]) => void;
+
+export function fakeTaskRepo(seed: Task[] = [], onDeleted: OnDeleted = () => {}) {
   // Like the real repository, every row carries its subtasks.
   let rows: TaskWithSubtasks[] = seed.map((t) => ({ subtasks: [], ...t }));
   let n = seed.length;
@@ -49,21 +52,23 @@ export function fakeTaskRepo(seed: Task[] = []) {
       const before = rows.length;
       rows = rows.filter((r) => !(r.id === id && r.userId === userId));
       if (rows.length === before) throw new NotFoundError(`Task ${id}`);
+      onDeleted(userId, [id]);
     },
     async purgeCompletedBefore(userId: string, cutoff: Date): Promise<number> {
-      const before = rows.length;
-      rows = rows.filter((r) => !(
+      const purged = rows.filter((r) => (
         r.userId === userId &&
         r.status === 'completed' &&
         r.completedAt != null &&
         r.completedAt < cutoff
       ));
-      return before - rows.length;
+      rows = rows.filter((r) => !purged.includes(r));
+      if (purged.length > 0) onDeleted(userId, purged.map((r) => r.id));
+      return purged.length;
     },
   };
 }
 
-export function fakeHabitRepo(seed: Habit[] = []) {
+export function fakeHabitRepo(seed: Habit[] = [], onDeleted: OnDeleted = () => {}) {
   let rows = [...seed];
   let n = seed.length;
   const make = (userId: string, data: CreateHabitInput): Habit => ({
@@ -91,6 +96,7 @@ export function fakeHabitRepo(seed: Habit[] = []) {
       const before = rows.length;
       rows = rows.filter((r) => !(r.id === id && r.userId === userId));
       if (rows.length === before) throw new NotFoundError(`Habit ${id}`);
+      onDeleted(userId, [id]);
     },
   };
 }
@@ -148,6 +154,10 @@ export function fakeScheduledBlockRepo(seed: ScheduledBlock[] = []) {
       const before = rows.length;
       rows = rows.filter((b) => !(b.id === id && b.userId === userId));
       if (rows.length === before) throw new NotFoundError(`ScheduledBlock ${id}`);
+    },
+    /** Test-only: the cascade from a deleted task or habit (not part of the repository). */
+    removeWhere(match: (b: ScheduledBlock) => boolean): void {
+      rows = rows.filter((b) => !match(b));
     },
   };
 }
@@ -464,11 +474,14 @@ export interface TestAppOptions {
 }
 
 export function buildTestApp(opts: TestAppOptions = {}) {
-  const tasks = fakeTaskRepo(opts.tasks ?? []);
-  const subtasks = fakeSubtaskRepo(opts.subtasks ?? [], tasks);
-  const habits = fakeHabitRepo(opts.habits ?? []);
-  const settings = fakeSettingsRepo(opts.settings ?? null);
   const scheduledBlocks = fakeScheduledBlockRepo(opts.blocks ?? []);
+  // Like the schema's onDelete: Cascade, deleting a task or habit removes its blocks.
+  const tasks = fakeTaskRepo(opts.tasks ?? [], (userId, ids) =>
+    scheduledBlocks.removeWhere((b) => b.userId === userId && b.taskId != null && ids.includes(b.taskId)));
+  const subtasks = fakeSubtaskRepo(opts.subtasks ?? [], tasks);
+  const habits = fakeHabitRepo(opts.habits ?? [], (userId, ids) =>
+    scheduledBlocks.removeWhere((b) => b.userId === userId && b.habitId != null && ids.includes(b.habitId)));
+  const settings = fakeSettingsRepo(opts.settings ?? null);
   const calendarEvents = fakeCalendarEventRepo(opts.calendarEvents ?? []);
   const categories = fakeCategoryRepo(opts.categories ?? []);
   const users = fakeUserRepo(opts.users ?? [{
@@ -540,7 +553,7 @@ export function buildTestApp(opts: TestAppOptions = {}) {
   const app = buildApp({ ...deps, logStream: opts.logStream });
 
   return {
-    app, deps, settings, scheduledBlocks, calendarEvents, categories, users, invites, reconcileCalls, emitted, events, withUserLock,
+    app, deps, settings, tasks, habits, scheduledBlocks, calendarEvents, categories, users, invites, reconcileCalls, emitted, events, withUserLock,
     identityCalls, setIdentity, FIXED_NOW, oauth,
   };
 }
