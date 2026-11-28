@@ -66,7 +66,17 @@ export interface ReconcileDeps {
   onTimezoneFallback?: (storedTimezone: string) => void;
   /** Told once per recovery when the NotReclaim calendar was found deleted in Google (the server warns). */
   onCalendarLost?: (info: { lostCalendarId: string; clearedRows: number }) => void;
+  /**
+   * The calendars this process created, per user, with when (the reconcile clock). One is never
+   * declared lost within CALENDAR_SETTLE_MS of its creation: a brand-new calendar may briefly
+   * answer 404, and recovering then would create another and another. In memory (server.ts
+   * passes one map); absent → no guard.
+   */
+  createdCalendars?: Map<string, { calendarId: string; at: number }>;
 }
+
+/** How long a calendar this process created is never declared lost (see ReconcileDeps.createdCalendars). */
+export const CALENDAR_SETTLE_MS = 10 * 60_000;
 
 /**
  * Whether drift's listing failed because the calendar ITSELF is gone. The listing's answer alone
@@ -119,7 +129,10 @@ export type ReconcileResult = ReplanCounts;
 /** Detect drift, recompute the desired schedule, and apply a keyed diff to Google + DB. */
 export async function reconcile(deps: ReconcileDeps, userId: string, now: number): Promise<ReconcileResult> {
   const accessToken = await deps.tokens.getAccessToken(userId, now);
-  const ensure = () => ensureAutoScheduledCalendar({ client: deps.client, users: deps.users }, userId, accessToken);
+  const ensure = () => ensureAutoScheduledCalendar(
+    { client: deps.client, users: deps.users }, userId, accessToken,
+    (calendarId) => deps.createdCalendars?.set(userId, { calendarId, at: now }),
+  );
   let calendarId = await ensure();
   const exclusive = deps.exclusive ?? ((fn) => fn());
 
@@ -141,7 +154,9 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
   } catch (err) {
     // The NotReclaim calendar itself may have been deleted in Google: recover once, then list
     // the (new) calendar again; any failure of that second listing is thrown as it is.
-    if (!(await isCalendarGone(deps, accessToken, calendarId, err))) throw err;
+    const created = deps.createdCalendars?.get(userId);
+    const settling = created?.calendarId === calendarId && now - created.at < CALENDAR_SETTLE_MS;
+    if (settling || !(await isCalendarGone(deps, accessToken, calendarId, err))) throw err;
     await forgetLostCalendar(deps, exclusive, userId, calendarId);
     calendarId = await ensure();
     driftResult = await drift();

@@ -212,3 +212,23 @@ describe('reconcile: a lost calendar × Started, frozen, past and beyond-horizon
     expect(blocks.all().map((b) => b.id).sort()).toEqual(['far', 'frozen', 'past', 'run']);
   });
 });
+
+describe('reconcile: a calendar this process created a few minutes ago is never declared lost (Review B)', () => {
+  it('inside the window a listing 404 + confirming 404 is an ordinary failure; after it, the recovery runs', async () => {
+    const w = world();
+    const createdCalendars = new Map<string, { calendarId: string; at: number }>();
+    const deps = { ...w.deps, createdCalendars };
+    await reconcile(deps, 'u1', NOW); // recovers: creates cal-auto at NOW
+    expect(createdCalendars.get('u1')).toEqual({ calendarId: 'cal-auto', at: NOW });
+
+    w.client.goneCalendars.add('cal-auto'); // Google answers 404 for the brand-new calendar
+    await expect(reconcile(deps, 'u1', NOW + 5 * 60_000)).rejects.toMatchObject({ status: 404 });
+    expect(w.client.createdCalendars).toHaveLength(1);
+    expect((await w.users.findById('u1'))!.autoScheduledCalendarId).toBe('cal-auto');
+    expect(w.lost).toHaveLength(1);
+
+    await reconcile(deps, 'u1', NOW + 11 * 60_000); // past the window: declared lost, recovered
+    expect(w.client.createdCalendars).toHaveLength(2);
+    expect(w.lost).toHaveLength(2);
+  });
+});

@@ -8,11 +8,15 @@ export interface EnsureCalendarDeps {
 
 const AUTO_CALENDAR_SUMMARY = 'NotReclaim';
 
-/** Return the user's Auto-scheduled calendar id, creating + persisting it if absent. */
+/**
+ * Return the user's Auto-scheduled calendar id, creating + persisting it if absent (then
+ * `onCreated` is told the new id).
+ */
 export async function ensureAutoScheduledCalendar(
   deps: EnsureCalendarDeps,
   userId: string,
   accessToken: string,
+  onCreated?: (calendarId: string) => void,
 ): Promise<string> {
   const user = await deps.users.findById(userId);
   if (!user) throw new Error(`User ${userId} not found`);
@@ -20,5 +24,6 @@ export async function ensureAutoScheduledCalendar(
 
   const { calendarId } = await deps.client.createCalendar(accessToken, AUTO_CALENDAR_SUMMARY);
   await deps.users.update(userId, { autoScheduledCalendarId: calendarId });
+  onCreated?.(calendarId);
   return calendarId;
 }

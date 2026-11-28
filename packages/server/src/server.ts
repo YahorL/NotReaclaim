@@ -72,10 +72,15 @@ async function main(): Promise<void> {
   // Called only once a compute has run, i.e. after `app` below exists.
   const warnTimezoneFallback = createTimezoneFallbackWarner((fields, message) => app.log.warn(fields, message));
 
+  // The NotReclaim calendars this process created, per user: one is never declared lost within
+  // minutes of its creation (google reconcile.ts, CALENDAR_SETTLE_MS).
+  const createdCalendars = new Map<string, { calendarId: string; at: number }>();
+
   const reconcileBound: ReplanPath = (userId, now, onRowFailure) =>
     reconcile({
       client, tokens, users, scheduledBlocks, schedulingRepos, exclusive: exclusiveFor(userId), onRowFailure,
       onTimezoneFallback: (zone) => warnTimezoneFallback(userId, zone),
+      createdCalendars,
       // Called only once a replan has run, i.e. after `app` below exists.
       onCalendarLost: (info) => app.log.warn(
         { userId, ...info },
