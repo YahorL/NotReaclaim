@@ -167,3 +167,45 @@ describe('reconcile: the NotReclaim calendar was deleted in Google', () => {
     expect(w.lost).toHaveLength(1);
   });
 });
+
+describe('reconcile: a lost calendar × Started, frozen, past and beyond-horizon rows (re-plan after Started)', () => {
+  it('every row\'s ids are cleared, no row\'s times or Started stamp change; a running pinned Started block is re-sent, the others are not; the next cycle removes nothing', async () => {
+    const startedAt = new Date('2026-01-04T23:45:00.000Z');
+    const blocks = fakeScheduledBlockStore([
+      // Started, pinned, running at NOW (00:00).
+      makeScheduledBlock({ id: 'run', taskId: 't9', pinned: true, startedAt, googleEventId: 'e-run', googleCalendarId: 'cal-lost', startsAt: startedAt, endsAt: new Date('2026-01-05T00:30:00.000Z') }),
+      // Automatic tracking, begun, never Started, un-pinned: frozen (a recorded piece).
+      makeScheduledBlock({ id: 'frozen', taskId: 't8', engineKey: 'task:t8:0', googleEventId: 'e-frozen', googleCalendarId: 'cal-lost', startsAt: new Date('2026-01-04T23:50:00.000Z'), endsAt: new Date('2026-01-05T00:20:00.000Z') }),
+      // Started and pinned, dragged beyond the horizon.
+      makeScheduledBlock({ id: 'far', taskId: 't9', pinned: true, startedAt, googleEventId: 'e-far', googleCalendarId: 'cal-lost', startsAt: new Date('2026-02-01T09:00:00.000Z'), endsAt: new Date('2026-02-01T09:30:00.000Z') }),
+      // History.
+      makeScheduledBlock({ id: 'past', taskId: 't9', pinned: true, startedAt: new Date('2026-01-02T09:00:00.000Z'), googleEventId: 'e-past', googleCalendarId: 'cal-lost', startsAt: new Date('2026-01-02T09:00:00.000Z'), endsAt: new Date('2026-01-02T09:30:00.000Z') }),
+    ]);
+    const all = blocks.listByUserInRange.bind(blocks);
+    blocks.listByUserInRange = async (...args: Parameters<typeof all>) => {
+      const [, start, end] = args as unknown as [string, Date, Date];
+      return (await all()).filter((b) => b.startsAt < end && b.endsAt > start);
+    };
+    const before = blocks.all().map((b) => ({ id: b.id, startsAt: b.startsAt, endsAt: b.endsAt, startedAt: b.startedAt, pinned: b.pinned, engineKey: b.engineKey }));
+    const client = new FakeGoogleClient();
+    client.eventStore = { reserveDeletedIds: false, writeToDeleted: 'notFound' };
+    client.goneCalendars.add('cal-lost');
+    const users = fakeUserRepo([makeUser({ id: 'u1', autoScheduledCalendarId: 'cal-lost' })]);
+    const deps = {
+      client, tokens: fakeTokenProvider(), users, scheduledBlocks: blocks,
+      schedulingRepos: fakeSchedulingRepos({ settings: makeSettings(), tasks: [], blockStore: blocks }),
+    };
+
+    await reconcile(deps, 'u1', NOW);
+
+    const after = blocks.all();
+    expect(after.map((b) => ({ id: b.id, startsAt: b.startsAt, endsAt: b.endsAt, startedAt: b.startedAt, pinned: b.pinned, engineKey: b.engineKey }))).toEqual(before);
+    const ids = Object.fromEntries(after.map((b) => [b.id, b.googleEventId]));
+    expect(ids).toEqual({ run: eventIdFor('block', 'run'), frozen: null, far: null, past: null });
+    expect(client.liveEvents('cal-auto').map((e) => e.id)).toEqual([eventIdFor('block', 'run')]);
+
+    const next = await reconcile(deps, 'u1', NOW);
+    expect(next.removed).toBe(0);
+    expect(blocks.all().map((b) => b.id).sort()).toEqual(['far', 'frozen', 'past', 'run']);
+  });
+});

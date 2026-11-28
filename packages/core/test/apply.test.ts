@@ -1666,3 +1666,64 @@ describe('applyDesiredSchedule: app first covers refusals, not an unreachable Go
     expect(repo.rows().map((r) => r.engineKey)).toEqual(['task:t1:0']); // t2 still not saved
   });
 });
+
+/**
+ * C8 × Started rows (re-plan after Started): a Started block is a record of tracked time, so the
+ * "event gone → replace the row" path must never delete one. Through assemble it is unreachable
+ * (a task's pieces never take a key a Started row holds; frozen and pinned rows never reach the
+ * diff), so this feeds apply a plan that names a Started row's key directly. Defence in depth:
+ * the row stays, the failure is isolated and counted.
+ */
+describe('applyDesiredSchedule: an "event gone" answer never replaces a Started row', () => {
+  it('an un-pinned keyed Started row ahead whose update answers "gone" is kept: updateFailed, no delete, no create', async () => {
+    const started = dbBlock({
+      id: 'st', engineKey: 'task:t1:0', googleEventId: 'g-st', googleCalendarId: 'cal1', startedAt: new Date('2026-01-04T23:00:00.000Z'),
+      startsAt: new Date('2026-01-05T13:00:00.000Z'), endsAt: new Date('2026-01-05T14:00:00.000Z'),
+    });
+    const repo = fakeRepo([started]);
+    const mirror: ScheduleMirror = {
+      create: vi.fn(async () => ({ googleEventId: 'g-x', googleCalendarId: 'cal1' })),
+      update: vi.fn(async () => { throw new MirrorEventGone('g-st', new Error('google 404')); }),
+      delete: vi.fn(async () => undefined),
+    };
+    const reports: Array<{ kind: string }> = [];
+
+    const res = await applyDesiredSchedule(repo, 'u1', desired([eBlock()]), {
+      now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, onRowFailure: (f) => reports.push(f),
+    });
+
+    expect(res).toMatchObject({ created: 0, deleted: 0, updateFailed: 1 });
+    expect(repo.rows()).toEqual([expect.objectContaining({ id: 'st', startedAt: started.startedAt, startsAt: started.startsAt })]);
+    expect(mirror.create).not.toHaveBeenCalled();
+    expect(reports.map((r) => r.kind)).toEqual(['update']);
+  });
+});
+
+/**
+ * C4 × Started rows: the unpin-zombie sweep takes only NEVER-Started key-less rows. A key-less
+ * Started row — pinned or not, ahead or beyond the horizon — is left alone. (An un-pinned Started
+ * row that still holds an engine key is the replan-after-Started batch's known limit, swept by the
+ * long-standing stale sweep and pinned by its own test; C4 does not add to it.)
+ */
+describe('applyDesiredSchedule: the unpin-zombie sweep never takes a Started row', () => {
+  const startedAt = new Date('2026-01-04T23:00:00.000Z');
+  const ahead = { startsAt: new Date('2026-01-05T13:00:00.000Z'), endsAt: new Date('2026-01-05T14:00:00.000Z') };
+  const beyond = { startsAt: new Date('2026-02-01T09:00:00.000Z'), endsAt: new Date('2026-02-01T10:00:00.000Z') };
+  it.each([
+    ['un-pinned, ahead', { pinned: false, ...ahead }],
+    ['un-pinned, beyond the horizon', { pinned: false, ...beyond }],
+    ['pinned, ahead', { pinned: true, ...ahead }],
+    ['pinned, beyond the horizon', { pinned: true, ...beyond }],
+  ] as const)('a key-less Started row (%s) is kept, with no Google call', async (_name, over) => {
+    const repo = fakeRepo([dbBlock({ id: 'st', engineKey: null, startedAt, googleEventId: 'g-st', googleCalendarId: 'cal1', ...over })]);
+    const mirror: ScheduleMirror = {
+      create: vi.fn(async () => ({ googleEventId: 'g-x', googleCalendarId: 'cal1' })),
+      update: vi.fn(async () => undefined),
+      delete: vi.fn(async () => undefined),
+    };
+    const res = await applyDesiredSchedule(repo, 'u1', desired([]), { now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror });
+    expect(res).toMatchObject({ deleted: 0 });
+    expect(repo.rows().map((r) => r.id)).toEqual(['st']);
+    expect(mirror.delete).not.toHaveBeenCalled();
+  });
+});

@@ -207,7 +207,8 @@ export async function applyDesiredSchedule(
   // apply at that row exactly as before isolation existed — so a database or network outage
   // stops at the first row instead of pushing every remaining row to Google with no DB write.
   const skipIfRowScoped = (err: unknown): void => {
-    if (err instanceof ExternalCallSkipped || isRowScopedDbError(err)) return;
+    // MirrorEventGone is an answer about that one row's event (a kept Started row, see the diff loop).
+    if (err instanceof ExternalCallSkipped || err instanceof MirrorEventGone || isRowScopedDbError(err)) return;
     if (!opts.isRowScoped?.(err)) throw err;
     if (opts.isTransient?.(err) && ++transientStreak >= MAX_TRANSIENT_STREAK && !circuitOpen) {
       circuitOpen = true;
@@ -362,7 +363,10 @@ export async function applyDesiredSchedule(
           try {
             ids = await mirror?.update(block, match);
           } catch (err) {
-            if (err instanceof MirrorEventGone && !unmirrored) {
+            // A Started row is a record of tracked time: never replaced (it then fails like any
+            // isolated row and is kept). Unreachable through assemble — a task's pieces never take
+            // a key a Started row holds — so this only guards against a plan that names one.
+            if (err instanceof MirrorEventGone && !unmirrored && match.startedAt == null) {
               // Its event was deleted remotely: replace the row (a delete-path failure is the
               // row's updateFailed below). Nothing references the dead event id any more.
               await scheduledBlocks.delete(userId, match.id);
