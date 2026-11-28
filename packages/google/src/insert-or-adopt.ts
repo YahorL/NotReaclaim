@@ -17,7 +17,8 @@ import { GoogleApiError } from './errors.js';
  * Any other error, at any step, is rethrown unchanged (the caller isolates or aborts as before).
  */
 export async function insertOrAdopt(
-  client: Pick<GoogleClient, 'insertEvent' | 'updateEvent' | 'patchEvent'>,
+  // Only the write `mode` needs must be present (the server's app-event path holds no PUT).
+  client: Pick<GoogleClient, 'insertEvent'> & Partial<Pick<GoogleClient, 'updateEvent' | 'patchEvent'>>,
   accessToken: string,
   calendarId: string,
   id: string,
@@ -31,8 +32,8 @@ export async function insertOrAdopt(
   }
   const adopt = { ...event, status: 'confirmed' as const };
   try {
-    if (mode === 'put') await client.updateEvent(accessToken, calendarId, id, adopt);
-    else await client.patchEvent(accessToken, calendarId, id, adopt);
+    if (mode === 'put') await client.updateEvent!(accessToken, calendarId, id, adopt);
+    else await client.patchEvent!(accessToken, calendarId, id, adopt);
     return id;
   } catch (err) {
     if (!(err instanceof GoogleApiError) || (err.status !== 404 && err.status !== 410)) throw err;
