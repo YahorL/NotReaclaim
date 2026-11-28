@@ -17,7 +17,7 @@ import type { AccessTokenProvider } from './sync.js';
 import { ensureAutoScheduledCalendar } from './ensure-calendar.js';
 import { detectDrift } from './detect-drift.js';
 import { toGoogleEventWrite } from './writeback.js';
-import { GoogleApiError, GoogleTimeoutError, SyncTokenExpiredError } from './errors.js';
+import { GoogleApiError, GoogleTimeoutError, SyncTokenExpiredError, isGoogleUsageLimit } from './errors.js';
 import { eventIdFor } from './event-ids.js';
 import { insertOrAdopt } from './insert-or-adopt.js';
 
@@ -45,19 +45,7 @@ function isRowScopedGoogleError(err: unknown): boolean {
  * so apply stops calling Google after three in a row (any successful call resets the run).
  */
 function isTransientGoogleError(err: unknown): boolean {
-  return err instanceof GoogleApiError && (err.status === 429 || err.status >= 500 || isUsageLimit(err));
-}
-
-/**
- * Google's documented 403 usage limits (domain "usageLimits"): the two rate limits ("use
- * exponential backoff") and `quotaExceeded`, an anti-abuse limit that can last longer — a later
- * cycle retries all three either way. A listed reason counts even without its domain. Every
- * other 403 (`forbiddenForNonOrganizer`, an unknown or unparsed reason) is a real refusal of
- * that one event: isolated, but not transient.
- */
-const USAGE_LIMIT_REASONS: ReadonlySet<string> = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded']);
-function isUsageLimit(err: GoogleApiError): boolean {
-  return err.status === 403 && (err.domain === 'usageLimits' || (err.reason != null && USAGE_LIMIT_REASONS.has(err.reason)));
+  return err instanceof GoogleApiError && (err.status === 429 || err.status >= 500 || isGoogleUsageLimit(err));
 }
 
 export interface ReconcileDeps {

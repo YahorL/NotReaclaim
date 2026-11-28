@@ -112,7 +112,7 @@ describe('removing a block row that holds no Google id also removes its row-deri
     const loudWarn = vi.spyOn(loud.app.log, 'warn');
     expect((await loud.send('DELETE', '/schedule/b1')).statusCode).toBe(204);
     expect(loudWarn.mock.calls).toEqual([[
-      { err: down, userId: 'u1', left: 1 }, 'google write-back failed: possible event of a removed unmirrored block not removed remotely',
+      { err: down, userId: 'u1', left: 1, remaining: [`cal-auto/${eventIdFor('block', 'b1')}`] }, 'google write-back failed: possible event of a removed unmirrored block not removed remotely',
     ]]);
   });
 

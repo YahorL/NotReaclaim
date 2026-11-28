@@ -5,6 +5,7 @@ export {
   GoogleTimeoutError,
   GoogleAuthError,
   GoogleGrantRevokedError,
+  isGoogleUsageLimit,
 } from './errors.js';
 export { loadGoogleConfig, decodeEncryptionKey } from './config.js';
 export type { GoogleConfig } from './config.js';

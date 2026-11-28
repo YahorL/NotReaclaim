@@ -64,3 +64,16 @@ export class GoogleGrantRevokedError extends GoogleAuthError {
     this.name = 'GoogleGrantRevokedError';
   }
 }
+
+/**
+ * Google's documented 403 usage limits (domain "usageLimits"): the two rate limits ("use
+ * exponential backoff") and `quotaExceeded`, an anti-abuse limit that can last longer — a later
+ * attempt retries all three either way. A listed reason counts even without its domain. Every
+ * other 403 (`forbiddenForNonOrganizer`, an unknown or unparsed reason) is a real refusal of
+ * that one event.
+ */
+const USAGE_LIMIT_REASONS: ReadonlySet<string> = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded']);
+export function isGoogleUsageLimit(err: unknown): boolean {
+  return err instanceof GoogleApiError && err.status === 403
+    && (err.domain === 'usageLimits' || (err.reason != null && USAGE_LIMIT_REASONS.has(err.reason)));
+}

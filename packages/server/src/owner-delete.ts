@@ -1,8 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import type { ScheduledBlock } from '@notreclaim/db';
-import { GoogleApiError } from '@notreclaim/google';
 import type { AppDeps } from './app.js';
 import { isMirrored, prefetchAccessToken } from './google-writeback.js';
+import { deleteEventsBestEffort, logLeft } from './google-delete-loop.js';
 import { removeUnadoptedEvents } from './unadopted-events.js';
 
 /** Upper bound for "every row from now on": a plain ISO year the database stores as is. */
@@ -50,27 +50,38 @@ export async function deleteWithMirroredEvents<T>(
     const gone = captured.filter((b) => !remaining.has(b.id));
     return { result, events: gone.filter(isMirrored), unmirrored: gone.filter((b) => !isMirrored(b)) };
   });
-  // Rows with no id: the event a lost insert may have left under each one's derived id.
-  await removeUnadoptedEvents(app, deps, userId, unmirrored, from.getTime());
-  if (events.length === 0) return result;
-
-  const warnLeft = (err: unknown, left: number) => app.log.warn(
-    { err, userId, ...logFields, left },
-    'google write-back failed: events of a deleted task or habit not removed remotely',
-  );
-  const token = await prefetchAccessToken(deps, userId);
-  if ('error' in token) {
-    warnLeft(token.error, events.length);
-    return result;
-  }
-  for (const [i, row] of events.entries()) {
-    try {
-      await deps.google.client.deleteEvent(token.accessToken, row.googleCalendarId!, row.googleEventId!);
-    } catch (err) {
-      if (err instanceof GoogleApiError && (err.status === 404 || err.status === 410)) continue;
-      warnLeft(err, events.length - i);
-      return result;
-    }
+  // The Google side runs DETACHED (Review B): the request answers as soon as the database
+  // delete has committed and the lock is free, instead of waiting for every event (N × up to the
+  // 15 s timeout). Nothing references these events any more — the rows are gone and drift and
+  // apply only walk rows — so the follow-up replan cannot meet or re-create them. A process cut
+  // off mid-loop (shutdown) leaves the rest, exactly like a failure. Never rejects.
+  if (events.length > 0 || unmirrored.length > 0) {
+    void removeOwnerEvents(app, deps, userId, events, unmirrored, from.getTime(), logFields).catch((err) => {
+      try { app.log.warn({ err, userId, ...logFields }, 'google write-back failed: events of a deleted task or habit not removed remotely'); } catch { /* best effort */ }
+    });
   }
   return result;
+}
+
+/** The detached Google side of deleteWithMirroredEvents (see there). */
+async function removeOwnerEvents(
+  app: FastifyInstance,
+  deps: Pick<AppDeps, 'google' | 'now'> & { repos: Pick<AppDeps['repos'], 'users'> },
+  userId: string,
+  events: readonly ScheduledBlock[],
+  unmirrored: readonly ScheduledBlock[],
+  now: number,
+  logFields: Record<string, unknown>,
+): Promise<void> {
+  // Rows with no id: the event a lost insert may have left under each one's derived id.
+  await removeUnadoptedEvents(app, deps, userId, unmirrored, now);
+  if (events.length === 0) return;
+  const warn = { fields: { userId, ...logFields }, message: 'google write-back failed: events of a deleted task or habit not removed remotely' };
+  const refs = events.map((b) => ({ calendarId: b.googleCalendarId!, eventId: b.googleEventId! }));
+  const token = await prefetchAccessToken(deps, userId);
+  if ('error' in token) {
+    logLeft(app, token.error, refs.map((r) => `${r.calendarId}/${r.eventId}`), warn);
+    return;
+  }
+  await deleteEventsBestEffort(app, deps, token.accessToken, refs, warn);
 }

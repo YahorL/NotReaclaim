@@ -1,9 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import type { ScheduledBlock } from '@notreclaim/db';
-import { GoogleApiError, GoogleNotConnectedError, eventIdFor } from '@notreclaim/google';
+import { GoogleNotConnectedError, eventIdFor } from '@notreclaim/google';
 import type { AppDeps } from './app.js';
 import { isGoogleConnected } from './auth/google-connection.js';
 import { isMirrored, prefetchAccessToken } from './google-writeback.js';
+import { deleteEventsBestEffort, logLeft } from './google-delete-loop.js';
 
 /**
  * After block rows were removed (call it AFTER the user lock is released): delete the event a
@@ -21,7 +22,8 @@ import { isMirrored, prefetchAccessToken } from './google-writeback.js';
  *   this is one call per removed row at most, and Google usually answers 404 (= done).
  * - No call at all for a user without Google or without a NotReclaim calendar yet (nothing can
  *   have been inserted); a "not connected" token answer is silent too.
- * - Best effort: the first failure other than 404/410 stops with one warn line giving the count left.
+ * - Best effort (google-delete-loop.ts): 404/410 = done, an answer about one event goes on, one
+ *   that Google cannot take more stops; one warn line lists the ids left.
  */
 export async function removeUnadoptedEvents(
   app: FastifyInstance,
@@ -35,21 +37,12 @@ export async function removeUnadoptedEvents(
   const user = await deps.repos.users.findById(userId);
   const calendarId = user?.autoScheduledCalendarId;
   if (!isGoogleConnected(user) || !calendarId) return;
-  const warnLeft = (err: unknown, left: number) => app.log.warn(
-    { err, userId, left }, 'google write-back failed: possible event of a removed unmirrored block not removed remotely',
-  );
+  const warn = { fields: { userId }, message: 'google write-back failed: possible event of a removed unmirrored block not removed remotely' };
+  const refs = rows.map((row) => ({ calendarId, eventId: eventIdFor('block', row.id) }));
   const token = await prefetchAccessToken(deps, userId);
   if ('error' in token) {
-    if (!(token.error instanceof GoogleNotConnectedError)) warnLeft(token.error, rows.length);
+    if (!(token.error instanceof GoogleNotConnectedError)) logLeft(app, token.error, refs.map((r) => `${r.calendarId}/${r.eventId}`), warn);
     return;
   }
-  for (const [i, row] of rows.entries()) {
-    try {
-      await deps.google.client.deleteEvent(token.accessToken, calendarId, eventIdFor('block', row.id));
-    } catch (err) {
-      if (err instanceof GoogleApiError && (err.status === 404 || err.status === 410)) continue;
-      warnLeft(err, rows.length - i);
-      return;
-    }
-  }
+  await deleteEventsBestEffort(app, deps, token.accessToken, refs, warn);
 }
