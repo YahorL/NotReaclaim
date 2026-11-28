@@ -22,7 +22,7 @@ import { planLocally, type Exclusive } from '@notreclaim/core';
 import { buildApp } from './app.js';
 import { createEventBus } from './events.js';
 import { makeReplan, type ReplanPath } from './replan-router.js';
-import { withBlockEndWake } from './block-end-wake.js';
+import { armAtBoot, withBlockEndWake } from './block-end-wake.js';
 import { pollAndReplan } from './replan.js';
 import { startPoller } from './poller.js';
 import { loadServerConfig } from './config.js';
@@ -110,13 +110,16 @@ async function main(): Promise<void> {
 
   // Timers do not survive a restart: arm every user who has a Started block still running or
   // ahead (one read across users; each arm then reads that user's rows like after a replan).
-  const bootNow = Date.now();
-  const startedUsers = await prisma.scheduledBlock.findMany({
-    where: { startedAt: { not: null }, taskId: { not: null }, endsAt: { gt: new Date(bootNow) } },
-    select: { userId: true },
-    distinct: ['userId'],
+  // Best effort, never awaited by anything that could take the process down: armAtBoot logs.
+  await armAtBoot({
+    listStarted: (now) => prisma.scheduledBlock.findMany({
+      where: { startedAt: { not: null }, taskId: { not: null }, endsAt: { gt: new Date(now) } },
+      select: { userId: true, taskId: true, startedAt: true, endsAt: true },
+    }),
+    wake,
+    now: Date.now(),
+    log: (err) => app.log.error(err),
   });
-  for (const { userId } of startedUsers) await wake.arm(userId, bootNow);
 
   const poller = startPoller({
     listConnectedIds: () => users.listConnectedIds(),

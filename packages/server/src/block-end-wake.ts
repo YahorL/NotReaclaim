@@ -1,6 +1,6 @@
 import type { ScheduledBlock } from '@notreclaim/db';
 import type { ReconcileResult } from '@notreclaim/google';
-import type { EventBus } from './events.js';
+import { dataChanged, type EventBus } from './events.js';
 import { replanAfterMutation } from './replan.js';
 
 /**
@@ -77,6 +77,9 @@ const realTimers: TimerApi = {
 export function createBlockEndWake(deps: BlockEndWakeDeps) {
   const timers = deps.timers ?? realTimers;
   const pending = new Map<string, unknown>();
+  // Per-user count of arm calls: only the latest may set or cancel the timer, so an older arm
+  // whose read resolves after a newer one's never overrides it with stale rows.
+  const generation = new Map<string, number>();
   let stopped = false;
 
   const cancel = (userId: string) => {
@@ -113,8 +116,11 @@ export function createBlockEndWake(deps: BlockEndWakeDeps) {
    * ended by then never arms again (no spinning at the same instant). Never throws.
    */
   const arm = async (userId: string, now: number): Promise<void> => {
+    const mine = (generation.get(userId) ?? 0) + 1;
+    generation.set(userId, mine);
     try {
       const rows = await deps.listBlocks(userId, new Date(now), END_OF_TIME);
+      if (generation.get(userId) !== mine) return; // a newer arm has (or will have) decided
       const end = nextStartedEndAfter(rows, now);
       if (end == null) cancel(userId);
       else schedule(userId, end + WAKE_SLACK_MS);
@@ -153,10 +159,36 @@ export function withBlockEndWake(
   };
   const wake = createBlockEndWake({
     ...deps,
-    fire: (userId) => replanAfterMutation(
-      { replan, bus: deps.bus, now: deps.now, log: deps.log },
-      userId,
-    ),
+    // A Started block just ended, so the task's spent/left moved too (GET /tasks spentMs): tell
+    // clients after the replan — also when it failed (replanAfterMutation logs it), the block ended.
+    fire: async (userId) => {
+      await replanAfterMutation({ replan, bus: deps.bus, now: deps.now, log: deps.log }, userId);
+      deps.bus.emit(dataChanged(userId, 'tasks'));
+    },
   });
   return { replan, wake };
+}
+
+/** One row of the boot query: a task block's owner and the fields the wake-up reads. */
+export type BootRow = WakeRow & { userId: string };
+
+/**
+ * Timers do not survive a restart: arm every user who has a Started task block still running or
+ * ahead at `now`, once each. `listStarted` is the boot query (server.ts: Started task blocks
+ * ending after now, across users); the rows are filtered again here, so the rule lives in one
+ * place. Best effort: a failing query or arm is logged and never rejects.
+ */
+export async function armAtBoot(opts: {
+  listStarted: (now: number) => Promise<readonly BootRow[]>;
+  wake: Pick<ReturnType<typeof createBlockEndWake>, 'arm'>;
+  now: number;
+  log?: (err: unknown) => void;
+}): Promise<void> {
+  try {
+    const rows = await opts.listStarted(opts.now);
+    const users = [...new Set(rows.filter((r) => nextStartedEndAfter([r], opts.now) != null).map((r) => r.userId))];
+    for (const userId of users) await opts.wake.arm(userId, opts.now);
+  } catch (err) {
+    opts.log?.(err);
+  }
 }

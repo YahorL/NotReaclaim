@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { ScheduledBlock } from '@notreclaim/db';
-import { createBlockEndWake, nextStartedEndAfter, withBlockEndWake, MAX_TIMER_MS, WAKE_SLACK_MS, type TimerApi } from '../src/block-end-wake.js';
+import { armAtBoot, createBlockEndWake, nextStartedEndAfter, withBlockEndWake, MAX_TIMER_MS, WAKE_SLACK_MS, type TimerApi } from '../src/block-end-wake.js';
 import { createEventBus, type ServerEvent } from '../src/events.js';
 
 const at = (hm: string, day = '2026-01-05') => Date.parse(`${day}T${hm}:00.000Z`);
@@ -128,6 +128,22 @@ describe('createBlockEndWake', () => {
     expect(s.log).toHaveBeenCalledWith(expect.objectContaining({ message: 'db down' }));
   });
 
+  it('two arms resolving out of order: only the LATEST may set or cancel the timer', async () => {
+    const t = fakeTime(at('09:00'));
+    const reads: Array<(rows: Row[]) => void> = [];
+    const wake = createBlockEndWake({
+      listBlocks: () => new Promise((resolve) => { reads.push(resolve); }), fire: async () => {}, now: t.now, timers: t.timers,
+    });
+    const older = wake.arm('u1', at('09:00')); // read before the Start landed: nothing running
+    const newer = wake.arm('u1', at('09:01')); // read after it: a Started block to 10:00
+    reads[1]!([row('09:00', '10:00')]);
+    await newer;
+    expect(t.pending()).toEqual([at('10:00') + WAKE_SLACK_MS]);
+    reads[0]!([]); // the stale read resolves last
+    await older;
+    expect(t.pending()).toEqual([at('10:00') + WAKE_SLACK_MS]); // not cancelled by it
+  });
+
   it('stop() clears every pending timer and later arms do nothing', async () => {
     const s = setup([row('09:00', '09:15')]);
     await s.wake.arm('u1', at('09:05'));
@@ -175,7 +191,10 @@ describe('withBlockEndWake: every replan re-arms; the wake-up replans through th
     expect(s.t.pending()).toEqual([at('10:00') + WAKE_SLACK_MS]);
     await s.t.advance(at('10:05'));
     expect(s.calls).toEqual([['u1', at('09:00')], ['u1', at('10:00') + WAKE_SLACK_MS]]);
-    expect(s.events).toEqual([{ type: 'schedule.updated', userId: 'u1', counts: COUNTS }]);
+    expect(s.events).toEqual([
+      { type: 'schedule.updated', userId: 'u1', counts: COUNTS },
+      { type: 'data.changed', userId: 'u1', resources: ['tasks'] },
+    ]);
     // That replan re-armed from its own clock: the block that just ended no longer arms anything (no spin).
     expect(s.t.pending()).toEqual([]);
   });
@@ -188,6 +207,23 @@ describe('withBlockEndWake: every replan re-arms; the wake-up replans through th
     expect(s.t.pending()).toEqual([at('09:15') + 30_000]);
     await s.t.advance(at('09:16'));
     expect(s.calls).toEqual([['u1', at('09:14')], ['u1', at('09:15') + 30_000]]);
+  });
+
+  it('the wake-up also announces a tasks change (spent/left just moved), after its replan — even when that replan fails', async () => {
+    let fail = false;
+    const s = setup([row('09:00', '10:00'), row('09:00', '11:00')], async () => {
+      if (fail) throw new Error('google down');
+      return COUNTS;
+    });
+    await s.replan('u1', at('09:00'));
+    await s.t.advance(at('10:05'));
+    expect(s.events).toEqual([
+      { type: 'schedule.updated', userId: 'u1', counts: COUNTS },
+      { type: 'data.changed', userId: 'u1', resources: ['tasks'] },
+    ]);
+    fail = true;
+    await s.t.advance(at('11:05'));
+    expect(s.events.slice(2)).toEqual([{ type: 'data.changed', userId: 'u1', resources: ['tasks'] }]);
   });
 
   it('a failing replan still re-arms, from its own clock, and never re-fires at the same instant', async () => {
@@ -207,5 +243,33 @@ describe('withBlockEndWake: every replan re-arms; the wake-up replans through th
     await s.t.advance(at('12:00'));
     expect(s.calls).toHaveLength(3);
     expect(s.t.pending()).toEqual([]);
+  });
+});
+
+describe('armAtBoot', () => {
+  it('arms every user with a Started task block still running or ahead, and nobody else', async () => {
+    const armed: Array<[string, number]> = [];
+    const wake = { arm: async (u: string, now: number) => { armed.push([u, now]); } };
+    const now = at('09:00');
+    await armAtBoot({
+      listStarted: async () => [
+        { userId: 'running', ...row('08:30', '09:30') },
+        { userId: 'running', ...row('11:00', '12:00') }, // the same user twice: armed once
+        { userId: 'ahead', ...row('10:00', '11:00', { startedAt: new Date(at('08:00')) }) },
+        { userId: 'ended', ...row('08:00', '09:00') },
+        { userId: 'never-started', ...row('08:30', '09:30', { startedAt: null }) },
+        { userId: 'habit', ...row('08:30', '09:30', { taskId: null }) },
+      ],
+      wake, now,
+    });
+    expect(armed).toEqual([['running', now], ['ahead', now]]);
+  });
+
+  it('a failing boot query is logged and never rejects (arming is best effort)', async () => {
+    const log = vi.fn();
+    await expect(armAtBoot({
+      listStarted: async () => { throw new Error('db not ready'); }, wake: { arm: async () => {} }, now: at('09:00'), log,
+    })).resolves.toBeUndefined();
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ message: 'db not ready' }));
   });
 });
