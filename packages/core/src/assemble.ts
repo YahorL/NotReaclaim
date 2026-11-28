@@ -255,11 +255,24 @@ export async function assembleScheduleInput(
       allowedWindows = intersectIntervals(allowedWindows, [{ start: t.notBefore.getTime(), end: horizonEnd.getTime() }]);
     }
     let first = firstChunkIndex.get(t.id) ?? 0;
+    const held = startedKeyIndexes.get(t.id) ?? [];
+    if (settings.fillShortGaps) {
+      // Filling short gaps can place MORE pieces than ceil(remaining / maxChunk) (up to
+      // floor(remaining / minChunk)), so the range check below would no longer bound them. Instead
+      // the engine numbers the pieces from `first` and skips every key a Started row holds: no key
+      // is ever reissued, whatever the piece count, and Starting a later piece renumbers nothing.
+      const skip = held.filter((i) => i >= first);
+      tasks.push({
+        ...flexible, durationMs: remaining, allowedWindows,
+        ...(first ? { firstChunkIndex: first } : {}),
+        ...(skip.length > 0 ? { skipChunkIndexes: skip } : {}),
+      });
+      continue;
+    }
     // Number the pieces past every key a Started row of the task holds — but only when they
     // would otherwise take one: at most ceil(remaining / maxChunk) pieces are placed (the split
     // never makes more), numbered from `first`. A Started LATER piece (its key above that range)
     // then leaves the earlier pieces' numbering, and so their rows and events, alone.
-    const held = startedKeyIndexes.get(t.id) ?? [];
     const pieces = Math.max(1, Math.ceil(remaining / flexible.maxChunkMs));
     if (held.some((i) => i >= first && i < first + pieces)) first = Math.max(...held) + 1;
     tasks.push({ ...flexible, durationMs: remaining, allowedWindows, ...(first ? { firstChunkIndex: first } : {}) });
@@ -340,6 +353,11 @@ export async function assembleScheduleInput(
     tasks,
     habits,
     blockBufferMs: settings.taskBufferMs ?? 0,
+    // Fill short gaps (Settings). The gap that starts now takes full pieces only in manual
+    // tracking: there an un-started piece is never frozen, so a shortened one would shrink with
+    // every replan; in automatic tracking a piece placed there begins within 5 minutes and is then
+    // frozen. Absent when off, so the engine input is exactly as before.
+    ...(settings.fillShortGaps ? { fillShortGaps: true, protectNowGap: settings.requireStartToTrack } : {}),
     undatedTaskIds,
     timezoneFallbackFrom: zoneValid ? null : settings.timezone,
   };
