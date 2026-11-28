@@ -1637,3 +1637,32 @@ describe('applyDesiredSchedule: an update whose event is gone replaces the row',
     expect(repo.rows()).toEqual([expect.objectContaining({ id: 'p1', googleEventId: 'g-p1' })]);
   });
 });
+
+/**
+ * The limit of "app first" (characterisation): a new block's row is saved before its insert, but
+ * an insert that gets NO answer (a timeout, a network failure: not row-scoped) still aborts the
+ * apply at that row, as every such error does. Later new blocks are then not saved, and the next
+ * cycle stops at the same unmirrored row again while Google stays unreachable. New blocks appear
+ * at once only when Google answers and refuses (isolated) or the circuit is open.
+ */
+describe('applyDesiredSchedule: app first covers refusals, not an unreachable Google', () => {
+  it('an insert with no answer aborts after saving that one row; the next cycle stops at the same row', async () => {
+    const repo = fakeRepo([]);
+    const unreachable = new TypeError('fetch failed');
+    const mirror: ScheduleMirror = {
+      create: vi.fn(async () => { throw unreachable; }),
+      update: vi.fn(async () => undefined),
+      delete: vi.fn(async () => undefined),
+    };
+    const plan = desired([
+      eBlock({ id: 'task:t1:0', sourceId: 't1' }),
+      eBlock({ id: 'task:t2:0', sourceId: 't2', start: Date.parse('2026-01-05T11:00:00.000Z'), end: Date.parse('2026-01-05T12:00:00.000Z') }),
+    ]);
+    const opts = { now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, isRowScoped: () => false };
+
+    await expect(applyDesiredSchedule(repo, 'u1', plan, opts)).rejects.toBe(unreachable);
+    expect(repo.rows().map((r) => [r.engineKey, r.googleEventId])).toEqual([['task:t1:0', null]]);
+    await expect(applyDesiredSchedule(repo, 'u1', plan, opts)).rejects.toBe(unreachable);
+    expect(repo.rows().map((r) => r.engineKey)).toEqual(['task:t1:0']); // t2 still not saved
+  });
+});
