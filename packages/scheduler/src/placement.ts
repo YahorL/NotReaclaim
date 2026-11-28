@@ -160,6 +160,14 @@ export function placeTaskPieces(
   let remainingFree = mergeIntervals(free);
   const placements: Placement[] = [];
   const unplaced: number[] = [];
+  // In time order from the first shortening on: a shortened piece, and every piece after one,
+  // only goes AFTER the task's latest piece. Before any shortening the pieces are placeItem's,
+  // already in time order. So a task's pieces always run in placement (key) order, and the rest
+  // after the earliest one is exactly what a fresh plan of that rest gives — which keeps a piece
+  // beginning, or Start pressed on it, free of writes. It also closes the gap that starts now to
+  // the smaller pieces of a re-split rest (protected, it takes full pieces only).
+  let latestEnd = -Infinity;
+  let anyShortened = false;
 
   while (queue.length > 0) {
     const target = queue[0]!;
@@ -171,6 +179,8 @@ export function placeTaskPieces(
     let placement: Placement | undefined;
     let shortened = 0;
     for (const s of candidates) {
+      const afterLatest = s.start >= latestEnd;
+      if (anyShortened && !afterLatest) continue;
       if (s.end - s.start >= target && s.start + target <= deadline) {
         // placeItem's rule, verbatim: aligned when the piece still fits, raw start otherwise.
         const aligned = Math.ceil(s.start / GRID_MS) * GRID_MS;
@@ -178,7 +188,7 @@ export function placeTaskPieces(
         placement = { start, end: start + target };
         break;
       }
-      if (protectUntil !== undefined && s.start <= protectUntil) continue;
+      if (!afterLatest || (protectUntil !== undefined && s.start <= protectUntil)) continue;
       const p = shortenedPieceMs(s, target, rest, minChunkMs, maxChunkMs, deadline);
       if (p > 0) {
         const start = Math.ceil(s.start / GRID_MS) * GRID_MS;
@@ -195,6 +205,8 @@ export function placeTaskPieces(
     }
 
     placements.push(placement);
+    latestEnd = Math.max(latestEnd, placement.end);
+    if (shortened > 0) anyShortened = true;
     remainingFree = subtractIntervals(remainingFree, [
       { start: placement.start - gapMs, end: placement.end + gapMs },
     ]);

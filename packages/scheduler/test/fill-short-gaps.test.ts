@@ -172,9 +172,10 @@ describe('fill short gaps: the gap that starts now (protectNowGap = Require Star
   });
 
   it('protected (manual tracking): the slot starting at now takes only full pieces; later gaps may still be shortened', () => {
-    // 11:30–12:15 is shortened (45, leaving 75 = 37½ + 37½). A 37½ piece then fits the now-gap IN
-    // FULL, so it goes there: the accepted "leak" of spec §4.1 — it slides like any un-started piece.
-    expect(layout(schedule({ ...on(i), protectNowGap: true }).blocks, 'T')).toEqual(['Mon 10:05–10:42½', 'Mon 11:30–12:15', 'Tue 09:00–09:37½']);
+    // 11:30–12:15 is shortened (45, leaving 75 = 37½ + 37½). A 37½ piece would fit the now-gap in
+    // full, but after a shortening the pieces only go later in time, so the gap that starts now
+    // never takes the smaller pieces of a re-split rest (the "leak" the first spec accepted).
+    expect(layout(schedule({ ...on(i), protectNowGap: true }).blocks, 'T')).toEqual(['Mon 11:30–12:15', 'Tue 09:00–09:37½', 'Tue 09:40–10:17½']);
   });
 
   it('a full piece still goes into the protected now-gap', () => {
@@ -305,6 +306,10 @@ describe('fill short gaps: properties over 1,500 random days', () => {
               splitDuration(tk.durationMs, tk.maxChunkMs, tk.minChunkMs).slice(0, lengths.length).sort(),
             );
           }
+          // Pieces run in key order: the rest after the earliest piece is what a fresh plan of that
+          // rest would give, so a piece beginning (or Started) changes nothing.
+          const byKey = [...mine].sort((a, b) => Number(a.id.split(':')[2]) - Number(b.id.split(':')[2]));
+          for (let k = 1; k < byKey.length; k++) expect(byKey[k]!.start, `seed ${seed} key order`).toBeGreaterThan(byKey[k - 1]!.start);
           for (const b of mine) {
             expect(b.end, `seed ${seed}`).toBeLessThanOrEqual(tk.dueBy);
             const inside = (ws: Interval[]) => ws.some((w) => b.start >= w.start && b.end <= w.end);
