@@ -193,6 +193,12 @@ export function fakeCalendarEventRepo(seed: CalendarEvent[] = []) {
       Object.assign(row, { googleCalendarId, googleEventId });
       return row;
     },
+    async clearGoogleIds(userId: string, id: string): Promise<CalendarEvent> {
+      const row = rows.find((r) => r.id === id && r.userId === userId);
+      if (!row) throw new NotFoundError(`CalendarEvent ${id}`);
+      Object.assign(row, { googleCalendarId: null, googleEventId: null });
+      return row;
+    },
     async findById(userId: string, id: string): Promise<CalendarEvent | null> {
       return rows.find((r) => r.id === id && r.userId === userId) ?? null;
     },

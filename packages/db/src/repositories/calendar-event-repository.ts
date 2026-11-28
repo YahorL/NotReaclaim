@@ -45,6 +45,18 @@ export function createCalendarEventRepository(prisma: PrismaClient) {
       );
     },
 
+    /**
+     * Unlink an owned event from Google again (null ids): its write-back was definitely refused,
+     * so edits stay local. Throws NotFound for other users' events.
+     */
+    clearGoogleIds(userId: string, id: string): Promise<CalendarEvent> {
+      return updateOwned(
+        `CalendarEvent ${id}`,
+        () => prisma.calendarEvent.updateMany({ where: { id, userId }, data: { googleCalendarId: null, googleEventId: null } }),
+        () => prisma.calendarEvent.findFirstOrThrow({ where: { id, userId } }),
+      );
+    },
+
     findById(userId: string, id: string): Promise<CalendarEvent | null> {
       return prisma.calendarEvent.findFirst({ where: { id, userId } });
     },

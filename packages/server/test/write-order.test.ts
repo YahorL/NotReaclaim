@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { NotFoundError } from '@notreclaim/db';
-import { GoogleAuthError, GoogleNotConnectedError } from '@notreclaim/google';
+import { GoogleApiError, GoogleAuthError, GoogleNotConnectedError, GoogleTimeoutError } from '@notreclaim/google';
 import type { CalendarEvent, ScheduledBlock, Settings } from '@notreclaim/db';
 import { buildTestApp, tokenFor, type TestAppOptions } from './fakes.js';
 
@@ -80,10 +80,10 @@ function harness(opts: TestAppOptions & { onGoogle?: (googleEventId: string) => 
   const { onGoogle, ...appOpts } = opts;
   ctx = buildTestApp({
     getAccessToken: async () => { trace.push('token'); return 'access-1'; },
-    insertEvent: async (_t, calendarId, ev) => {
+    insertEvent: async (_t, calendarId, ev, insertOpts) => {
       await tick();
-      trace.push(`google.insertEvent ${calendarId} ${ev.summary} ${ev.startDateTime}..${ev.endDateTime} | ${await snapshot()}`);
-      return { googleEventId: 'g-new' };
+      trace.push(`google.insertEvent ${calendarId}${insertOpts?.id ? ` id=${insertOpts.id}` : ''} ${ev.summary} ${ev.startDateTime}..${ev.endDateTime} | ${await snapshot()}`);
+      return { googleEventId: insertOpts?.id ?? 'g-new' };
     },
     deleteEvent: async (_t, calendarId, googleEventId) => {
       await tick();
@@ -101,7 +101,7 @@ function harness(opts: TestAppOptions & { onGoogle?: (googleEventId: string) => 
     if (e.type === 'data.changed') trace.push(`emit data.changed [${e.resources.join(',')}] | replans=${ctx.reconcileCalls.length}`);
   });
   traceCalls(ctx.scheduledBlocks, 'blocks', ['listByUserInRange', 'findById', 'create', 'update', 'delete'], trace);
-  traceCalls(ctx.calendarEvents, 'events', ['create', 'findById', 'update', 'setGoogleIds', 'delete'], trace);
+  traceCalls(ctx.calendarEvents, 'events', ['create', 'findById', 'update', 'setGoogleIds', 'clearGoogleIds', 'delete'], trace);
   const send = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: Record<string, unknown>) => {
     const token = await tokenFor(ctx.app);
     return ctx.app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, ...(payload ? { payload } : {}) });
@@ -386,41 +386,80 @@ describe('POST /calendar/events: order', () => {
     h.calendarEvents.create = async (userId, data) => ({ ...(await traced(userId, data)) });
   }
 
-  it('commits the row, awaits the Google insert and the id write, THEN announces and replans; the reply carries the ids', async () => {
+  // C9 (hazard 6.4): the event's id (nre + the row's uuid) is stored on the row BEFORE the
+  // insert, so a sync that lists the new event meanwhile matches this row (no second, read-only
+  // row), and no DB write follows a successful insert (nothing to lose after it).
+  const NRE = 'nre63616c2d31'; // eventIdFor('appEvent', 'cal-1')
+
+  it('commits the row, looks up the token, stores the event id, THEN inserts under it, THEN announces and replans; the reply carries the ids', async () => {
     const h = harness();
     detachCreate(h);
     const res = await h.send('POST', '/calendar/events', body);
     expect(res.statusCode).toBe(201);
-    expect(res.json()).toMatchObject({ id: 'cal-1', googleCalendarId: 'primary', googleEventId: 'g-new', startsAt: '2026-01-06T09:00:00.000Z' });
+    expect(res.json()).toMatchObject({ id: 'cal-1', googleCalendarId: 'primary', googleEventId: NRE, startsAt: '2026-01-06T09:00:00.000Z' });
     expect(h.trace).toEqual([
       'events.create',
       'token',
-      'google.insertEvent primary Standup 2026-01-06T09:00:00Z..2026-01-06T09:30:00Z | blocks=[] events=[cal-1:Standup] announced=0 replans=0',
       'events.setGoogleIds cal-1',
+      `google.insertEvent primary id=${NRE} Standup 2026-01-06T09:00:00Z..2026-01-06T09:30:00Z | blocks=[] events=[cal-1:Standup] announced=0 replans=0`,
       'emit data.changed [calendarEvents,schedule] | replans=0',
     ]);
     expect(h.reconcileCalls).toHaveLength(1);
   });
 
-  it('a setGoogleIds failure after a successful insert is swallowed: 201 with null ids (the Google event is orphaned)', async () => {
+  it('a failing id pre-store makes no insert at all (nothing can be orphaned): 201 with null ids, one warn line', async () => {
     const h = harness();
     detachCreate(h);
-    const traced = h.calendarEvents.setGoogleIds;
-    h.calendarEvents.setGoogleIds = async (userId, id, calendarId, googleEventId) => {
-      await traced(userId, id, calendarId, googleEventId);
-      throw new Error('db down');
-    };
+    const dbDown = new Error('db down');
+    h.calendarEvents.setGoogleIds = async () => { throw dbDown; };
+    await h.app.ready();
+    const warn = vi.spyOn(h.app.log, 'warn');
     const res = await h.send('POST', '/calendar/events', body);
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({ id: 'cal-1', googleCalendarId: null, googleEventId: null });
-    expect(h.trace).toEqual([
-      'events.create',
-      'token',
-      'google.insertEvent primary Standup 2026-01-06T09:00:00Z..2026-01-06T09:30:00Z | blocks=[] events=[cal-1:Standup] announced=0 replans=0',
-      'events.setGoogleIds cal-1',
-      'emit data.changed [calendarEvents,schedule] | replans=0',
+    expect(h.trace.some((t) => t.startsWith('google.'))).toBe(false);
+    expect(warn.mock.calls).toEqual([[{ err: dbDown, eventId: 'cal-1' }, 'google write-back failed: event not mirrored']]);
+  });
+
+  it('an insert answered 409 (the id exists: an earlier attempt landed) adopts the event with a PATCH; the ids stay', async () => {
+    const h = harness({
+      insertEvent: async () => { throw new GoogleApiError(409, 'duplicate', 'duplicate', 'global'); },
+    });
+    detachCreate(h);
+    const res = await h.send('POST', '/calendar/events', body);
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ googleCalendarId: 'primary', googleEventId: NRE });
+    expect(h.trace.filter((t) => t.startsWith('google.')).map((t) => t.split(' | ')[0])).toEqual([
+      `google.patchEvent primary/${NRE} Standup 2026-01-06T09:00:00Z..2026-01-06T09:30:00Z`,
     ]);
-    expect(h.reconcileCalls).toHaveLength(1);
+  });
+
+  it.each([
+    ['a 403', new GoogleApiError(403, 'forbidden')],
+    ['a 400', new GoogleApiError(400, 'bad request')],
+  ])('a definite refusal (%s) clears the ids again: 201 with null ids, one warn line', async (_name, refusal) => {
+    const h = harness({ insertEvent: async () => { throw refusal; } });
+    detachCreate(h);
+    await h.app.ready();
+    const warn = vi.spyOn(h.app.log, 'warn');
+    const res = await h.send('POST', '/calendar/events', body);
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ googleCalendarId: null, googleEventId: null });
+    expect(h.trace).toEqual(['events.create', 'token', 'events.setGoogleIds cal-1', 'events.clearGoogleIds cal-1', 'emit data.changed [calendarEvents,schedule] | replans=0']);
+    expect(warn.mock.calls).toEqual([[{ err: refusal, eventId: 'cal-1' }, 'google write-back failed: event not mirrored']]);
+  });
+
+  it.each([
+    ['a timeout (the insert may have landed)', new GoogleTimeoutError(15_000)],
+    ['a 5xx (it may have been applied)', new GoogleApiError(503, 'backend error')],
+    ['a network failure', new TypeError('fetch failed')],
+  ])('%s keeps the ids: a later edit or delete then targets the right event', async (_name, failure) => {
+    const h = harness({ insertEvent: async () => { throw failure; } });
+    detachCreate(h);
+    const res = await h.send('POST', '/calendar/events', body);
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ googleCalendarId: 'primary', googleEventId: NRE });
+    expect(h.trace).not.toContain('events.clearGoogleIds cal-1');
   });
 
   it('blocked time: create, announce, replan — no token, no Google', async () => {
@@ -557,7 +596,7 @@ describe('Google write-back failures are swallowed with a warn line', () => {
     expect(calls).toEqual([[{ err: googleDown, eventId: 'cal-1' }, 'google write-back failed: event not mirrored']]);
   });
 
-  it('POST /calendar/events (setGoogleIds fails after the insert)', async () => {
+  it('POST /calendar/events (storing the event id before the insert fails)', async () => {
     const dbDown = new Error('db down');
     const h = harness();
     h.calendarEvents.setGoogleIds = async () => { throw dbDown; };

@@ -165,6 +165,35 @@ describe('CalendarEventRepository', () => {
     expect(after?.source).toBe('app');
   });
 
+  // Hazard 6.4: a sync that lists a just-written-back app event before its ids reach the row.
+  it('the event id stored BEFORE the insert: a sync listing the new event updates the app row — one row, still app (C9)', async () => {
+    const user = await users.create({ email: 'prestore@example.com' });
+    const created = await repo.create(user.id, { title: 'Standup', startsAt: new Date('2026-01-01T09:00:00.000Z'), endsAt: new Date('2026-01-01T09:30:00.000Z') });
+    await repo.setGoogleIds(user.id, created.id, 'primary', 'nreabc12'); // stored first, then inserted
+    await repo.upsertMany(user.id, [event({ googleEventId: 'nreabc12', title: 'Standup', startsAt: created.startsAt, endsAt: created.endsAt })]);
+    const all = await repo.listByUserInRange(user.id, new Date('2026-01-01T00:00:00.000Z'), new Date('2026-01-02T00:00:00.000Z'));
+    expect(all.map((e) => [e.id, e.source, e.googleEventId])).toEqual([[created.id, 'app', 'nreabc12']]);
+  });
+
+  it('the old order (insert, then a sync, then the id write) is what duplicated: the id write then conflicts with the mirror row', async () => {
+    const user = await users.create({ email: 'oldorder@example.com' });
+    const created = await repo.create(user.id, { title: 'Standup', startsAt: new Date('2026-01-01T09:00:00.000Z'), endsAt: new Date('2026-01-01T09:30:00.000Z') });
+    await repo.upsertMany(user.id, [event({ googleEventId: 'g-new', title: 'Standup' })]); // the sync got there first
+    await expect(repo.setGoogleIds(user.id, created.id, 'primary', 'g-new')).rejects.toThrow();
+    const all = await repo.listByUserInRange(user.id, new Date('2026-01-01T00:00:00.000Z'), new Date('2026-01-02T00:00:00.000Z'));
+    expect(all.map((e) => e.source).sort()).toEqual(['app', 'google']); // the duplicate
+  });
+
+  it('clearGoogleIds unlinks an owned event (scoped to the user) and throws NotFound otherwise', async () => {
+    const user = await users.create({ email: 'clear@example.com' });
+    const other = await users.create({ email: 'clear-other@example.com' });
+    const created = await repo.create(user.id, { title: 'Standup', startsAt: new Date('2026-01-01T09:00:00.000Z'), endsAt: new Date('2026-01-01T09:30:00.000Z') });
+    await repo.setGoogleIds(user.id, created.id, 'primary', 'nreabc12');
+    await expect(repo.clearGoogleIds(other.id, created.id)).rejects.toMatchObject({ name: 'NotFoundError' });
+    const cleared = await repo.clearGoogleIds(user.id, created.id);
+    expect(cleared).toMatchObject({ id: created.id, googleCalendarId: null, googleEventId: null, source: 'app' });
+  });
+
   it('update changes fields, scoped to the user, leaving source and google ids alone', async () => {
     const user = await users.create({ email: 'cupd1@example.com' });
     const other = await users.create({ email: 'cupd2@example.com' });

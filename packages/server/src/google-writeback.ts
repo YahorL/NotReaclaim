@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import type { CalendarEvent } from '@notreclaim/db';
-import { GoogleNotConnectedError, PRIMARY_CALENDAR_ID } from '@notreclaim/google';
+import {
+  GoogleApiError, GoogleNotConnectedError, GoogleTimeoutError, PRIMARY_CALENDAR_ID, eventIdFor, insertOrAdopt,
+} from '@notreclaim/google';
 import type { AppDeps } from './app.js';
 
 /**
@@ -31,9 +33,17 @@ export async function bestEffortGoogleWrite(
 }
 
 /**
- * Best-effort mirror of a just-created app event to the user's primary Google calendar.
- * Returns the row carrying the Google ids, or `event` unchanged when anything failed (no
- * Google account, the insert, or storing the ids — the last one orphans the Google copy).
+ * Best-effort mirror of a just-created app event to the user's primary Google calendar, under
+ * the id derived from the row (eventIdFor 'appEvent'). Order (hazard 6.4): the token lookup, then
+ * the ids are stored on the row, THEN the insert. A sync that lists the new event before this
+ * returns therefore finds this row by its ids and updates it (it stays an editable app row)
+ * instead of adding a read-only duplicate, and no DB write follows a successful insert. A repeat
+ * of an insert that landed adopts it (insertOrAdopt, PATCH: the user may enrich it in Google).
+ *
+ * After a failed insert: a definite refusal (a Google 4xx answer) clears the ids again — the row
+ * is unmirrored and its edits stay local, as before. Anything else (a timeout, a 5xx, a network
+ * failure) KEEPS them: the insert may have landed, and a later edit or delete then targets the
+ * right event (a 404 there is only logged). Returns the row as stored; failures are logged.
  */
 export async function mirrorNewAppEvent(
   app: FastifyInstance,
@@ -47,13 +57,29 @@ export async function mirrorNewAppEvent(
     app, deps, userId,
     { fields: { eventId: event.id }, message: 'google write-back failed: event not mirrored', quietWhenNotConnected: true },
     async (accessToken) => {
-      const { googleEventId } = await deps.google.client.insertEvent(accessToken, PRIMARY_CALENDAR_ID, {
-        summary: body.title, startDateTime: body.startsAt, endDateTime: body.endsAt,
-      });
-      mirrored = await deps.repos.calendarEvents.setGoogleIds(userId, event.id, PRIMARY_CALENDAR_ID, googleEventId);
+      const id = eventIdFor('appEvent', event.id);
+      mirrored = await deps.repos.calendarEvents.setGoogleIds(userId, event.id, PRIMARY_CALENDAR_ID, id);
+      let googleEventId: string;
+      try {
+        googleEventId = await insertOrAdopt(deps.google.client, accessToken, PRIMARY_CALENDAR_ID, id, {
+          summary: body.title, startDateTime: body.startsAt, endDateTime: body.endsAt,
+        }, 'patch');
+      } catch (err) {
+        if (isDefiniteRefusal(err)) mirrored = await deps.repos.calendarEvents.clearGoogleIds(userId, event.id);
+        throw err; // logged by bestEffortGoogleWrite
+      }
+      // Only after a 409 whose adopting PATCH found nothing to write: Google picked the id.
+      if (googleEventId !== id) {
+        mirrored = await deps.repos.calendarEvents.setGoogleIds(userId, event.id, PRIMARY_CALENDAR_ID, googleEventId);
+      }
     },
   );
   return mirrored;
+}
+
+/** Google answered and refused the write (4xx): it was not applied. A timeout or 5xx may have been. */
+function isDefiniteRefusal(err: unknown): boolean {
+  return err instanceof GoogleApiError && !(err instanceof GoogleTimeoutError) && err.status >= 400 && err.status < 500;
 }
 
 /**

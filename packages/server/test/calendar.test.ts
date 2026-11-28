@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { CalendarEvent, Settings } from '@notreclaim/db';
+import { GoogleApiError } from '@notreclaim/google';
 import { buildTestApp, tokenFor } from './fakes.js';
 
 function event(over: Partial<CalendarEvent> = {}): CalendarEvent {
@@ -97,10 +98,10 @@ describe('POST /calendar/events', () => {
     expect(res.json().googleCalendarId).toBe('primary');
   });
 
-  it('stays local when the write-back fails', async () => {
+  it('stays local when Google refuses the write-back', async () => {
     const { app } = buildTestApp({
       accessToken: 'at-1',
-      insertEvent: async () => { throw new Error('google down'); },
+      insertEvent: async () => { throw new GoogleApiError(400, 'bad request'); },
     });
     const token = await tokenFor(app);
     const res = await app.inject({ method: 'POST', url: '/calendar/events', headers: { authorization: `Bearer ${token}` }, payload: body });
