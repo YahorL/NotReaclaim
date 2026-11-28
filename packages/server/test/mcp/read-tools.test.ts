@@ -38,7 +38,7 @@ const settingsRow = (over: Partial<Settings> = {}): Settings => ({
   // Mon–Fri 09:00–17:00 local.
   workingHours: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, startMinute: 540, endMinute: 1020 })) as never,
   horizonDays: 7, defaultMinChunkMs: 30 * MIN, defaultMaxChunkMs: HOUR, meetingBufferMs: 0, taskBufferMs: 0,
-  requireStartToTrack: false, requireStartSince: null, dayStartMinute: 0,
+  requireStartToTrack: false, requireStartSince: null, dayStartMinute: 0, fillShortGaps: false,
   createdAt: new Date(0), updatedAt: new Date(0), ...over,
 }) as Settings;
 

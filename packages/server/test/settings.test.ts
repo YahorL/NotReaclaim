@@ -374,7 +374,7 @@ describe('mode switches racing each other always leave a consistent (mode, times
     const ctx = buildTestApp({
       settings: {
         id: 's1', userId: 'u1', timezone: 'UTC', workingHours: [] as never, horizonDays: 7, defaultMinChunkMs: 1800000,
-        defaultMaxChunkMs: 3600000, meetingBufferMs: 0, taskBufferMs: 0, dayStartMinute: 0,
+        defaultMaxChunkMs: 3600000, meetingBufferMs: 0, taskBufferMs: 0, dayStartMinute: 0, fillShortGaps: false,
         createdAt: new Date(0), updatedAt: new Date(0), ...initial,
       },
       now: () => clockNow,

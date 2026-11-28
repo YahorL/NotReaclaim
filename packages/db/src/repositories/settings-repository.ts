@@ -14,6 +14,8 @@ export interface UpsertSettingsInput {
   /** See the schema. Absent = unchanged; the server sets it on the requireStartToTrack transitions. */
   requireStartSince?: Date | null;
   dayStartMinute?: number;
+  /** See the schema. Absent on create = false. */
+  fillShortGaps?: boolean;
 }
 
 export type UpdateSettingsInput = Partial<UpsertSettingsInput>;

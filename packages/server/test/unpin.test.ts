@@ -28,7 +28,7 @@ const settings = (): Settings => ({
   id: 's1', userId: 'u1', timezone: 'utc',
   workingHours: [{ weekday: 1, startMinute: 540, endMinute: 1020 }] as unknown as Settings['workingHours'],
   horizonDays: 1, defaultMinChunkMs: 3_600_000, defaultMaxChunkMs: 3_600_000,
-  meetingBufferMs: 0, taskBufferMs: 0, requireStartToTrack: false, requireStartSince: null, dayStartMinute: 0,
+  meetingBufferMs: 0, taskBufferMs: 0, requireStartToTrack: false, requireStartSince: null, dayStartMinute: 0, fillShortGaps: false,
   createdAt: new Date(0), updatedAt: new Date(0),
 });
 const task = (): Task => ({

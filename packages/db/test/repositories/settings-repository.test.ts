@@ -69,6 +69,18 @@ describe('SettingsRepository', () => {
     expect((await repo.getByUserId(user.id))?.dayStartMinute).toBe(180);
   });
 
+  it('defaults fillShortGaps to false and round-trips it through upsert and update', async () => {
+    const user = await users.create({ email: 'gaps@example.com' });
+    expect((await repo.upsert(user.id, settingsInput())).fillShortGaps).toBe(false);
+    expect((await repo.upsert(user.id, { ...settingsInput(), fillShortGaps: true })).fillShortGaps).toBe(true);
+    const patched = await repo.update(user.id, { fillShortGaps: false });
+    expect(patched.fillShortGaps).toBe(false);
+    expect(patched.horizonDays).toBe(14); // the column default, untouched by the update
+    expect((await repo.update(user.id, { horizonDays: 9 })).fillShortGaps).toBe(false);
+    await repo.update(user.id, { fillShortGaps: true });
+    expect((await repo.getByUserId(user.id))?.fillShortGaps).toBe(true);
+  });
+
   it('update writes only the given fields and leaves every other column as stored', async () => {
     const user = await users.create({ email: 'patch@example.com' });
     const created = await repo.upsert(user.id, { ...settingsInput(), horizonDays: 7, dayStartMinute: 180, requireStartToTrack: true });

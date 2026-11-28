@@ -70,6 +70,10 @@ model Settings {
   /// Visual planner day boundary, in minutes past local midnight (0-1439). 180 = a day column
   /// runs 03:00 → 03:00. Display only: scheduling semantics keep the midnight boundary.
   dayStartMinute    Int      @default(0)
+  /// Fill short gaps: a task piece may be shortened (never below the task's min chunk) to fit a
+  /// free gap shorter than the piece; the rest of the task is then split evenly again. Off = the
+  /// engine's placement is exactly as before. Tasks only, never habits.
+  fillShortGaps     Boolean  @default(false)
   createdAt         DateTime @default(now()) @db.Timestamptz
   updatedAt         DateTime @updatedAt @db.Timestamptz
 

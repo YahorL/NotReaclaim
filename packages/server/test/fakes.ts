@@ -117,7 +117,7 @@ export function fakeSettingsRepo(seed: Settings | null = null) {
         ? { ...row, ...data } as Settings
         : {
           id: 'settings-1', userId, horizonDays: 14, meetingBufferMs: 0, taskBufferMs: 0,
-          requireStartToTrack: false, requireStartSince: null, dayStartMinute: 0,
+          requireStartToTrack: false, requireStartSince: null, dayStartMinute: 0, fillShortGaps: false,
           createdAt: new Date(0), updatedAt: new Date(0),
           ...data,
         } as Settings;

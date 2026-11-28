@@ -19,7 +19,7 @@ const blockRow = (over: Partial<ScheduledBlock>): ScheduledBlock => ({
 const settingsRow = (requireStartToTrack: boolean): Settings => ({
   id: 's1', userId: 'u1', timezone: 'UTC', workingHours: [] as never, horizonDays: 7,
   defaultMinChunkMs: 1_800_000, defaultMaxChunkMs: 3_600_000, meetingBufferMs: 0, taskBufferMs: 0,
-  requireStartToTrack, requireStartSince: null, dayStartMinute: 0, createdAt: new Date(0), updatedAt: new Date(0),
+  requireStartToTrack, requireStartSince: null, dayStartMinute: 0, fillShortGaps: false, createdAt: new Date(0), updatedAt: new Date(0),
 }) as Settings;
 
 function deferred() {
