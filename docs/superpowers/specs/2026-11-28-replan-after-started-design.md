@@ -90,9 +90,15 @@ Even an on-time Start on a 2-hour, two-part task swept the second part at the pr
 - The replan also re-arms or cancels the wake-up.
 - Every other deleted block still triggers no replan (the earlier deliberate decision). The lock and Google choreography of the route are unchanged.
 - Before this, the task stayed held until the stale timer fired at the block's OLD end.
+- **What the user sees.** The replan puts the task's time back into the first free slot at once, and that is usually NOW. Example (buffer 0): a 2-hour task with parts 09:00–10:00 and 10:00–11:00, Started at 09:00; the user deletes that tile at 09:10.
+  - A new, un-started tile 09:10–10:10 appears in the same place; it takes the freed engine key.
+  - Part 2 moves to 10:10–11:10.
+  - In automatic tracking the new tile counts from 09:10 once begun.
+  - The 09:00–09:10 already worked is dropped from the record.
+  - This follows from the owner's rule "ended or removed → planned again, right away". What deleting a block should mean stays an open question (§4).
+- The decision reads the row under the lock, not the unlocked peek (pinned by a test that Starts or un-Starts the row while the DELETE waits for the lock).
 
 **Not covered:**
-- Several server processes would each fire. The replan queue and user lock already assume one process.
 - Several server processes would each fire. The replan queue and user lock already assume one process.
 
 ## 4. Known limits
@@ -104,6 +110,13 @@ Even an on-time Start on a 2-hour, two-part task swept the second part at the pr
   - In automatic tracking, one still ahead is swept the same way.
   - The new key rule fixes the related worse case only: an un-pinned **ended** Started row is never moved.
   - Follow-up: treat Started rows like pinned ones in apply and assemble, or hide Unpin on Started tiles.
+- **Un-pinned, keyed Started block ahead** (follows from the Unpin limit above).
+  - A Started block holds its task anywhere ahead when it is pinned, or un-pinned without an engine key.
+  - An un-pinned Started block that still holds an engine key is swept by the next replan.
+  - Its task's time then appears only at the FOLLOWING replan: with no Started row left, the wake-up is cancelled, not armed.
+  - Follow-up: treat Started rows like pinned ones in apply, or hide Unpin on Started tiles.
+- **Arming is best effort.** After a transient DB error on the latest arming read, there may be no timer until the user's next replan (logged).
+- **Open product question: what should deleting a block mean?** Today a deleted Started block's task is planned again at once, usually from now (§3), and the minutes worked on it are dropped. Deleting any other block plans nothing until the next replan.
 - **Hand-placed never-Started blocks beyond the horizon** (pre-existing, not changed here): such a block is not read by assemble, so it does not cover its length, and that time can be planned again inside the horizon. Started blocks there are handled (§2).
 - **Early Start moves pieces.** Early Start moves the block onto earlier time. The task's own later parts and other tasks re-flow like on any replan (updates, no create or delete). A Start that lengthens the block (§2) shrinks the later parts at the press instead.
 - **Start on an off-grid planned start** (10:10 → 10:15) drops 5 minutes. This is the pre-existing `round15` behaviour.
@@ -115,7 +128,7 @@ These are the tasks that will be planned again at their user's next replan:
 - at least one Started block, none still running or ahead;
 - time left.
 
-A Started block anywhere ahead, beyond the horizon included, counts as "still running" here, and the app agrees: it holds the task (§2).
+A Started block anywhere ahead, beyond the horizon included, counts as "still running" here, and the app agrees: it holds the task (§2). The one exception is an un-pinned Started block that still holds an engine key: the next replan sweeps it, and its task is planned at the replan after that (§4).
 
 `spent_min` is exactly the app's rule: every finished block in automatic tracking, only finished Started blocks with "Require Start to track" on. `left_min` is `total − spent`; the app also subtracts future pinned (hand-placed) blocks, so it may plan less.
 
@@ -178,6 +191,8 @@ Past-due tasks in the list will show in the amber "unscheduled" banner and the �
   - Also: the tasks announcement after a successful or failed replan; two arms resolving out of order; `armAtBoot` arming the right users and logging a failing query.
 - Review follow-ups (2026-11-28):
   - core: a Started block beyond the horizon, holding and covering, mutant-discriminating (once through the world harness, once through `planLocally`); a hand-placed block of a held task is not planned ahead; a lengthening Start shrinks the later part at the press;
+  - core: an un-pinned Started block beyond the horizon holds but is not coverage (the pinned-only decision);
+  - server: DELETE decides on the row read under the lock (the row Started, or no longer Started, while the request waited);
   - server: deleting a Started block replans right away (a real `makeReplan` + `planLocally` + wake-up), deleting a never-Started block still does not (pinned again in `write-order` with the unchanged trace).
 - `google/test/reconcile-tracking.test.ts`:
   - "Start next" on a Started piece now inserts t1's rest once;

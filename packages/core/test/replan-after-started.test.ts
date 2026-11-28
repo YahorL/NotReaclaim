@@ -214,6 +214,25 @@ describe('assemble: which tasks are held, and how much the engine gets', () => {
     expect(input.tasks.find((t) => t.id === 't1')!.durationMs).toBe(expected * M);
   });
 
+  it('an UN-pinned Started block beyond the horizon holds the task but is not coverage (as inside the horizon; it is swept anyway)', async () => {
+    const far = startedBlock('09:00', '09:00', {
+      pinned: false, engineKey: null,
+      startsAt: new Date('2026-01-09T09:00:00.000Z'), endsAt: new Date('2026-01-09T10:00:00.000Z'),
+      startedAt: new Date('2026-01-05T11:00:00.000Z'),
+    });
+    const ahead = [60, 30].map((m, i) => makeBlock({
+      id: `p${i}`, taskId: 't1', pinned: false, engineKey: `task:t1:${i}`,
+      startsAt: new Date(Date.parse('2026-01-05T13:00:00.000Z') + i * 2 * H), endsAt: new Date(Date.parse('2026-01-05T13:00:00.000Z') + i * 2 * H + m * M),
+    }));
+    const rows = [far, ...ahead];
+    const input = await assembleScheduleInput({
+      ...repos(rows, { horizonDays: 1 }),
+      scheduledBlocks: { listByUserInRange: async (_u, s, e) => rows.filter((b) => b.startsAt < e && b.endsAt > s) },
+    }, 'u1', NOW);
+    // Held (capped to the 90 planned ahead), but no coverage: 120 − 0 = 120 remain → 90, not 60.
+    expect(input.tasks.find((t) => t.id === 't1')!.durationMs).toBe(90 * M);
+  });
+
   it('held task + a hand-placed (pinned, never Started) block ahead: the engine gets nothing extra for it', async () => {
     // Started 11:45–12:30 running (45), hand-placed 13:00–13:30 (30): 120 − 75 = 45 remain, nothing planned ahead.
     const hand = makeBlock({

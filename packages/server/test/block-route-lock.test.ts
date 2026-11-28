@@ -183,6 +183,20 @@ describe('block routes wait for a replan that holds the user lock, then apply on
     expect(h.emitted.filter((e) => e.type === 'data.changed')).toEqual([]);
   });
 
+  it.each([
+    [false, true, 'a block Started while the DELETE waited for the lock: the re-plan IS requested'],
+    [true, false, 'a block no longer Started by the time the lock is held: no re-plan'],
+  ])('DELETE decides on the row read UNDER the lock (Started at the peek: %s, under the lock: %s): %s', async (atPeek, underLock) => {
+    const h = harness({ blocks: [block({ pinned: true, startedAt: atPeek ? T('2026-01-05T09:00:00.000Z') : null })] });
+    const held = h.holdLock();
+    const res = h.send('DELETE', '/schedule/b1');
+    await untilQueued(h);
+    await held.release(() => h.raw.update('u1', 'b1', { startedAt: underLock ? T('2026-01-05T09:00:00.000Z') : null }));
+    expect((await res).statusCode).toBe(204);
+    await flush();
+    expect(h.reconcileCalls).toHaveLength(underLock ? 1 : 0);
+  });
+
   it('DELETE: the Google delete and the row delete both wait for the lock', async () => {
     const deleted: string[] = [];
     const h = harness({
