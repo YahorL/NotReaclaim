@@ -17,6 +17,8 @@ import { ensureAutoScheduledCalendar } from './ensure-calendar.js';
 import { detectDrift } from './detect-drift.js';
 import { toGoogleEventWrite } from './writeback.js';
 import { GoogleApiError, GoogleTimeoutError } from './errors.js';
+import { eventIdFor } from './event-ids.js';
+import { insertOrAdopt } from './insert-or-adopt.js';
 
 /**
  * A Google error that belongs to the one event being written, so apply may skip that row and
@@ -100,8 +102,13 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
     horizonEndMs(now, driftSettings.horizonDays),
   );
 
-  const insert: ScheduleMirror['create'] = async (block) => {
-    const { googleEventId } = await deps.client.insertEvent(accessToken, calendarId, toGoogleEventWrite(block));
+  // A block with a row gets the id derived from that row (eventIdFor): repeating an insert whose
+  // reply or id write was lost then adopts the event it made (409) instead of adding a second.
+  const insert: ScheduleMirror['create'] = async (block, row) => {
+    const write = toGoogleEventWrite(block);
+    const googleEventId = row
+      ? await insertOrAdopt(deps.client, accessToken, calendarId, eventIdFor('block', row.id), write, 'put')
+      : (await deps.client.insertEvent(accessToken, calendarId, write)).googleEventId;
     return { googleEventId, googleCalendarId: calendarId };
   };
   const mirror: ScheduleMirror = {
@@ -109,7 +116,7 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
     update: async (block, existing) => {
       // A block planned locally before Google was linked has no event yet: create it (apply
       // stores the returned ids) instead of PUTting to `events/null`, which Google 404s.
-      if (existing.googleEventId == null) return insert(block);
+      if (existing.googleEventId == null) return insert(block, existing);
       await deps.client.updateEvent(accessToken, calendarId, existing.googleEventId, toGoogleEventWrite(block));
       return undefined;
     },

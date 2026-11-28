@@ -18,7 +18,14 @@ import type {
   ListEventsArgs,
   ListEventsResult,
 } from '../src/client.js';
-import { SyncTokenExpiredError } from '../src/errors.js';
+import { GoogleApiError, SyncTokenExpiredError } from '../src/errors.js';
+
+/** One event in FakeGoogleClient's opt-in store. */
+export interface FakeStoredEvent extends Omit<GoogleEventWrite, 'status'> {
+  id: string;
+  calendarId: string;
+  status: 'confirmed' | 'cancelled';
+}
 
 export function makeUser(over: Partial<User> = {}): User {
   return {
@@ -80,16 +87,63 @@ export class FakeGoogleClient implements GoogleClient {
   async listEvents(args: ListEventsArgs): Promise<ListEventsResult> {
     this.listCalls.push(args);
     const next = this.listQueue.shift();
+    // Store mode with nothing scripted: list the calendar's live events, as Google would.
+    if (next === undefined && this.eventStore) {
+      return {
+        events: this.liveEvents(args.calendarId).map((e) => ({
+          id: e.id, status: 'confirmed', summary: e.summary,
+          start: { dateTime: e.startDateTime }, end: { dateTime: e.endDateTime },
+        })),
+      };
+    }
     if (next === undefined) return { events: [] };
     if (next === 'GONE') throw new SyncTokenExpiredError();
     return next;
   }
 
   createdCalendars: string[] = [];
-  insertedEvents: Array<{ calendarId: string; event: GoogleEventWrite }> = [];
+  insertedEvents: Array<{ calendarId: string; event: GoogleEventWrite; id?: string }> = [];
   updatedEvents: Array<{ calendarId: string; googleEventId: string; event: GoogleEventWrite }> = [];
+  patchedEvents: Array<{ calendarId: string; googleEventId: string; event: GoogleEventWrite }> = [];
   deletedEvents: Array<{ calendarId: string; googleEventId: string }> = [];
   private insertCount = 0;
+
+  /**
+   * Opt-in Google-like event store (null = the legacy scripted fake, which ignores client-chosen
+   * ids and hands out `g-evt-N`). In store mode an insert honours its id and answers 409 on an
+   * id the calendar already holds; a write to an unknown id answers 404; a delete cancels the
+   * event; and an unscripted listing lists the live events. The two Google behaviours the docs
+   * leave open are switches: whether a DELETED event's id stays reserved (409 on re-insert), and
+   * what a PUT/PATCH to a deleted event does — 404, 410, un-cancel it (with status confirmed in
+   * the body), or answer 200 and leave it cancelled.
+   */
+  eventStore: { reserveDeletedIds: boolean; writeToDeleted: 'notFound' | 'gone' | 'revives' | 'staysCancelled' } | null = null;
+  private stored = new Map<string, FakeStoredEvent>();
+  private generated = 0;
+
+  liveEvents(calendarId: string): FakeStoredEvent[] {
+    return [...this.stored.values()].filter((e) => e.calendarId === calendarId && e.status === 'confirmed');
+  }
+
+  liveEvent(calendarId: string, id: string): FakeStoredEvent | undefined {
+    return this.liveEvents(calendarId).find((e) => e.id === id);
+  }
+
+  /** Store mode: what Google does with a PUT/PATCH to `id` (throws, or applies the write). */
+  private writeStored(calendarId: string, id: string, event: GoogleEventWrite): void {
+    const existing = this.stored.get(`${calendarId}/${id}`);
+    if (!existing) throw new GoogleApiError(404, 'Not Found', 'notFound', 'global');
+    if (existing.status === 'cancelled') {
+      const mode = this.eventStore!.writeToDeleted;
+      if (mode === 'notFound') throw new GoogleApiError(404, 'Not Found', 'notFound', 'global');
+      if (mode === 'gone') throw new GoogleApiError(410, 'Resource has been deleted', 'deleted', 'global');
+      const { status, ...fields } = event;
+      Object.assign(existing, fields, mode === 'revives' && status === 'confirmed' ? { status: 'confirmed' } : {});
+      return;
+    }
+    const { status: _status, ...fields } = event;
+    Object.assign(existing, fields);
+  }
 
   async createCalendar(_accessToken: string, summary: string): Promise<{ calendarId: string }> {
     this.createdCalendars.push(summary);
@@ -102,11 +156,24 @@ export class FakeGoogleClient implements GoogleClient {
    */
   insertFailure: ((event: GoogleEventWrite) => Error | undefined) | null = null;
 
-  async insertEvent(_accessToken: string, calendarId: string, event: GoogleEventWrite): Promise<{ googleEventId: string }> {
+  async insertEvent(
+    _accessToken: string, calendarId: string, event: GoogleEventWrite, opts?: { id?: string },
+  ): Promise<{ googleEventId: string }> {
     const failure = this.insertFailure?.(event);
     if (failure) throw failure;
+    if (this.eventStore) {
+      const id = opts?.id ?? `gen${++this.generated}`;
+      const existing = this.stored.get(`${calendarId}/${id}`);
+      if (existing && (existing.status === 'confirmed' || this.eventStore.reserveDeletedIds)) {
+        throw new GoogleApiError(409, 'The requested identifier already exists.', 'duplicate', 'global');
+      }
+      this.insertedEvents.push({ calendarId, event, ...(opts?.id ? { id: opts.id } : {}) });
+      const { status: _status, ...fields } = event;
+      this.stored.set(`${calendarId}/${id}`, { ...fields, id, calendarId, status: 'confirmed' });
+      return { googleEventId: id };
+    }
     this.insertCount += 1;
-    this.insertedEvents.push({ calendarId, event });
+    this.insertedEvents.push({ calendarId, event, ...(opts?.id ? { id: opts.id } : {}) });
     return { googleEventId: `g-evt-${this.insertCount}` };
   }
 
@@ -118,12 +185,19 @@ export class FakeGoogleClient implements GoogleClient {
 
   async updateEvent(_accessToken: string, calendarId: string, googleEventId: string, event: GoogleEventWrite): Promise<void> {
     await this.onUpdateEvent?.(googleEventId);
+    if (this.eventStore) this.writeStored(calendarId, googleEventId, event);
     this.updatedEvents.push({ calendarId, googleEventId, event });
   }
 
-  async patchEvent(): Promise<void> {}
+  async patchEvent(_accessToken: string, calendarId: string, googleEventId: string, event: GoogleEventWrite): Promise<void> {
+    if (this.eventStore) this.writeStored(calendarId, googleEventId, event);
+    this.patchedEvents.push({ calendarId, googleEventId, event });
+  }
 
+  /** Store mode: cancels the event; an unknown id is no error (the real client treats 404/410 as done). */
   async deleteEvent(_accessToken: string, calendarId: string, googleEventId: string): Promise<void> {
+    const existing = this.stored.get(`${calendarId}/${googleEventId}`);
+    if (existing) existing.status = 'cancelled';
     this.deletedEvents.push({ calendarId, googleEventId });
   }
 }

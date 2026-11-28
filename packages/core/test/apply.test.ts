@@ -169,7 +169,10 @@ describe('applyDesiredSchedule (pinned blocks are mirrored too)', () => {
     const mirror = stubMirror();
     const res = await applyDesiredSchedule(repo, 'u1', desired([]), { now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror });
     expect(mirror.create).toHaveBeenCalledTimes(1);
-    expect(mirror.create).toHaveBeenCalledWith(expect.objectContaining({ id: 'p1', sourceType: 'task', sourceId: 't1', title: 'A' }));
+    expect(mirror.create).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'p1', sourceType: 'task', sourceId: 't1', title: 'A' }),
+      expect.objectContaining({ id: 'p1' }), // the row: its event id is derived from it
+    );
     expect(repo.create).not.toHaveBeenCalled(); // the row exists: update it, never re-create it
     expect(repo.update).toHaveBeenCalledWith('u1', 'p1', { googleEventId: 'g1', googleCalendarId: 'cal1' });
     expect(res).toEqual({ created: 0, updated: 0, deleted: 0, pinnedSynced: 1, pinnedFailed: 0, attached: 0, attachFailed: 0 });

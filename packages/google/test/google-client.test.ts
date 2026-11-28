@@ -47,6 +47,28 @@ describe('googleClient.patchEvent', () => {
   });
 });
 
+describe('googleClient.insertEvent', () => {
+  it('sends a client-chosen id in the body when given', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{"id":"nrbabc12"}', { status: 200 }));
+    expect(await client.insertEvent('at-1', 'cal one', write, { id: 'nrbabc12' })).toEqual({ googleEventId: 'nrbabc12' });
+    const call = lastCall();
+    expect(call.method).toBe('POST');
+    expect(call.body).toEqual({ id: 'nrbabc12', summary: 'Renamed', start: { dateTime: write.startDateTime }, end: { dateTime: write.endDateTime } });
+  });
+
+  it('sends no id without one (Google picks it), and a status only when the write carries one', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{"id":"g1"}', { status: 200 }));
+    await client.insertEvent('at-1', 'cal one', write);
+    expect(lastCall().body).not.toHaveProperty('id');
+    expect(lastCall().body).not.toHaveProperty('status');
+  });
+
+  it('an adopting write sends status confirmed', async () => {
+    await client.updateEvent('at-1', 'cal one', 'g:1', { ...write, status: 'confirmed' });
+    expect(lastCall().body).toMatchObject({ status: 'confirmed' });
+  });
+});
+
 describe('GoogleApiError reason and domain', () => {
   it('are parsed from Google\'s JSON error body', async () => {
     const body = JSON.stringify({ error: { errors: [{ domain: 'usageLimits', reason: 'rateLimitExceeded', message: 'Rate Limit Exceeded' }], code: 403, message: 'Rate Limit Exceeded' } });

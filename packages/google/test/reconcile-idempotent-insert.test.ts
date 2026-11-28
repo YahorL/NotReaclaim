@@ -1,0 +1,107 @@
+import { describe, it, expect } from 'vitest';
+import { reconcile } from '../src/reconcile.js';
+import { eventIdFor } from '../src/event-ids.js';
+import {
+  FakeGoogleClient, fakeUserRepo, fakeScheduledBlockStore, fakeSchedulingRepos, fakeTokenProvider,
+  makeUser, makeSettings, makeTask, makeScheduledBlock,
+} from './fakes.js';
+
+/**
+ * Every block insert carries an id derived from its row (eventIdFor), so an insert whose
+ * outcome was lost — the id write after it failed, or the process died in between — is repeated
+ * as the SAME event next cycle (409 → adopted), never as a second one. Google is the fake's
+ * store mode here: it lists what it holds, so drift sees exactly the events that exist.
+ */
+const NOW = Date.parse('2026-01-05T00:00:00.000Z'); // Monday; the engine places t1 at 09:00–09:30
+
+function world(seed: Parameters<typeof fakeScheduledBlockStore>[0], store: Partial<NonNullable<FakeGoogleClient['eventStore']>> = {}) {
+  const blocks = fakeScheduledBlockStore(seed);
+  const client = new FakeGoogleClient();
+  client.eventStore = { reserveDeletedIds: false, writeToDeleted: 'notFound', ...store };
+  const deps = {
+    client,
+    tokens: fakeTokenProvider(),
+    users: fakeUserRepo([makeUser({ id: 'u1', autoScheduledCalendarId: 'cal-auto' })]),
+    scheduledBlocks: blocks,
+    schedulingRepos: fakeSchedulingRepos({ settings: makeSettings(), tasks: [makeTask({ id: 't1' })], blockStore: blocks }),
+  };
+  /** The next ids write onto a row fails like a reset connection (not a vanished row). */
+  const failNextIdWrite = () => {
+    const update = blocks.update.bind(blocks);
+    blocks.update = async (userId, id, data) => {
+      if (data.googleEventId) {
+        blocks.update = update;
+        throw Object.assign(new Error('Connection reset'), { code: 'P1017' });
+      }
+      return update(userId, id, data);
+    };
+  };
+  return { blocks, client, deps, failNextIdWrite };
+}
+
+const at = (hhmm: string) => new Date(`2026-01-05T${hhmm}:00.000Z`);
+
+describe('reconcile: a lost id write never duplicates the event', () => {
+  it.each([
+    ['an unchanged never-mirrored engine row (attach)', makeScheduledBlock({ id: 'b1', engineKey: 'task:t1:0', startsAt: at('09:00'), endsAt: at('09:30') })],
+    ['a never-mirrored engine row the engine moves (attach with the move)', makeScheduledBlock({ id: 'b1', engineKey: 'task:t1:0', startsAt: at('13:00'), endsAt: at('13:30') })],
+    ['a never-mirrored pinned row (pinned pass)', makeScheduledBlock({ id: 'b1', pinned: true, startsAt: at('13:00'), endsAt: at('13:30') })],
+  ])('%s: the insert lands, its id write fails, the next cycle adopts it — one event, under the row\'s own id', async (_name, row) => {
+    const { blocks, client, deps, failNextIdWrite } = world([row]);
+    failNextIdWrite();
+    // The diff loop aborts on it; the pinned pass counts it as a failed row.
+    await reconcile(deps, 'u1', NOW).catch((err: Error) => expect(err.message).toBe('Connection reset'));
+    expect(client.liveEvents('cal-auto')).toHaveLength(1);
+    expect(blocks.all()[0]!.googleEventId).toBeNull();
+
+    await reconcile(deps, 'u1', NOW);
+
+    const events = client.liveEvents('cal-auto');
+    expect(events.map((e) => e.id)).toEqual([eventIdFor('block', 'b1')]);
+    expect(blocks.all().map((b) => [b.id, b.googleEventId, b.googleCalendarId])).toEqual([['b1', eventIdFor('block', 'b1'), 'cal-auto']]);
+    // And a third cycle changes nothing.
+    const inserts = client.insertedEvents.length;
+    await reconcile(deps, 'u1', NOW);
+    expect(client.insertedEvents).toHaveLength(inserts);
+    expect(client.liveEvents('cal-auto')).toHaveLength(1);
+  });
+
+  describe('the user deleted the event in Google before the next cycle (Google behaviours the docs leave open)', () => {
+    it.each([
+      ['deleted ids are not reserved', { reserveDeletedIds: false }],
+      ['reserved, a write un-cancels', { reserveDeletedIds: true, writeToDeleted: 'revives' as const }],
+      ['reserved, a write answers 404', { reserveDeletedIds: true, writeToDeleted: 'notFound' as const }],
+      ['reserved, a write answers 410', { reserveDeletedIds: true, writeToDeleted: 'gone' as const }],
+    ])('%s: the next cycle ends with exactly one live event, whose id is stored', async (_name, behaviour) => {
+      const row = makeScheduledBlock({ id: 'b1', engineKey: 'task:t1:0', startsAt: at('09:00'), endsAt: at('09:30') });
+      const { blocks, client, deps, failNextIdWrite } = world([row], behaviour);
+      failNextIdWrite();
+      await expect(reconcile(deps, 'u1', NOW)).rejects.toThrow('Connection reset');
+      await client.deleteEvent('at', 'cal-auto', eventIdFor('block', 'b1'));
+
+      await reconcile(deps, 'u1', NOW);
+
+      const live = client.liveEvents('cal-auto');
+      expect(live).toHaveLength(1);
+      expect(blocks.all().map((b) => b.googleEventId)).toEqual([live[0]!.id]);
+    });
+
+    it('reserved, and a write answers 200 but leaves it cancelled: the row stores the dead id; the next cycle\'s drift removes that row and the engine places the task again', async () => {
+      const row = makeScheduledBlock({ id: 'b1', engineKey: 'task:t1:0', startsAt: at('09:00'), endsAt: at('09:30') });
+      const { blocks, client, deps, failNextIdWrite } = world([row], { reserveDeletedIds: true, writeToDeleted: 'staysCancelled' });
+      failNextIdWrite();
+      await expect(reconcile(deps, 'u1', NOW)).rejects.toThrow('Connection reset');
+      await client.deleteEvent('at', 'cal-auto', eventIdFor('block', 'b1'));
+
+      await reconcile(deps, 'u1', NOW);
+      expect(client.liveEvents('cal-auto')).toEqual([]); // "adopted" a cancelled event
+      expect(blocks.all().map((b) => b.googleEventId)).toEqual([eventIdFor('block', 'b1')]);
+
+      const healed = await reconcile(deps, 'u1', NOW);
+      expect(healed.removed).toBe(1); // drift: the row's event is not listed
+      const live = client.liveEvents('cal-auto');
+      expect(live).toHaveLength(1);
+      expect(blocks.all().map((b) => b.googleEventId)).toEqual([live[0]!.id]);
+    });
+  });
+});

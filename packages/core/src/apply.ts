@@ -16,7 +16,12 @@ export interface MirrorIds {
 
 /** Side-effect adapter: mirror committed blocks to an external calendar (e.g. Google). */
 export interface ScheduleMirror {
-  create(block: EngineScheduledBlock): Promise<MirrorIds>;
+  /**
+   * Insert the block's event. `row` is the stored row the event belongs to (absent only for a
+   * block whose row does not exist yet): the mirror derives the event's id from it, so an
+   * insert whose outcome was lost is repeated as the same event, not a second one.
+   */
+  create(block: EngineScheduledBlock, row?: DbScheduledBlock): Promise<MirrorIds>;
   /**
    * Push a changed block. `existing` may have never been mirrored (planned locally before the
    * calendar was linked: null ids); the mirror then creates the event and returns its ids,
@@ -323,7 +328,7 @@ export async function applyDesiredSchedule(
         // would never mirror it, so the block would stay missing from the calendar for good.
         let ids: MirrorIds;
         try {
-          ids = await mirror.create(block);
+          ids = await mirror.create(block, match);
         } catch (err) {
           skipIfRowScoped(err);
           attachFailed += 1;
@@ -462,7 +467,7 @@ async function mirrorPinnedBlocks(
 
     try {
       if (row.googleEventId == null) {
-        const ids = await mirror.create(block);
+        const ids = await mirror.create(block, row);
         const outcome = await storeInsertedIds(scheduledBlocks, mirror, userId, row, ids, (err) => opts.onOrphan?.(row, err));
         // 'gone': the user deleted the row mid-apply and its event was removed again.
         if (outcome === 'stored') synced += 1;
@@ -554,7 +559,7 @@ function guardedMirror(mirror: ScheduleMirror, circuit: { isOpen: () => boolean;
     return out;
   };
   return {
-    create: (block) => call(() => mirror.create(block)),
+    create: (block, row) => call(() => mirror.create(block, row)),
     update: (block, existing) => call(() => mirror.update(block, existing)),
     // Falsiness, exactly like reconcile's mirror (`if (existing.googleEventId) deleteEvent…`).
     delete: (existing) => (!existing.googleEventId ? mirror.delete(existing) : call(() => mirror.delete(existing))),

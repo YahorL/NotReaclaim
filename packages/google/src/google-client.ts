@@ -78,11 +78,13 @@ function eventPath(calendarId: string, googleEventId: string): string {
   return `${eventsPath(calendarId)}/${encodeURIComponent(googleEventId)}`;
 }
 
-function toEventBody(event: GoogleEventWrite) {
+function toEventBody(event: GoogleEventWrite, id?: string) {
   return {
+    ...(id ? { id } : {}),
     summary: event.summary,
     start: { dateTime: event.startDateTime },
     end: { dateTime: event.endDateTime },
+    ...(event.status ? { status: event.status } : {}),
   };
 }
 
@@ -284,8 +286,8 @@ export function createGoogleClient(config: GoogleClientConfig): GoogleClient {
       return { calendarId: data.id };
     },
 
-    async insertEvent(accessToken, calendarId, event: GoogleEventWrite) {
-      const res = await call(accessToken, eventsPath(calendarId), { method: 'POST', json: toEventBody(event) });
+    async insertEvent(accessToken, calendarId, event: GoogleEventWrite, opts) {
+      const res = await call(accessToken, eventsPath(calendarId), { method: 'POST', json: toEventBody(event, opts?.id) });
       const data = res.json<{ id: string }>();
       return { googleEventId: data.id };
     },

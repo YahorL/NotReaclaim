@@ -52,6 +52,8 @@ export interface GoogleEventWrite {
   summary: string;
   startDateTime: string; // RFC3339
   endDateTime: string;   // RFC3339
+  /** Sent only by insertOrAdopt's adopting write: un-cancels an event if Google kept a deleted one. */
+  status?: 'confirmed';
 }
 
 /** The seam everything mocks. */
@@ -65,7 +67,11 @@ export interface GoogleClient {
   refreshAccessToken(refreshToken: string): Promise<{ accessToken: string; expiresAt: number }>;
   listEvents(args: ListEventsArgs): Promise<ListEventsResult>;
   createCalendar(accessToken: string, summary: string): Promise<{ calendarId: string }>;
-  insertEvent(accessToken: string, calendarId: string, event: GoogleEventWrite): Promise<{ googleEventId: string }>;
+  /**
+   * Create an event. `opts.id` is a client-chosen event id (base32hex, 5-1024 characters, unique
+   * per calendar — see eventIdFor); Google answers 409 when the calendar already holds it.
+   */
+  insertEvent(accessToken: string, calendarId: string, event: GoogleEventWrite, opts?: { id?: string }): Promise<{ googleEventId: string }>;
   /** Full replace — for events NotReclaim wholly owns (scheduled blocks). */
   updateEvent(accessToken: string, calendarId: string, googleEventId: string, event: GoogleEventWrite): Promise<void>;
   /** Merge — preserves Google-side fields we never send (description, location, attendees…). */
