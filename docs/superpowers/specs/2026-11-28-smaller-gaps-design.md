@@ -33,7 +33,7 @@ Its line numbers and some of its statements about the code are stale; §0.2 list
 | §7 "the existing 136 tests" | 137 scheduler tests. | None. |
 | §5 server "`PUT /settings` already replans" | `PUT` and `PATCH /settings` both replan and announce `data.changed [settings, tasks, schedule]`; `publicSettings` strips only `requireStartSince`. | The new field passes through with a schema line. |
 | §5 web "a checkbox under the chunk defaults" | After the liquid-glass redesign the chunk defaults and "Only count time after I press Start" live in the Settings page's **Scheduling** card (`SettingsForm.tsx`); its save PATCHes every field except the buffers (`useSaveSettingsMutation`). | The checkbox goes in that card, next to Require Start. |
-| (not in spec) remote MCP connector | No MCP tool reads or writes settings fields. The read tools pass the stored `settings` into `computeDesiredSchedule`, so previews pick the setting up with no change. | No MCP change needed. |
+| (not in spec) remote MCP connector | 14 tools (`registry.ts`). None of them exposes or changes settings. Some read stored settings internally: `create_task` takes the default chunk sizes, and `get_calendar` reads `requireStartToTrack` and passes the stored `settings` into `computeDesiredSchedule`. So its preview picks up the new setting with no change. | No MCP change needed. |
 
 ### 0.3 The blocking finding: variant C reshapes the rest of a task at every hand-over
 
@@ -58,11 +58,28 @@ tracking, replanned every 5 minutes from 08:00:
 The layout C settles on after the hand-over is exactly the even re-split's layout. C's round
 45 + 30 lengths exist only in the plan shown before the gap piece begins.
 
-**Random days [ran].** 400 random days, automatic tracking, polled every 5 minutes with
-the freeze, task-tail, coverage and stable-key rules emulated at engine level. Today's engine
-makes **0** writes. The even re-split makes **0** writes. **Variant C makes 279 updates and
-3 creates, on 118 of the 400 days**, all at hand-overs. Manual tracking does the same at the
-Start press, through the hold rule's cap [inferred from the rule; not simulated].
+**Random days [ran].** Both runs emulate automatic tracking at engine level:
+- the engine is the 2026-11-24 copy, which differs from current `packages/scheduler/src`
+  only in `firstChunkIndex`, so the script applies the key offset itself;
+- the freeze, `task-tail`, coverage and stable-key rules are emulated;
+- the day is replanned every 5 minutes.
+
+The runs:
+- **Run 1** (`t13.ts`): 400 days, one task, 30/60 chunks, meetings on a 15-minute grid, polls
+  on the 5-minute grid.
+  - Today's engine: **0** writes. Even re-split: **0** writes.
+  - **Variant C: 279 updates and 3 creates, on 118 of the 400 days**, all at hand-overs.
+- **Run 2** (`t14.ts`): 300 two-day scenarios, closer to real use.
+  - Setup: 1–2 tasks; chunks 30/60, 45/60, 30/120, 15/45 or 25/50; meetings on a 5-minute
+    grid; task buffers 0–15; poll clocks offset by 0 s, 61 s, 137 s or 222 s, as the real
+    poller is.
+  - Today's engine: **0** writes. Even re-split: **0** writes.
+  - **Variant C: 322 updates, 9 creates and 4 deletes, on 93 of the 300 scenarios.**
+- Run 2 also confirms rule (b) of §4.1 for automatic tracking: a gap piece placed at
+  `ceil5(now)` in the now-gap produced no writes.
+
+Manual tracking does the same at the Start press, through the hold rule's cap [inferred from
+the rule; not simulated].
 
 **Why it matters.**
 - The tracking freeze and stable keys were built so that a piece beginning causes no
@@ -85,8 +102,9 @@ Start press, through the hold rule's cap [inferred from the rule; not simulated]
 - Pieces per task 2.29 (same).
 - Same as today whenever nothing is shortened. The even split is self-similar, so this
   holds, and the spec's earlier run found it on 200k re-splits.
-- The scripts are `t6.ts` (the original, plus the `even-feasible` mode) and `t13.ts` (the
-  hand-over run), in the session scratchpad's `impl-gaps/sim/`.
+- The scripts are `t6.ts` (the original, plus the `even-feasible` mode) and `t13.ts` /
+  `t14.ts` (the hand-over runs), in the session scratchpad's `impl-gaps/sim/` (ephemeral).
+  Run them with `GRIDRULE=1 NOWGUARD=none node --experimental-strip-types`.
 
 ### 0.4 Everything else re-validated, and the build plan (applies to either cut)
 
@@ -127,8 +145,9 @@ Start press, through the hold rule's cap [inferred from the rule; not simulated]
 - **Unscheduled / at-risk.** The amount can now be any length (it was a whole number of
   pieces). The banner formats any duration. The undated filter and the held cap are unchanged.
 - **Google.**
-  - Steady state: 0 writes (deterministic engine; the even re-split measured 0 on 400 polled
-    days).
+  - Steady state: 0 writes (deterministic engine). The even re-split measured 0 in both
+    polled runs of §0.3, hand-overs included. This was measured at engine level, not yet
+    through core or Google.
   - Mutation-driven replans: about +27–40 % updates (§2, unchanged).
   - More, shorter events: 2.01 → 2.29 per task.
 - **db.**
@@ -152,8 +171,8 @@ Start press, through the hold rule's cap [inferred from the rule; not simulated]
 
 | Option | What you see | Trade-off |
 |---|---|---|
-| **1. Equal parts (recommended)** | The rest is split into equal parts, like today's normal split. Parts can have odd lengths, e.g. 37½ min (today's app already makes 43 m 20 s parts for a 2 h 10 m task). Once planned, the parts stay put when the gap piece begins or you press Start on it. | Fills slightly fewer gaps. On 4,000 test days: 706 vs 659 tasks left with unplaced time (851 with the feature off), and work finishes 71 vs 79 min earlier on average. |
-| 2. Round parts, as decided ("largest round pieces first") | The plan first shows round lengths (45 + 30). When the gap piece begins, or you press Start on it, the rest is recut into equal parts once (37½ + 37½), so those blocks visibly change and Google gets the updates. | The round lengths are temporary. 118 of 400 test days had such changes (279 calendar updates in all, where today there are none). |
+| **1. Equal parts (recommended)** | The rest is split into equal parts, like today's normal split. Parts can have odd lengths, e.g. 37½ min (today's app already makes 43 m 20 s parts for a 2 h 10 m task). Back-to-back parts can then sit a couple of minutes apart, because starts snap to 5 minutes (12:07½ then 12:10). Once planned, the parts stay put when the gap piece begins or you press Start on it (0 calendar writes in every simulated day). | Fills slightly fewer gaps. On 4,000 test days: 706 vs 659 tasks left with unplaced time (851 with the feature off), and work finishes 71 vs 79 min earlier on average. |
+| 2. Round parts, as decided ("largest round pieces first") | The plan first shows round lengths (45 + 30). When the gap piece begins, or you press Start on it, the rest is recut into equal parts once (37½ + 37½), so those blocks visibly change and Google gets the updates. | The round lengths are temporary. In two simulations, 118 of 400 and 93 of 300 test days had such changes: 279 and 322 calendar updates (plus a few creates and deletes), where today there are none. |
 | 3. Round parts that stay | Like 2, but the app remembers how each task was cut, so the round parts stay. | A bigger change. It needs stored state per task and was left out of the first version. |
 
 **Recommendation: option 1.** It keeps the promise that a piece beginning changes nothing on
