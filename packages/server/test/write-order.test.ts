@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { NotFoundError } from '@notreclaim/db';
+import { GoogleAuthError, GoogleNotConnectedError } from '@notreclaim/google';
 import type { CalendarEvent, ScheduledBlock, Settings } from '@notreclaim/db';
 import { buildTestApp, tokenFor, type TestAppOptions } from './fakes.js';
 
@@ -563,6 +564,36 @@ describe('Google write-back failures are swallowed with a warn line', () => {
     const { res, calls } = await sendAndCaptureWarn(h, 'POST', '/calendar/events', { title: 'Standup', startsAt: '2026-01-06T09:00:00.000Z', endsAt: '2026-01-06T09:30:00.000Z' });
     expect(res.statusCode).toBe(201);
     expect(calls).toEqual([[{ err: dbDown, eventId: 'cal-1' }, 'google write-back failed: event not mirrored']]);
+  });
+
+  it('POST /calendar/events by a user with no Google account: no warn line, 201, null ids', async () => {
+    // Every event such a user creates would otherwise log a full warn with a stack.
+    const h = harness({ getAccessToken: async () => { throw new GoogleNotConnectedError('u1'); } });
+    const { res, calls } = await sendAndCaptureWarn(h, 'POST', '/calendar/events', { title: 'Standup', startsAt: '2026-01-06T09:00:00.000Z', endsAt: '2026-01-06T09:30:00.000Z' });
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ googleEventId: null, googleCalendarId: null });
+    expect(calls).toEqual([]);
+  });
+
+  it('POST /calendar/events with a broken Google connection still warns', async () => {
+    const broken = new GoogleAuthError('invalid_grant');
+    const h = harness({ getAccessToken: async () => { throw broken; } });
+    const { res, calls } = await sendAndCaptureWarn(h, 'POST', '/calendar/events', { title: 'Standup', startsAt: '2026-01-06T09:00:00.000Z', endsAt: '2026-01-06T09:30:00.000Z' });
+    expect(res.statusCode).toBe(201);
+    expect(calls).toEqual([[{ err: broken, eventId: 'cal-1' }, 'google write-back failed: event not mirrored']]);
+  });
+
+  // A row that carries Google ids while the account is gone: its Google copy goes stale or is
+  // orphaned, so those stay loud.
+  it.each([
+    ['PATCH', '/calendar/events/e1', { title: 'Renamed' }, 200, 'google write-back failed: event edit not mirrored'],
+    ['DELETE', '/calendar/events/e1', undefined, 204, 'google write-back failed: event not removed remotely'],
+  ] as const)('%s %s of a mirrored event with no Google account still warns', async (method, url, payload, status, message) => {
+    const notConnected = new GoogleNotConnectedError('u1');
+    const h = harness({ getAccessToken: async () => { throw notConnected; }, settings: settings(), calendarEvents: [event()] });
+    const { res, calls } = await sendAndCaptureWarn(h, method, url, payload);
+    expect(res.statusCode).toBe(status);
+    expect(calls).toEqual([[{ err: notConnected, eventId: 'e1' }, message]]);
   });
 
   it('PATCH /calendar/events/:id', async () => {
