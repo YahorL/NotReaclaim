@@ -1,5 +1,7 @@
 # NotReclaim — Review 16c: Started tasks are user-managed (design)
 
+> **Superseded 2026-11-28** by `2026-11-28-replan-after-started-design.md`: a Started task is held only while a Started block of it runs or lies ahead (nothing is added or removed for it at the press, which keeps this review's goal); once the block is over, its remaining time is planned again.
+
 Date: 2026-06-18
 
 ## Problem (from systematic debugging)
