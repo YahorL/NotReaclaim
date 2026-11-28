@@ -2,7 +2,7 @@ import type { ScheduledBlock as DbScheduledBlock, ScheduledBlockRepository, Crea
 import { toScheduledBlock } from '@notreclaim/db/mappers';
 import type { ScheduledBlock as EngineScheduledBlock, ScheduleResult } from '@notreclaim/scheduler';
 import { toScheduledBlockInput } from './bridge.js';
-import { computeDesiredSchedule } from './compute.js';
+import { computeDesiredSchedule, type ComputeHooks } from './compute.js';
 import { SettingsRequiredError } from './errors.js';
 import type { SchedulingRepositories } from './assemble.js';
 import { horizonEndMs } from './time-windows.js';
@@ -619,12 +619,13 @@ export async function planLocally(
   now: number,
   exclusive: Exclusive = runDirectly,
   onRowFailure?: (failure: RowFailure) => void,
+  onTimezoneFallback?: ComputeHooks['onTimezoneFallback'],
 ): Promise<ReplanCounts> {
   const counts = await exclusive(async () => {
     const settings = await repos.settings.getByUserId(userId);
     if (!settings) throw new SettingsRequiredError(userId);
     const horizonEnd = horizonEndMs(now, settings.horizonDays);
-    const desired = await computeDesiredSchedule(repos, userId, now, settings);
+    const desired = await computeDesiredSchedule(repos, userId, now, settings, { onTimezoneFallback });
     // No mirror locally, so nothing to push for pinned rows either: apply reports
     // pinnedSynced/pinnedFailed as 0 on this path.
     return applyDesiredSchedule(scheduledBlocks, userId, desired, {

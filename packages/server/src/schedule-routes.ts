@@ -47,7 +47,10 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
   });
 
   app.get('/schedule/preview', guard, async (request) => {
-    return computeDesiredSchedule(deps.repos, request.userId, deps.now());
+    const { userId } = request;
+    return computeDesiredSchedule(deps.repos, userId, deps.now(), undefined, {
+      onTimezoneFallback: (storedTimezone) => deps.onTimezoneFallback?.(userId, storedTimezone),
+    });
   });
 
   // Not afterMutation/replanAfterMutation: those swallow errors, and this route must surface

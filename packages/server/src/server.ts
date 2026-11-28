@@ -29,6 +29,7 @@ import { startPoller } from './poller.js';
 import { loadServerConfig, loadMcpConfig } from './config.js';
 import { createUserLock } from './user-lock.js';
 import { isGoogleConnected } from './auth/google-connection.js';
+import { createTimezoneFallbackWarner } from './timezone-warning.js';
 
 async function main(): Promise<void> {
   const serverConfig = loadServerConfig();
@@ -66,13 +67,22 @@ async function main(): Promise<void> {
   const userLock = createUserLock();
   const exclusiveFor = (userId: string): Exclusive => (fn) => userLock(userId, fn);
 
+  // ONE warn-once for every compute (both replan paths and GET /schedule/preview): a user with
+  // an invalid stored time zone gets one line per process, not one per replan or per path.
+  // Called only once a compute has run, i.e. after `app` below exists.
+  const warnTimezoneFallback = createTimezoneFallbackWarner((fields, message) => app.log.warn(fields, message));
+
   const reconcileBound: ReplanPath = (userId, now, onRowFailure) =>
-    reconcile({ client, tokens, users, scheduledBlocks, schedulingRepos, exclusive: exclusiveFor(userId), onRowFailure }, userId, now);
+    reconcile({
+      client, tokens, users, scheduledBlocks, schedulingRepos, exclusive: exclusiveFor(userId), onRowFailure,
+      onTimezoneFallback: (zone) => warnTimezoneFallback(userId, zone),
+    }, userId, now);
   const syncBound = (userId: string, now: number) =>
     syncPrimaryCalendar({ client, tokens, syncState: calendarSyncState, events: calendarEvents }, userId, now);
 
   const planLocallyBound: ReplanPath = (userId, now, onRowFailure) =>
-    planLocally(schedulingRepos, scheduledBlocks, userId, now, exclusiveFor(userId), onRowFailure);
+    planLocally(schedulingRepos, scheduledBlocks, userId, now, exclusiveFor(userId), onRowFailure,
+      (zone) => warnTimezoneFallback(userId, zone));
   const isConnected = async (userId: string): Promise<boolean> => isGoogleConnected(await users.findById(userId));
   // The ONE replan every entry point uses (routes via buildApp AND the poll below): it is
   // serialised per user, so a second instance or a direct reconcileBound call would bypass it.
@@ -101,6 +111,7 @@ async function main(): Promise<void> {
     replan,
     withUserLock: userLock,
     events: bus,
+    onTimezoneFallback: warnTimezoneFallback,
     config: {
       jwtSecret: serverConfig.jwtSecret,
       googleRedirectUri: googleConfig.redirectUri,

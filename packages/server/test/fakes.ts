@@ -460,6 +460,7 @@ export interface TestAppOptions {
   mcpReplanWaitMs?: number;
   /** Captures the app's log output (turns logging on). */
   logStream?: NodeJS.WritableStream;
+  onTimezoneFallback?: AppDeps['onTimezoneFallback'];
 }
 
 export function buildTestApp(opts: TestAppOptions = {}) {
@@ -531,6 +532,7 @@ export function buildTestApp(opts: TestAppOptions = {}) {
     }),
     withUserLock,
     events,
+    onTimezoneFallback: opts.onTimezoneFallback,
     config: { jwtSecret: 'test-secret', googleRedirectUri: 'http://localhost:3000/auth/google/callback', webClientUrl: opts.webClientUrl, registrationMode: opts.registrationMode ?? 'open' },
     now,
     mcp,

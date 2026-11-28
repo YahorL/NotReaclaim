@@ -18,8 +18,8 @@ const task: Task = {
   createdAt: new Date(0), updatedAt: new Date(0),
 } as Task;
 
-async function preview(timezone: string) {
-  const { app } = buildTestApp({ settings: settings(timezone), tasks: [task] });
+async function preview(timezone: string, onTimezoneFallback?: (userId: string, storedTimezone: string) => void) {
+  const { app } = buildTestApp({ settings: settings(timezone), tasks: [task], onTimezoneFallback });
   const token = await tokenFor(app);
   return app.inject({ method: 'GET', url: '/schedule/preview', headers: { authorization: `Bearer ${token}` } });
 }
@@ -31,5 +31,12 @@ describe('a stored invalid time zone', () => {
     const utc = await preview('UTC');
     expect(bad.json()).toEqual(utc.json());
     expect(bad.json().blocks.length).toBeGreaterThan(0);
+  });
+
+  it('GET /schedule/preview reports the fallback (user and stored zone) to the server\'s warn-once hook', async () => {
+    const seen: Array<[string, string]> = [];
+    await preview('Not/AZone', (userId, zone) => seen.push([userId, zone]));
+    await preview('UTC', (userId, zone) => seen.push([userId, zone]));
+    expect(seen).toEqual([['u1', 'Not/AZone']]);
   });
 });

@@ -59,6 +59,8 @@ export interface ReconcileDeps {
   exclusive?: Exclusive;
   /** Told about every row apply skips (see ApplyScheduleOptions.onRowFailure), for logging. */
   onRowFailure?: (failure: RowFailure) => void;
+  /** Told when the stored time zone is invalid and UTC was planned instead (see ComputeHooks). */
+  onTimezoneFallback?: (storedTimezone: string) => void;
 }
 
 /** Same counts as a local replan; `pinned`/`removed` here are detectDrift's pulls from Google. */
@@ -114,7 +116,7 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
     const settings = await deps.schedulingRepos.settings.getByUserId(userId);
     if (!settings) throw new SettingsRequiredError(userId);
     const horizonEnd = horizonEndMs(now, settings.horizonDays);
-    const desired = await computeDesiredSchedule(deps.schedulingRepos, userId, now, settings);
+    const desired = await computeDesiredSchedule(deps.schedulingRepos, userId, now, settings, { onTimezoneFallback: deps.onTimezoneFallback });
     // `observed` is Google's pre-apply state: it lets the pinned pass push exactly the blocks
     // the app moved, once, instead of re-writing every pinned event on every poll cycle.
     return applyDesiredSchedule(deps.scheduledBlocks, userId, desired, {

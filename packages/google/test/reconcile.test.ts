@@ -612,3 +612,22 @@ describe('reconcile: an error about one event is isolated to its row; anything e
     expect(store.all().filter((b) => b.pinned).map((b) => b.id)).toEqual(['a']);
   });
 });
+
+describe('reconcile: an invalid stored time zone', () => {
+  it('forwards onTimezoneFallback to the compute', async () => {
+    const store = fakeScheduledBlockStore();
+    const client = new FakeGoogleClient();
+    client.listQueue = [{ events: [] }];
+    const seen: string[] = [];
+    const deps = {
+      ...buildDeps({ store, tasks: [makeTask({ id: 't1' })], client }),
+      schedulingRepos: fakeSchedulingRepos({ settings: makeSettings({ timezone: 'Not/AZone' }), tasks: [makeTask({ id: 't1' })], blockStore: store }),
+      onTimezoneFallback: (zone: string) => seen.push(zone),
+    };
+
+    const result = await reconcile(deps, 'u1', NOW);
+
+    expect(seen).toEqual(['Not/AZone']);
+    expect(result.created).toBe(1); // still planned (in UTC)
+  });
+});

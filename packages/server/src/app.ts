@@ -72,6 +72,11 @@ export interface AppDeps {
    */
   withUserLock: WithUserLock;
   events: EventBus;
+  /**
+   * Told when a compute planned in UTC because the stored time zone is invalid (server.ts: the
+   * warn-once helper shared with both replan paths). Optional: tests leave it out.
+   */
+  onTimezoneFallback?: (userId: string, storedTimezone: string) => void;
   config: { jwtSecret: string; googleRedirectUri: string; webClientUrl?: string; registrationMode: RegistrationMode };
   now: () => number;
   /** The MCP connector; unset (MCP_PUBLIC_URL unset) → no MCP/OAuth route and no host gate. */

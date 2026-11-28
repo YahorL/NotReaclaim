@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { DateTime } from 'luxon';
 import { computeDesiredSchedule } from '../src/compute.js';
+import { planLocally } from '../src/apply.js';
 import { fakeRepos, makeSettings, makeTask, makeHabit, makeBlock, makeEvent } from './fakes.js';
 
 const utc = (iso: string) => DateTime.fromISO(iso, { zone: 'utc' }).toMillis();
@@ -221,5 +222,48 @@ describe('computeDesiredSchedule', () => {
       'u1', now,
     );
     expect(result.unscheduled.some((u) => u.sourceId === 't1')).toBe(true);
+  });
+});
+
+describe('computeDesiredSchedule: an invalid stored time zone', () => {
+  const now = utc('2026-01-05T00:00:00');
+  const reposWith = (timezone: string) => fakeRepos({
+    settings: makeSettings({
+      timezone, horizonDays: 1,
+      workingHours: [{ weekday: 1, startMinute: 540, endMinute: 1020 }] as unknown as ReturnType<typeof makeSettings>['workingHours'],
+    }),
+    tasks: [makeTask({ id: 't1', dueBy: new Date(utc('2026-01-05T17:00:00')) })],
+  });
+
+  it('tells onTimezoneFallback the stored zone it replaced with UTC, and plans exactly as UTC', async () => {
+    const seen: string[] = [];
+    const bad = await computeDesiredSchedule(reposWith('Not/AZone'), 'u1', now, undefined, { onTimezoneFallback: (z) => seen.push(z) });
+    expect(seen).toEqual(['Not/AZone']);
+    expect(bad).toEqual(await computeDesiredSchedule(reposWith('UTC'), 'u1', now));
+  });
+
+  it('does not call it for a valid zone', async () => {
+    const seen: string[] = [];
+    await computeDesiredSchedule(reposWith('Europe/Berlin'), 'u1', now, undefined, { onTimezoneFallback: (z) => seen.push(z) });
+    expect(seen).toEqual([]);
+  });
+
+  it('a hook that throws never fails the compute (logging is best effort)', async () => {
+    const result = await computeDesiredSchedule(reposWith('Not/AZone'), 'u1', now, undefined, {
+      onTimezoneFallback: () => { throw new Error('logger down'); },
+    });
+    expect(result.blocks.length).toBeGreaterThan(0);
+  });
+
+  it('planLocally forwards its onTimezoneFallback to the compute', async () => {
+    const seen: string[] = [];
+    const blocks = {
+      listByUserInRange: async () => [],
+      create: async (_userId: string, data: object) => ({ id: 'b1', ...data }),
+      update: async () => { throw new Error('unused'); },
+      delete: async () => { throw new Error('unused'); },
+    };
+    await planLocally(reposWith('Not/AZone'), blocks as never, 'u1', now, undefined, undefined, (z) => seen.push(z));
+    expect(seen).toEqual(['Not/AZone']);
   });
 });
