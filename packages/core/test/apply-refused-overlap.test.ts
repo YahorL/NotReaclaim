@@ -216,6 +216,17 @@ describe('a deferred never-mirrored row holds its range too', () => {
   });
 });
 
+describe('a range a never-mirrored row LEAVES (its DB-only move landed) is free the same pass', () => {
+  it('while Google refuses inserts, U moves 09:00 → 13:00 in the DB and the new N planned at 09:00 is created app first (not deferred)', async () => {
+    const r = repo([row({ id: 'U', taskId: 'u', engineKey: 'task:u:0', googleEventId: null, googleCalendarId: null })]);
+    const c = await applyDesiredSchedule(r, 'u1', plan([['n', '09:00', '10:00'], ['u', '13:00', '14:00']]), opts(google({ update: 503, insert: 503 }).mirror, at('08:00')));
+    expect(c).toMatchObject({ created: 1, updated: 1, attachFailed: 2 });
+    expect(c).not.toHaveProperty('createDeferred');
+    expect(c).not.toHaveProperty('updateDeferred');
+    expect(show(r)).toEqual(['n@09:00-10:00 (unmirrored)', 'u@13:00-14:00 (unmirrored)']);
+  });
+});
+
 describe('test gaps (re-review A)', () => {
   it('a C8 replacement\'s create waits like any new block while another row is refused: deleted 1, createDeferred 1; created next cycle', async () => {
     // G (mirrored, beyond the horizon) answers "event gone"; its replacement wants 09:00, which A (refused) still holds.

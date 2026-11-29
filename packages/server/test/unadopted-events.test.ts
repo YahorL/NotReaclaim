@@ -129,20 +129,41 @@ describe('removing a block row that holds no Google id also removes its row-deri
     expect(h.deleted).toEqual([['cal-auto', 'g-b1']]);
   });
 
+  // Each site's own rows: the row it removes holds no Google id and has not ended.
+  const startNext = {
+    now: () => Date.parse('2026-01-05T09:30:00.000Z'),
+    tasks: [task({ id: 'tX' }), task({ id: 'tY' })],
+    blocks: [
+      block({ id: 'x', taskId: 'tX', startedAt: T('2026-01-05T09:25:00.000Z'), startsAt: T('2026-01-05T09:25:00.000Z'), endsAt: T('2026-01-05T10:25:00.000Z') }),
+      block({ id: 'y', taskId: 'tY', pinned: false, engineKey: 'task:tY:0', startsAt: T('2026-01-05T11:00:00.000Z'), endsAt: T('2026-01-05T12:00:00.000Z') }),
+    ],
+  };
+  const shortPiece = (status: string) => ({
+    now: () => Date.parse('2026-01-05T09:03:00.000Z'),
+    blocks: [block({ id: 'p', pinned: false, engineKey: 'task:t1:0', startsAt: T('2026-01-05T09:00:00.000Z'), endsAt: T('2026-01-05T10:00:00.000Z') })],
+    status,
+  });
   it.each([
-    ['DELETE /schedule/:id', 'DELETE', '/schedule/b1', undefined],
-    ['PATCH unpin that removes the block', 'PATCH', '/schedule/b1', { pinned: false }],
-  ] as const)('%s answers without waiting for the clean-up; it still runs to the end', async (_name, method, url, payload) => {
+    ['DELETE /schedule/:id', 'DELETE', '/schedule/b1', undefined, { blocks: [block()] }],
+    ['PATCH unpin that removes the block', 'PATCH', '/schedule/b1', { pinned: false }, { blocks: [block()] }],
+    ['POST /schedule/:id/start (Start next removes a short piece)', 'POST', '/schedule/y/start', undefined, startNext],
+    ['completing a task (its short running piece is removed)', 'PATCH', '/tasks/t1', { status: 'completed' }, shortPiece('completed')],
+    ['backlogging a task (its short running piece is removed)', 'PATCH', '/tasks/t1', { status: 'backlog' }, shortPiece('backlog')],
+  ] as const)('%s answers without waiting for the clean-up; it still runs to the end', async (_name, method, url, payload, setup) => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     let started = 0;
-    const h = harness({ blocks: [block()], deleteEvent: async () => { started += 1; await gate; } });
+    let finished = 0;
+    const { status: _status, ...opts } = setup as typeof setup & { status?: string };
+    const h = harness({ ...(opts as object), deleteEvent: async () => { started += 1; await gate; finished += 1; } });
     const res = await h.sendRaw(method, url, payload);
     expect([200, 204]).toContain(res.statusCode);
     for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r));
     expect(started).toBe(1); // the Google call is pending, the reply is out
+    expect(finished).toBe(0);
     release();
     for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r));
+    expect(finished).toBe(1); // the clean-up still ran to the end
   });
 
   it('a broken Google connection (flagged) is silent: no token lookup, no call, no warn line', async () => {
