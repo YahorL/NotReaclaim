@@ -239,7 +239,6 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     // Peek first (unlocked) only to decide whether a token is needed, and look it up before
     // taking the lock. Under the lock: re-read, Google delete, row delete — a replan can
     // never run between the two deletes (it would PUT to the event just removed).
-    const now = deps.now();
     const peek = await deps.repos.scheduledBlocks.findById(userId, id);
     if (!peek) throw new NotFoundError(`ScheduledBlock ${id} not found`);
     const onFailure = { fields: { blockId: id }, message: 'google write-back failed: block event not removed remotely' };
@@ -257,7 +256,9 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       // Mirrored by a replan while this waited (first reconcile after linking Google), but no
       // token was fetched: let go of the lock and come back with one.
       // Decision 2026-11-30: a Started block that is running (or still ahead) cannot be deleted —
-      // Stop it (that keeps the time worked). Decided on the row read here, under the lock.
+      // Stop it (that keeps the time worked). Decided on the row read here, under the lock, and on
+      // the clock read here too: a block that ended while this waited is past, not running (review B).
+      const now = deps.now();
       if (isRunningStarted(row, now)) throw new BadRequestError(RUNNING_DELETE_MESSAGE);
       if (isMirrored(row) && !token) return 'needs-token';
       deletedPast = row.taskId != null && row.endsAt.getTime() <= now;

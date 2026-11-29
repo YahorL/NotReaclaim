@@ -207,6 +207,20 @@ describe('block routes wait for a replan that holds the user lock, then apply on
     expect(h.reconcileCalls).toHaveLength(1);
   });
 
+  it('DELETE reads the clock under the lock: a Started block that ENDS while the request waits is removed from the record and re-planned (review B)', async () => {
+    let clock = T('2026-01-05T09:59:00.000Z').getTime();
+    const h = harness({ blocks: [block({ pinned: true, startedAt: T('2026-01-05T09:00:00.000Z'), startsAt: T('2026-01-05T09:00:00.000Z'), endsAt: T('2026-01-05T10:00:00.000Z') })], now: () => clock });
+    const held = h.holdLock();
+    const res = h.send('DELETE', '/schedule/b1');
+    await untilQueued(h);
+    clock = T('2026-01-05T10:01:00.000Z').getTime(); // the block ends while the replan holds the lock
+    await held.release();
+    expect((await res).statusCode).toBe(204);
+    expect(await h.row('b1')).toBeNull();
+    await flush();
+    expect(h.reconcileCalls).toHaveLength(1);
+  });
+
   it('DELETE: the Google delete and the row delete both wait for the lock', async () => {
     const deleted: string[] = [];
     const h = harness({
