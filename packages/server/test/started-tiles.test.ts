@@ -41,7 +41,7 @@ async function app(blocks: ScheduledBlock[], at: string, opts: { manual?: boolea
   const send = (method: 'PATCH' | 'DELETE' | 'POST', url: string, payload?: Record<string, unknown>) =>
     ctx.app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, ...(payload ? { payload } : {}) });
   const row = (id: string) => ctx.scheduledBlocks.findById('u1', id);
-  const setClock = (hm: string) => { clock = iso(hm).getTime(); };
+  const setClock = (hm: string, ms = 0) => { clock = iso(hm).getTime() + ms; };
   return { ...ctx, send, row, setClock };
 }
 
@@ -125,6 +125,40 @@ describe('Start on a piece that is already running', () => {
     expect(res.json()).toMatchObject({ startsAt: '2026-01-05T09:00:00.000Z', endsAt: '2026-01-05T10:00:00.000Z', pinned: true, startedAt: '2026-01-05T09:20:00.000Z' });
     const rows = await a.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
     expect(computeSpentMs('t1', rows, false, iso('10:00').getTime())).toBe(60 * 60_000);
+  });
+
+  // Review A (2026-11-30): when Start keeps a begun piece's start, the OTHER running blocks end at the
+  // hand-over MOMENT (the exact minute), not at the piece's old start (where a block begun after it
+  // would be kept whole, both counting from then on).
+  const tracked = async (a: Awaited<ReturnType<typeof app>>, taskIds: string[], at: string) => {
+    const rows = await a.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    return taskIds.reduce((sum, t) => sum + computeSpentMs(t, rows, false, iso(at).getTime()), 0) / 60_000;
+  };
+  it.each([
+    ['hand-placed', { startedAt: null }],
+    ['Started (09:30, 10 minutes before)', { startedAt: iso('09:30') }],
+  ])('automatic: Y 09:00–10:00 running, %s H 09:30–10:30 over it, Start on Y at 09:40 → H ends 09:40; 70 tracked for 60 of wall time (09:30–09:40 is the user\'s own overlap)', async (_label, over) => {
+    const h = block({ id: 'h', taskId: 'tH', engineKey: null, pinned: true, startsAt: iso('09:30'), endsAt: iso('10:30'), ...over });
+    const a = await app([block({ id: 'y', taskId: 'tY' }), h], '09:40');
+    expect((await a.send('POST', '/schedule/y/start')).json()).toMatchObject({ startsAt: '2026-01-05T09:00:00.000Z', endsAt: '2026-01-05T10:00:00.000Z' });
+    expect(await a.row('h')).toMatchObject({ startsAt: iso('09:30'), endsAt: iso('09:40'), pinned: true });
+    expect(await tracked(a, ['tY', 'tH'], '12:00')).toBe(70);
+  });
+
+  it('automatic: … a Started H begun under 7.5 minutes ago is removed (unchanged rule): 60 tracked for 60 of wall time', async () => {
+    const h = block({ id: 'h', taskId: 'tH', engineKey: null, pinned: true, startedAt: iso('09:35'), startsAt: iso('09:35'), endsAt: iso('10:35') });
+    const a = await app([block({ id: 'y', taskId: 'tY' }), h], '09:40');
+    await a.send('POST', '/schedule/y/start');
+    expect(await a.row('h')).toBeNull();
+    expect(await tracked(a, ['tY', 'tH'], '12:00')).toBe(60);
+  });
+
+  it('automatic: a hand-placed H that began at this very second is left whole (the B2c same-second residual)', async () => {
+    const h = block({ id: 'h', taskId: 'tH', engineKey: null, pinned: true, startsAt: iso('09:40'), endsAt: iso('10:40') });
+    const a = await app([block({ id: 'y', taskId: 'tY' }), h], '09:40');
+    a.setClock('09:40', 400); // pressed at 09:40:00.400: H began within this very second → left whole (the B2c residual), never cut to milliseconds
+    await a.send('POST', '/schedule/y/start');
+    expect(await a.row('h')).toMatchObject({ startsAt: iso('09:40'), endsAt: iso('10:40') });
   });
 
   it('automatic: a second press on the running Started block changes nothing (start and startedAt kept)', async () => {

@@ -189,7 +189,18 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
         // No startsAt: the block has already ended at that start; Start keeps round15 as before.
         const exact = exactPatch?.startsAt != null;
         if (exact) patch = exactPatch!;
-        const started = { start: (patch.startsAt ?? row.startsAt).getTime(), exact };
+        // Start kept a begun piece's start (keepBegun, decision 2026-11-30): the OTHER running blocks
+        // end at the hand-over MOMENT — the exact minute (the current second when one began within
+        // it) — not at the piece's old start, where a block begun after that start would be kept
+        // whole and both would count from then on (review A). Their time between the piece's start
+        // and now stays counted on both: the user ran two blocks at once (their own overlap).
+        const keptBegun = patch.startsAt == null && row.startsAt.getTime() <= now && row.endsAt.getTime() > now;
+        const handOver = keptBegun
+          ? exactStartMs(now, targets.filter((b) => !deletedOnStart(b, now)).map((b) => b.startsAt.getTime())) ?? Math.floor(now / 60_000) * 60_000
+          : null;
+        const started = handOver != null
+          ? { start: handOver, exact: true }
+          : { start: (patch.startsAt ?? row.startsAt).getTime(), exact };
         const ended = await endRunningPieces(app, deps, userId, now, targets, token, started, removedPieces);
         if (ended === 'needs-token') return 'needs-token' as const;
       }

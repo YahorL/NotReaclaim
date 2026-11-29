@@ -446,12 +446,13 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
       expect(await row('h')).toMatchObject({ endsAt: iso('09:17') });
     });
 
-    it('has-begun branch: Y (begun 09:16) keeps its start since 2026-11-30 (automatic: it has been counting); H ends at 09:16', async () => {
+    it('has-begun branch: Y (begun 09:16) keeps its start since 2026-11-30 (automatic: it has been counting); H ends at the hand-over, 09:17', async () => {
       const { res, row, ctx } = await start({ now: '09:17', id: 'y', blocks: [h(), y({ startsAt: iso('09:16'), endsAt: iso('10:00') })] });
       expect(res.json()).toMatchObject({ startsAt: '2026-01-05T09:16:00.000Z', endsAt: '2026-01-05T10:00:00.000Z' });
-      expect(await row('h')).toMatchObject({ startsAt: iso('09:15'), endsAt: iso('09:16'), pinned: true });
-      // H 09:15–09:16 + Y 09:16–10:00 = 45: no minute dropped, none counted twice (was 09:17, dropping Y's first minute).
-      expect(await trackedAfter(ctx, ['tH', 'tY'], '12:00')).toBe(45);
+      expect(await row('h')).toMatchObject({ startsAt: iso('09:15'), endsAt: iso('09:17'), pinned: true });
+      // H 09:15–09:17 + Y 09:16–10:00 = 46 for 45 of wall time: 09:16–09:17 is the user's own overlap
+      // (two blocks running at once); nothing of Y is dropped (was 09:17, dropping Y's first minute).
+      expect(await trackedAfter(ctx, ['tH', 'tY'], '12:00')).toBe(46);
     });
 
     it('pressed within the minute H began: Y begins at the current second (milliseconds dropped: Google keeps whole seconds)', async () => {
@@ -466,12 +467,13 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
       expect(await row('h')).toMatchObject({ startsAt: iso('09:15'), endsAt: iso('10:15') });
     });
 
-    it('a begun Y that Start leaves where it is (round15 at or past its end) does not trigger it: Y keeps its start, H is left whole', async () => {
-      // Y 08:00–09:10 running, H hand-placed 08:30–09:30 over it, Start on Y at 09:08 (round15 = 09:15 ≥ 09:10).
-      // Cutting would move Y to 09:08 and drop its own 08:00–09:08 from the record (68 minutes).
+    it('a begun Y keeps its start: Y 08:00–09:10 running, H 08:30–09:30 over it, Start on Y at 09:08 → H ends at the hand-over (09:08), no longer counting beside Y', async () => {
+      // Moving Y would drop its own 08:00–09:08 from the record (68 minutes): it keeps its start. H used
+      // to be left whole (130 tracked for 90 of wall time); it now ends at 09:08 (108 for 70: the
+      // 08:30–09:08 overlap is the user's own, two blocks running at once).
       const { res, row } = await start({ now: '09:08', id: 'y', blocks: [h({ startsAt: iso('08:30'), endsAt: iso('09:30') }), y({ startsAt: iso('08:00'), endsAt: iso('09:10') })] });
       expect(res.json()).toMatchObject({ startsAt: '2026-01-05T08:00:00.000Z', endsAt: '2026-01-05T09:10:00.000Z', pinned: true });
-      expect(await row('h')).toMatchObject({ startsAt: iso('08:30'), endsAt: iso('09:30') });
+      expect(await row('h')).toMatchObject({ startsAt: iso('08:30'), endsAt: iso('09:08') });
     });
 
     it('two hand-placed blocks: both end at Y\'s start', async () => {
