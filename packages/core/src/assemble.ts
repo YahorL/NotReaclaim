@@ -235,6 +235,19 @@ export async function assembleScheduleInput(
     if (index != null) startedKeyIndexes.set(b.taskId, [...(startedKeyIndexes.get(b.taskId) ?? []), index]);
   }
 
+  // With fill short gaps on, the keys of the task's PINNED never-Started rows (a dragged piece) are
+  // skipped too: otherwise the engine reissues the dragged piece's key, releasing it from the
+  // pinned row and creating a new row for it (a Google insert, and a delete for the piece at the
+  // top of the old numbering). Off, nothing changes here.
+  const pinnedKeyIndexes = new Map<string, number[]>();
+  if (settings.fillShortGaps) {
+    for (const b of blocks) {
+      if (!b.pinned || b.startedAt != null || b.taskId == null) continue;
+      const index = taskChunkIndex(b.engineKey, b.taskId);
+      if (index != null) pinnedKeyIndexes.set(b.taskId, [...(pinnedKeyIndexes.get(b.taskId) ?? []), index]);
+    }
+  }
+
   // What a held task already has planned ahead: its un-pinned, never-Started rows that have not
   // ended and are not frozen. In automatic tracking a begun row is frozen and already counts as
   // coverage, so only rows still to come are here; in manual tracking an un-started row slides
@@ -271,9 +284,10 @@ export async function assembleScheduleInput(
     if (settings.fillShortGaps) {
       // Filling short gaps can place MORE pieces than ceil(remaining / maxChunk) (up to
       // floor(remaining / minChunk)), so the range check below would no longer bound them. Instead
-      // the engine numbers the pieces from `first` and skips every key a Started row holds: no key
-      // is ever reissued, whatever the piece count, and Starting a later piece renumbers nothing.
-      const skip = held.filter((i) => i >= first);
+      // the engine numbers the pieces from `first` and skips every key a Started or pinned row holds:
+      // no key is ever reissued, whatever the piece count, and Starting (or dragging) a later piece
+      // renumbers nothing.
+      const skip = [...held, ...(pinnedKeyIndexes.get(t.id) ?? [])].filter((i) => i >= first);
       tasks.push({
         ...flexible, durationMs: remaining, allowedWindows,
         ...(first ? { firstChunkIndex: first } : {}),

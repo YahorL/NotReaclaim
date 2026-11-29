@@ -109,6 +109,20 @@ describe('the gap that starts now', () => {
   });
 });
 
+describe('a dragged (pinned) piece keeps its key', () => {
+  it('on: the dragged piece\'s key is skipped, so it is never released and nothing is created or deleted', async () => {
+    const w = world([task('t1', 180, { dueBy: null })], { fillShortGaps: true });
+    await w.replan(at('08:00'));
+    expect(w.rowsOf('t1').map((r) => r.engineKey)).toEqual(['task:t1:0', 'task:t1:1', 'task:t1:2']);
+    const dragged = w.rowsOf('t1')[1]!;
+    Object.assign(dragged, { pinned: true, startsAt: new Date(at('07:00', '2026-01-07')), endsAt: new Date(at('08:00', '2026-01-07')) });
+    const r = await w.replan(at('08:00'));
+    expect(r).toMatchObject({ created: 0, deleted: 0 });
+    expect(dragged.engineKey).toBe('task:t1:1');
+    expect(w.rowsOf('t1').map((x) => x.engineKey)).toEqual(['task:t1:0', 'task:t1:2', 'task:t1:1']);
+  });
+});
+
 describe('manual tracking: no shortened piece behind a sliding un-started piece', () => {
   // now 09:00; A (P1, 60 min) sits 09:00–10:00 and slides with every poll. Before this was
   // protected, B's shortened piece in the gap behind A (10:00–10:40, before a meeting) shrank every
