@@ -227,6 +227,19 @@ This replaces the "proper fix next" of the B2c interim rule. The online path run
 | `google/test/reconcile-unreachable.test.ts` broken connection | `unusable` `[null, null]` → `[]`; results gain `googleBroken: true` |
 | `server/test/replan-router.test.ts` "a database refusal still warns" | The reconcile stub now reports the database failure: the warn keys on reported real failures |
 
+## Interactions with Fill short gaps (rebased onto `a66c281`, 2026-11-29)
+
+Each interaction is pinned by a test in `google/test/reconcile-unreachable.test.ts` ("with Fill short gaps on"). Those tests run a world with the outage against a control world with none, from the same inputs.
+
+| | Interaction | Result |
+|---|---|---|
+| (a) | Keys | A held row reads as pinned and never Started. With the setting on, its key index is therefore skipped twice: by the merged pinned-key skip, and by the held reservation (`isHeldRow` in the Started loop). The engine's `skipChunkIndexes` is a set, so the duplicate is harmless. Off, the held reservation renumbers past it as before. Proven: no key collision; idle deferred cycles keep the same rows and keys (no growth); zero writes to held rows. Mutant "held keys neither reserved nor skipped" fails a test. |
+| (b) | Manual tracking | Held un-started pieces at the sliding frontier stay where Google shows them while deferred (they would slide online). After recovery the plan equals the no-outage world's. |
+| (c) | Habit buffer | A mirrored habit occurrence is held until it begins. It then gets `habit-running` ± the task buffer and, after it ends, `habit-tail` (the merged rule). Nothing overlaps; no mirrored task piece moves by a buffer offline; recovery converges with zero writes after. |
+| (d) | Re-cuts at recovery | The recovery writes are the minimal set: one update per mirrored row that moved, one insert per row that got its event, one delete per mirrored row that went, plus the existing speculative derived-id delete for a removed row that never got its event. The dependency order adds no write; the steady state is zero. Swaps and rings between pieces are covered by the generic core tests (rule 4b). With key order = time order they were not produced by these scenarios. |
+| (e) | Re-cut orphans | A re-cut during the outage that removes a piece whose insert landed: the derived event is removed on recovery (no orphan). |
+| (f) | Convergence | Automatic and manual tracking both converge to the no-outage plan, and automatic ends with zero writes. |
+
 ## Known limits
 
 - **Plan quality while deferred.** Blocks Google shows do not make room: an urgent task takes the next free slot and reshuffles at recovery. A completed task's held blocks stay until Google is back. With a broken grant this lasts until the user reconnects.
