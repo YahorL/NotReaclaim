@@ -1,0 +1,320 @@
+import { describe, it, expect } from 'vitest';
+import type { ScheduledBlock, Task } from '@notreclaim/db';
+import type { SchedulingRepositories } from '@notreclaim/core';
+import { reconcile, type ReconcileDeps } from '../src/reconcile.js';
+import { syncPrimaryCalendar } from '../src/sync.js';
+import { eventIdFor } from '../src/event-ids.js';
+import {
+  PENDING_DELETE_DRAIN_PER_CYCLE, PENDING_DELETE_MAX_AGE_MS, PENDING_DELETE_MAX_PER_USER, recordPendingDeletes,
+} from '../src/pending-deletes.js';
+import { GoogleApiError, GoogleTimeoutError } from '../src/errors.js';
+import {
+  FakeGoogleClient, fakeEventsRepo, fakePendingDeleteRepo, fakeScheduledBlockStore, fakeSyncStateRepo, fakeUserRepo,
+  makeSettings, makeTask, makeUser,
+} from './fakes.js';
+
+/**
+ * Durable pending Google deletes (spec 2026-11-30, first cut), over several cycles through a real
+ * reconcile and a real inbound sync against a Google-like store: what is deleted in the app while
+ * Google cannot be told reaches Google once it answers — across a RESTART (new process, same
+ * database: a fresh deps object over the same stores), an outage mid-drain, a broken grant then a
+ * reconnect, the 30-day retention and the per-user bound. Drift, apply and the planner never read
+ * the list, so a pending event is never imported, pinned or adopted.
+ *
+ * The routes' part (record AFTER the row delete) is pinned in the server's
+ * pending-deletes-order.test.ts; here a "route" is the same two steps: delete the row, then record.
+ */
+const M = 60_000;
+const DAY = 24 * 60 * M;
+const at = (hm: string, day = '05') => Date.parse(`2026-01-${day}T${hm}:00.000Z`); // 05 = Monday
+
+function world(tasks: Task[]) {
+  const clock = { now: at('08:00') };
+  const blocks = fakeScheduledBlockStore([], { realistic: true, snapshotReads: true, clock: () => clock.now });
+  const client = new FakeGoogleClient();
+  client.eventStore = { reserveDeletedIds: true, writeToDeleted: 'notFound' };
+  client.eventClock = () => clock.now;
+  client.filterListingWindow = true;
+  const settings = makeSettings({
+    horizonDays: 2, requireStartToTrack: false, fillShortGaps: false, taskBufferMs: 0,
+    workingHours: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, startMinute: 540, endMinute: 1020 })) as never,
+  });
+  const repos: SchedulingRepositories = {
+    settings: { getByUserId: async () => settings },
+    calendarEvents: { listByUserInRange: async () => [] },
+    tasks: { listByUser: async () => tasks },
+    habits: { listByUser: async () => [] },
+    scheduledBlocks: blocks,
+    categories: { listByUser: async () => [] },
+  };
+  const users = fakeUserRepo([makeUser({ id: 'u1', googleRefreshToken: 'enc', autoScheduledCalendarId: 'cal-auto' })]);
+  const pending = fakePendingDeleteRepo(); // "the database": shared by every process below
+  const events = fakeEventsRepo();
+  const syncState = fakeSyncStateRepo(null);
+  const dropped: Array<{ reason: string; events: string[] }> = [];
+  let tokenLookups = 0;
+  /** One process's deps: everything in memory is fresh, the stores are the same. */
+  const processDeps = (): ReconcileDeps => ({
+    client, users, scheduledBlocks: blocks, schedulingRepos: repos,
+    tokens: { getAccessToken: async () => { tokenLookups += 1; return 'tok'; } },
+    stuckRows: new Map(), createdCalendars: new Map(),
+    pendingDeletes: pending, onPendingDropped: (info) => dropped.push(info),
+  });
+  let deps = processDeps();
+  const restart = () => { deps = processDeps(); };
+  /** The poll: inbound sync of the primary calendar (when Google answers), then the replan. */
+  const cycle = async (hm: string, day = '05') => cycleAt(at(hm, day));
+  const cycleAt = async (now: number) => {
+    clock.now = now;
+    if (!client.unreachable && (await users.findById('u1'))?.googleAuthBrokenAt == null) {
+      await syncPrimaryCalendar({ client, tokens: deps.tokens, syncState, events, pendingDeletes: pending }, 'u1', clock.now);
+    }
+    return reconcile(deps, 'u1', clock.now);
+  };
+  const row = (taskId: string) => blocks.all().find((b) => b.taskId === taskId);
+  /** A route deleting a block row while Google cannot be told: row first, then record. */
+  const routeDeletesBlock = async (b: ScheduledBlock) => {
+    await blocks.delete('u1', b.id);
+    await recordPendingDeletes(pending, 'u1', [b.googleEventId
+      ? { calendarId: b.googleCalendarId!, eventId: b.googleEventId }
+      : { calendarId: 'cal-auto', eventId: eventIdFor('block', b.id), speculative: true }], clock.now);
+  };
+  const writes = () => client.insertedEvents.length + client.updatedEvents.length + client.deletedEvents.length + client.patchedEvents.length;
+  return {
+    clock, blocks, client, tasks, users, pending, events, dropped, cycle, cycleAt, row, restart, routeDeletesBlock, writes,
+    tokenLookups: () => tokenLookups,
+  };
+}
+type World = ReturnType<typeof world>;
+
+const task = (id: string, priority: number, minutes: number, over: Partial<Task> = {}) => makeTask({
+  id, title: id.toUpperCase(), priority, durationMs: minutes * M, minChunkMs: minutes * M, maxChunkMs: minutes * M,
+  dueBy: new Date(at('17:00', '06')), ...over,
+});
+
+/** One live event per upcoming mirrored row; no event without a row; no row without an event. */
+function converged(w: World) {
+  const live = w.client.liveEvents('cal-auto');
+  const rows = w.blocks.all().filter((r) => r.endsAt.getTime() > w.clock.now);
+  const problems: string[] = [];
+  for (const r of rows) if (!r.googleEventId || !live.some((e) => e.id === r.googleEventId)) problems.push(`row ${r.taskId} has no event`);
+  const referenced = new Set(w.blocks.all().map((r) => r.googleEventId));
+  for (const e of live) if (!referenced.has(e.id)) problems.push(`orphan ${e.id}`);
+  return problems;
+}
+
+/** An app event on the primary calendar, mirrored while Google answered. */
+async function seedAppEvent(w: World, id: string) {
+  await w.client.insertEvent('tok', 'primary', { summary: 'Standup', startDateTime: new Date(at('10:00')).toISOString(), endDateTime: new Date(at('10:30')).toISOString() }, { id });
+  // The app row (as POST /calendar/events made it; `source` 'app' is not observable here).
+  await w.events.upsertMany('u1', [{ googleCalendarId: 'primary', googleEventId: id, title: 'Standup', startsAt: new Date(at('10:00')), endsAt: new Date(at('10:30')) }]);
+}
+
+describe('outage → deletes in the app → RESTART → Google answers: every event is gone, nothing comes back', () => {
+  it('a mirrored block, a never-sent block whose insert landed, and an app event moved in Google meanwhile', async () => {
+    const w = world([task('a', 3, 60), task('b', 4, 60), task('c', 5, 60)]);
+    await seedAppEvent(w, 'nre-standup');
+    // Cycle 1: a and b are sent; c's insert lands but its answer is lost as Google goes away.
+    const insert = w.client.insertEvent.bind(w.client);
+    w.client.insertEvent = async (...args) => {
+      const r = await insert(...args);
+      if (args[2].summary === 'C') { w.client.unreachable = new GoogleTimeoutError(15_000); throw new GoogleTimeoutError(15_000); }
+      return r;
+    };
+    await w.cycle('08:00');
+    w.client.insertEvent = insert;
+    const a0 = w.row('a')!;
+    const c0 = w.row('c')!;
+    expect(a0.googleEventId).toBeTruthy();
+    expect(c0.googleEventId).toBeNull();
+    expect(w.client.liveEvent('cal-auto', eventIdFor('block', c0.id))).toBeTruthy(); // landed
+
+    // The outage: the user deletes a's block (route), completes c (the deferred replan removes its
+    // unsent row and records its derived id — after the row is gone), deletes the app event (route)
+    // and, in Google, moves that same event.
+    await w.routeDeletesBlock(a0);
+    const enqueue = w.pending.enqueue.bind(w.pending);
+    const rowsAtRecord: string[][] = [];
+    w.pending.enqueue = async (...args) => { rowsAtRecord.push(w.blocks.all().map((b) => b.id)); return enqueue(...args); };
+    w.tasks.find((t) => t.id === 'c')!.status = 'completed';
+    expect(await w.cycle('08:10')).toMatchObject({ googleDeferred: true });
+    w.pending.enqueue = enqueue;
+    expect(rowsAtRecord).toHaveLength(1);
+    expect(rowsAtRecord[0]).not.toContain(c0.id); // recorded AFTER the row delete
+    await w.events.deleteByGoogleEventIds('u1', 'primary', ['nre-standup']);
+    await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'primary', eventId: 'nre-standup' }], w.clock.now);
+    w.client.unreachable = null;
+    w.client.userMove('primary', 'nre-standup', at('14:00'), at('14:30'));
+    w.client.unreachable = new GoogleTimeoutError(15_000);
+    await w.cycle('08:20');
+    expect(w.pending.all().map((e) => `${e.googleCalendarId}/${e.googleEventId}${e.speculative ? '?' : ''}`)).toEqual([
+      `cal-auto/${a0.googleEventId}`, `cal-auto/${eventIdFor('block', c0.id)}?`, 'primary/nre-standup',
+    ]);
+
+    // RESTART: a new process over the same database; then Google answers.
+    w.restart();
+    w.client.unreachable = null;
+    await w.cycle('08:30');
+    expect(w.pending.all()).toEqual([]);
+    expect(w.client.liveEvent('cal-auto', a0.googleEventId!)).toBeUndefined();
+    expect(w.client.liveEvent('cal-auto', eventIdFor('block', c0.id))).toBeUndefined();
+    expect(w.client.liveEvent('primary', 'nre-standup')).toBeUndefined();
+    expect(w.events.all()).toEqual([]); // no read-only copy of the deleted app event, ever
+    expect(converged(w)).toEqual([]);
+    // No row ever took a deleted event (drift/apply never read the list).
+    const gone = new Set([a0.googleEventId, eventIdFor('block', c0.id)]);
+    expect(w.blocks.all().filter((b) => gone.has(b.googleEventId))).toEqual([]);
+    expect(w.dropped).toEqual([]);
+    const writes = w.writes();
+    await w.cycle('08:35');
+    expect(w.writes()).toBe(writes); // steady state
+  });
+
+  it('the app event: a sync during the outage-recovery window (before the drain) does not import it — full listing each time', async () => {
+    const w = world([]);
+    await seedAppEvent(w, 'nre-x');
+    await w.cycle('08:00');
+    // The route's Google delete failed; the row is gone, the event recorded.
+    await w.events.deleteByGoogleEventIds('u1', 'primary', ['nre-x']);
+    await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'primary', eventId: 'nre-x' }], w.clock.now);
+    // Deletes fail for now, listings work: several syncs, never a copy.
+    const del = w.client.deleteEvent.bind(w.client);
+    w.client.deleteEvent = async () => { throw new GoogleApiError(503, 'backend error'); };
+    for (const t of ['08:10', '08:20', '08:30']) {
+      await w.cycle(t);
+      expect(w.events.all(), t).toEqual([]);
+    }
+    expect(w.pending.all()[0]).toMatchObject({ googleEventId: 'nre-x', attempts: 3 });
+    w.client.deleteEvent = del;
+    await w.cycle('08:40');
+    expect(w.pending.all()).toEqual([]);
+    expect(w.client.liveEvent('primary', 'nre-x')).toBeUndefined();
+    expect(w.events.all()).toEqual([]);
+  });
+});
+
+describe('a pending delete is never re-imported, pinned or adopted', () => {
+  it('while its delete keeps failing, drift and apply leave its live event alone over many cycles; the drain removes it once Google takes it', async () => {
+    const w = world([task('a', 3, 60)]);
+    await w.cycle('08:00');
+    const a0 = w.row('a')!;
+    await w.routeDeletesBlock(a0); // the task stays: it is planned again in a new row
+    const del = w.client.deleteEvent.bind(w.client);
+    w.client.deleteEvent = async (t, cal, id) => {
+      if (id === a0.googleEventId) throw new GoogleApiError(500, 'backend error');
+      return del(t, cal, id);
+    };
+    for (const t of ['08:10', '08:20', '08:30']) {
+      await w.cycle(t);
+      expect(w.blocks.all().some((b) => b.googleEventId === a0.googleEventId), t).toBe(false); // not adopted
+      expect(w.blocks.all().filter((b) => b.pinned), t).toEqual([]); // drift pinned nothing
+      expect(w.blocks.all().filter((b) => b.taskId === 'a'), t).toHaveLength(1);
+    }
+    expect(w.client.liveEvent('cal-auto', a0.googleEventId!)).toBeTruthy();
+    w.client.deleteEvent = del;
+    await w.cycle('08:40');
+    expect(w.client.liveEvent('cal-auto', a0.googleEventId!)).toBeUndefined();
+    expect(converged(w)).toEqual([]);
+  });
+});
+
+describe('a broken grant, then a reconnect', () => {
+  it('while broken: no token lookup, no call, the entries (and what a deferred plan removes) are kept; after the reconnect they are drained', async () => {
+    const w = world([task('a', 3, 60), task('b', 4, 60)]);
+    await w.cycle('08:00');
+    const a0 = w.row('a')!;
+    await w.users.update('u1', { googleAuthBrokenAt: new Date(at('08:05')) });
+    await w.routeDeletesBlock(a0);
+    const lookups = w.tokenLookups();
+    const deletes = w.client.deletedEvents.length;
+    expect(await w.cycle('08:10')).toMatchObject({ googleDeferred: true, googleBroken: true });
+    expect(await w.cycle('08:20')).toMatchObject({ googleDeferred: true });
+    expect(w.tokenLookups()).toBe(lookups);
+    expect(w.client.deletedEvents).toHaveLength(deletes);
+    expect(w.pending.all().map((e) => e.googleEventId)).toEqual([a0.googleEventId]);
+    await w.users.update('u1', { googleAuthBrokenAt: null }); // reconnected
+    await w.cycle('08:30');
+    expect(w.pending.all()).toEqual([]);
+    expect(w.client.liveEvent('cal-auto', a0.googleEventId!)).toBeUndefined();
+    expect(converged(w)).toEqual([]);
+  });
+});
+
+describe('an outage in the middle of a drain', () => {
+  it('the first answer that Google cannot take more stops it; the rest stay (attempts counted on the one tried); the next healthy cycle finishes', async () => {
+    const w = world([task('a', 3, 60)]);
+    await w.cycle('08:00');
+    for (const [i, id] of ['e1', 'e2', 'e3'].entries()) {
+      await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: id }], at('08:00') + i);
+    }
+    const del = w.client.deleteEvent.bind(w.client);
+    w.client.deleteEvent = async (t, cal, id) => {
+      if (id === 'e2') throw new GoogleTimeoutError(15_000);
+      return del(t, cal, id);
+    };
+    await w.cycle('08:10');
+    expect(w.pending.all().map((e) => [e.googleEventId, e.attempts])).toEqual([['e2', 1], ['e3', 0]]);
+    w.client.deleteEvent = del;
+    await w.cycle('08:20');
+    expect(w.pending.all()).toEqual([]);
+  });
+});
+
+describe('retention and bounds', () => {
+  it('30 days: an entry recorded on day 0 and still not drained (Google away all along) is dropped on the first healthy cycle after, with one report and no call', async () => {
+    const w = world([]);
+    await w.cycle('08:00');
+    await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: 'old' }], at('08:00'));
+    await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: 'young' }], at('08:00') + 2 * DAY);
+    w.client.unreachable = new GoogleTimeoutError(15_000);
+    expect(await w.cycleAt(at('08:00') + PENDING_DELETE_MAX_AGE_MS + 60 * M)).toMatchObject({ googleDeferred: true });
+    expect(w.pending.all()).toHaveLength(2); // nothing is dropped while Google is away
+    w.client.unreachable = null;
+    const deletes = w.client.deletedEvents.map((d) => d.googleEventId);
+    await w.cycleAt(at('08:00') + PENDING_DELETE_MAX_AGE_MS + 120 * M);
+    expect(w.dropped).toEqual([{ reason: 'age', events: ['cal-auto/old'] }]);
+    expect(w.client.deletedEvents.map((d) => d.googleEventId).slice(deletes.length)).not.toContain('old');
+    expect(w.pending.all()).toEqual([]); // the young one was drained
+  });
+
+  it(`at most PENDING_DELETE_MAX_PER_USER (${PENDING_DELETE_MAX_PER_USER}) per user: the oldest are dropped first, reported once`, async () => {
+    const pending = fakePendingDeleteRepo();
+    const dropped: Array<{ reason: string; events: string[] }> = [];
+    const refs = Array.from({ length: PENDING_DELETE_MAX_PER_USER }, (_, i) => ({ calendarId: 'cal-auto', eventId: `e${i}` }));
+    await recordPendingDeletes(pending, 'u1', refs, 1, (d) => dropped.push(d));
+    expect(dropped).toEqual([]);
+    await recordPendingDeletes(pending, 'u1', [{ calendarId: 'cal-auto', eventId: 'n1' }, { calendarId: 'cal-auto', eventId: 'n2' }], 2, (d) => dropped.push(d));
+    expect(pending.all()).toHaveLength(PENDING_DELETE_MAX_PER_USER);
+    expect(dropped).toEqual([{ reason: 'bound', events: ['cal-auto/e0', 'cal-auto/e1'] }]);
+    expect(pending.all().slice(-2).map((e) => e.googleEventId)).toEqual(['n1', 'n2']);
+  });
+
+  it(`drains at most PENDING_DELETE_DRAIN_PER_CYCLE (${PENDING_DELETE_DRAIN_PER_CYCLE}) per cycle`, async () => {
+    const w = world([]);
+    await w.cycle('08:00');
+    await recordPendingDeletes(w.pending, 'u1', Array.from({ length: PENDING_DELETE_DRAIN_PER_CYCLE * 2 + 1 }, (_, i) => ({ calendarId: 'cal-auto', eventId: `e${i}` })), at('08:00'));
+    await w.cycle('08:10');
+    expect(w.pending.all()).toHaveLength(PENDING_DELETE_DRAIN_PER_CYCLE + 1);
+    await w.cycle('08:20');
+    await w.cycle('08:30');
+    expect(w.pending.all()).toEqual([]);
+  });
+});
+
+describe('a re-link to another account, or a lost NotReclaim calendar', () => {
+  it('entries for the old calendar answer 404 → done; the new calendar\'s events are untouched', async () => {
+    const w = world([task('a', 3, 60)]);
+    await w.cycle('08:00');
+    await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-of-the-old-account', eventId: 'nrb-old' }], at('08:00'));
+    const del = w.client.deleteEvent.bind(w.client);
+    w.client.deleteEvent = async (t, cal, id) => {
+      if (cal === 'cal-of-the-old-account') throw new GoogleApiError(404, 'Not Found', 'notFound', 'global');
+      return del(t, cal, id);
+    };
+    const live = w.client.liveEvents('cal-auto').map((e) => e.id);
+    await w.cycle('08:10');
+    expect(w.pending.all()).toEqual([]);
+    expect(w.dropped).toEqual([]);
+    expect(w.client.liveEvents('cal-auto').map((e) => e.id)).toEqual(live);
+  });
+});
