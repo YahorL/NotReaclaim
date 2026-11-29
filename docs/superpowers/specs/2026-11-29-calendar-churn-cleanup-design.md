@@ -152,6 +152,60 @@ The independent review of `1650929..c748392` found one medium issue and several 
 - **The few habit deletes in automatic mode.** They are an occurrence on another day of that week, replaced by one in a newly opened day's free preferred window: one better placement.
 - **Manual tracking.** Un-started pieces slide every poll, as before; those writes dominate.
 
+## E. Second review fixes (2026-11-30)
+
+1. **Keeping tasks off the closed last day cost dated tasks real capacity** (MEDIUM).
+   - Where: `assemble.ts` (task clip, `edgeUnclippedWindows`) and `compute.ts` (`withDatedEdgeFallback`).
+   - When the clipped plan leaves a DATED task short, the dated tasks are planned again with that day (undated ones stay off it), and that plan is used if it leaves less dated time unscheduled.
+   - A task that already has a piece on the day is never clipped, so the choice does not flip from poll to poll, and re-closing does not move it.
+   - Effect of the clip, measured against the same build without it over 3,000 generated worlds (1–14-day horizons, plus a tight-backlog variant):
+
+     | Version | Worlds with more dated unscheduled time (normal / tight) |
+     |---|---|
+     | Without the fallback | 43 / 130 |
+     | With the fallback | 0 / 0 |
+
+   - Against `1650929`: 3 / 6 worlds still have more dated unscheduled time (95 / 214 min in all), and 51 / 568 have less. These are not the clip:
+     - 8 of the 9 have "Fill short gaps" on and a task due at or after the horizon end. Main shortened its last piece into the slot the horizon end bounds, the piece that grew at every poll (D.6). That time is placed once the horizon has moved on.
+     - 1 (fill off, 3-day horizon) is the 3-day-horizon habit class of part A.
+       - A 3-a-week habit preferring 07:00 has the last day closed until its working hours end, so the week's target puts that occurrence on today's afternoon instead. That takes 30 minutes from a dated task.
+       - Possible follow-up: on a tight week (every remaining day needed), keep one occurrence back for the closed day.
+2. **Short-horizon phantom, seed 2951** (LOW): **known limit, not fixed.**
+   - Layout: a 2-day horizon, Tuesday 22:59. Two habits both prefer 23:00–24:00; h2 (30 min, priority 1) takes 23:00–23:30.
+   - The week's capacity counts today's remaining 61 minutes as room for h1 (60 min), and the last day is closed until midnight, so h1 is reported missed until midnight.
+   - Counting today's room as FREE time for that habit would need the engine's placement of higher-priority items, which assemble does not have. 1 world in 3,000.
+3. **A row on the last day kept the habit's window after an edit** (`assemble.ts`, `hasRowOnEdge`).
+   - Only a row inside the habit's CURRENT preferred window counts now.
+   - Test: an edit to 22:00–22:30 at 18:02 never places the occurrence outside the new window, and it lands at 22:00 once that window is inside.
+4. **Undated tasks sort last at equal priority and order** (`scheduler` `FlexibleTask.undated` and the comparator's tie; `core` marks them).
+   - Their placement deadline is still the horizon end. The tie compare is the NaN-safe `compareSlack`.
+   - The load-bearing ordering tests pass unchanged (scheduler 172, core 456).
+   - Swap layout: undated A and B due next Monday 13:00, same priority, polled across Monday 13:00 → 0 updates and 0 deletes (35 before).
+   - Engine comparison against `1650929` over 20,000 inputs: 1,194 plans differ. Every one has an undated and a dated task at equal priority and order, with the dated one due at or after the undated one's bound (the horizon end).
+   - The "`a.tie − b.tie`" mutant survives because it is equivalent: `NaN || next` moves on to the id term, exactly as 0 does. The NaN-safe compare is kept for clarity (R25).
+5. **Thinly covered rules got a second, differently shaped test.**
+   - Task clip: an assemble-level test of the windows, the unclipped copies, a task due on the day, and no habits.
+   - `hasRowOnEdge`: a task re-close test.
+   - Capacity rule: Sunday 23:20 on a 7-day horizon.
+   - Each mutant now fails 2 tests.
+6. **Known limit, possible follow-up: "preference beats stickiness".**
+   - An occurrence sitting outside its preferred window (e.g. pushed to working hours) moves to a newly opened day's free preferred window: 1 delete + 1 create.
+   - It is a better placement, made once, and pre-existing.
+
+**Churn re-measured** (15 worlds × 3 days, Google writes after the first plan, inserts / updates / deletes):
+
+| Config | Task rows main → D (`c754015`) → E | Habit rows E | Habit warn E |
+|---|---|---|---|
+| auto, off, buffer 10, one no-pref habit | 28/47/0 → 28/28/1 → 28/7/1 | 37/0/0 | 0 |
+| auto, off, buffer 10, multi no-pref | 38/136/5 → 35/12/6 → 35/0/6 | 95/0/0 | 0 |
+| auto, off, buffer 0, multi pref | 23/91/8 → 21/48/6 → 15/2/0 | 99/0/3 | 0 |
+| auto, off, buffer 10, multi pref | 36/66/12 → 31/44/7 → 24/3/0 | 99/0/3 | 0 |
+| auto, fill on, buffer 10, multi pref | 45/127/18 → 35/52/9 → 23/2/0 | 99/0/3 | 0 |
+| manual, off, buffer 0, multi pref | 57/6512/66 → 78/6374/90 → 70/6331/82 | 130/271/34 | 0 |
+| manual, fill on, buffer 10, multi pref | 174/7060/175 → 181/6622/184 → 175/6572/179 | 139/256/43 | 0 |
+
+The dated fallback gave back no measurable task churn. Most of the drop in automatic task updates comes from item 4.
+
 ## Tests
 
 - `core/test/habit-horizon-edge.test.ts`:
