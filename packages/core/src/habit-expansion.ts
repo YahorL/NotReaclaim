@@ -149,3 +149,8 @@ export function withoutEdgeDay<H extends EngineHabit & { allowedWindows: Interva
   }
   return trimmed;
 }
+
+/** Start (epoch ms) of the ISO Monday week containing `now` in `timezone` — the habit period `now` is in. */
+export function currentWeekStart(now: number, timezone: string): number {
+  return DateTime.fromMillis(now, { zone: timezone }).startOf('week').toMillis();
+}

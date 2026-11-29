@@ -19,7 +19,7 @@ import type {
 } from '@notreclaim/db';
 import { toFixedEvent, toFlexibleTask, toScheduledBlock } from '@notreclaim/db/mappers';
 import { expandWorkingWindows, horizonEndMs, isValidTimezone, type WorkingHourEntry } from './time-windows.js';
-import { edgeTierEnd, expandHabit, horizonEdgeDay, withoutEdgeDay } from './habit-expansion.js';
+import { currentWeekStart, edgeTierEnd, expandHabit, horizonEdgeDay, withoutEdgeDay } from './habit-expansion.js';
 import { SettingsRequiredError } from './errors.js';
 import { computeSpentMs, isFrozenTaskRow } from './spent.js';
 import { isHeldRow } from './hold.js';
@@ -350,8 +350,18 @@ export async function assembleScheduleInput(
       .map((b) => b.startsAt.getTime());
 
     const pinnedForHabit = pinnedBlocks.filter((b) => b.sourceType === 'habit' && b.sourceId === h.id);
+    // What a period already holds, subtracted from `perPeriod` (owner decision 2026-11-30, "It
+    // counts"): every occurrence of this week that has already HAPPENED — begun, running or ended,
+    // pinned or not; the app has no "done" state, so a skipped one counts too and is not made up
+    // later in the week — plus the pinned ones still ahead. Begun ones are counted from the row
+    // (habit rows are never swept, not even by the manual-mode discard), from the start of the
+    // week `now` is in, which began before `now`; a pinned one is counted once: as happened once
+    // its start has come, else as pinned ahead. A deleted past row no longer counts.
+    const weekStart = currentWeekStart(now, timezone);
+    const happenedThisWeek = begunForHabit.filter((t) => t >= weekStart).length;
     const occurrences = engineHabit.periods.map(
-      (p) => pinnedForHabit.filter((b) => b.start >= p.start && b.start < p.end).length,
+      (p, i) => pinnedForHabit.filter((b) => b.start >= p.start && b.start < p.end && b.start > now).length
+        + (i === 0 ? happenedThisWeek : 0),
     );
     // Pinned and begun occupy their day, so an auto occurrence never doubles up on it.
     const consumed = [...pinnedForHabit.map((b) => b.start), ...begunForHabit];
@@ -367,8 +377,7 @@ export async function assembleScheduleInput(
     // it places are unchanged. Windows are day-granular and emitted only for eligible days
     // from today onward, so counting the ones this period overlaps — minus the days a pinned
     // or begun occurrence already took — is exactly the period's capacity.
-    // Only PINNED occurrences are subtracted from `perPeriod`: a missed one may still be
-    // re-placed on another eligible day of the same period if the target has room.
+    // `occurrences` (above) is what the period already holds: happened this week, or pinned ahead.
     // Proration must only silence what CLIPPING removed. A `perPeriod` larger than the
     // habit's own weekly eligible-day count is a misconfiguration the user CAN fix (add
     // eligible days, or ask for fewer), so that shortfall is added back to the capacity

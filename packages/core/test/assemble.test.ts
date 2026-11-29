@@ -643,9 +643,9 @@ describe('assembleScheduleInput habit slots', () => {
       at('2026-01-05T09:00:00.000Z'),
       at('2026-01-08T09:00:00.000Z'),
     ]);
-    // Only PINNED occurrences reduce the weekly target: a missed one may still be
-    // re-placed on another eligible day this week.
-    expect(h1.periodTargets![0]).toBe(2); // 3 per period - 1 pinned
+    // Every occurrence that already happened counts toward the week (owner decision 2026-11-30,
+    // "It counts"), as do pinned ones ahead: a skipped one is not made up later in the week.
+    expect(h1.periodTargets![0]).toBe(1); // 3 per period - 1 begun - 1 pinned
     expect(h1.existingSlots).toEqual([
       { start: at('2026-01-07T09:00:00.000Z'), end: at('2026-01-07T09:30:00.000Z') },
     ]);
