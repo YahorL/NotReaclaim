@@ -18,7 +18,7 @@ const settings: Settings = {
   id: 's1', userId: 'u1', timezone: 'America/New_York',
   workingHours: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, startMinute: 540, endMinute: 1020 })) as never,
   horizonDays: 7, defaultMinChunkMs: 30 * 60_000, defaultMaxChunkMs: 60 * 60_000, meetingBufferMs: 0, taskBufferMs: 0,
-  requireStartToTrack: false, requireStartSince: null, dayStartMinute: 0, createdAt: new Date(0), updatedAt: new Date(0),
+  requireStartToTrack: false, requireStartSince: null, dayStartMinute: 0, fillShortGaps: false, createdAt: new Date(0), updatedAt: new Date(0),
 };
 
 describe('MCP write tools while Google cannot be reached', () => {
