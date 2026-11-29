@@ -105,8 +105,18 @@ Other rules:
     - **With a habit and a 10-minute task buffer:** 0 task-row writes too, but only since the
       habit-buffer fix (B.7). Before it there were 36 updates over 30 days with the setting off,
       and 2 inserts + 51 updates with it on.
-    - The remaining habit-row writes are 24 updates over those 30 days, the same with the
-      setting on or off and before or after the fix. They are pre-existing.
+    - The remaining habit-row writes are 24 updates over those 30 days. They are the same with
+      the setting on or off and before or after the fix, and they are pre-existing on main.
+      - **Cause: the rolling horizon edge.** The occurrence on day +7 is first placed at 00:00 by
+        the whole-day fallback. When that day's working hours enter the horizon, it moves there;
+        when its preferred window enters, it moves again. That is 1 insert + 2 updates per habit
+        per day.
+      - Possible follow-up: do not place an occurrence on a day whose preferred window or working
+        hours are not yet inside the horizon.
+    - Automatic tracking with Started blocks: the idle writes that remain after Start presses
+      all fall within 5 minutes of a Started block ending. That is the hold rule releasing the
+      task's rest (`2026-11-28-replan-after-started-design.md`), pre-existing and the same
+      without this setting.
   - On-time Start on the next piece, both modes: 0 writes on every seeded day, for pieces that
     start on the quarter hour.
   - Start on a piece that does NOT start on the quarter hour writes about as often with the
@@ -122,8 +132,15 @@ Other rules:
     | 1–2 tasks | 0 / 2,024 / 0 | 62 / 3,036 / 60 | 33 / 2,275 / 31 |
     | 2–4 tasks | 0 / 2,831 / 0 | 112 / 4,402 / 122 | 66 / 3,393 / 76 |
 
-    - With the fix, manual mode writes about 12–20 % more than with the setting off. The
-      independent review measured 21 / 4,719 / 89 off against 222 / 8,685 / 368 on before the fix.
+    - With the fix, manual mode writes **roughly 15–30 % more** than with the setting off: +16 %
+      (1–2 tasks) and +25 % (2–4 tasks) in the tables above, and +29 % on the independent
+      review's heavier workload.
+    - Some of these writes are deletes and re-creates. They happen at polls where the sliding
+      head piece jumps past a meeting and the rest is re-cut into a different number of pieces.
+      On the heavier workload, creates + deletes are about 3× the setting-off count
+      (110 → 350).
+    - Before the fix, the independent review measured 21 / 4,719 / 89 off against
+      222 / 8,685 / 368 on.
     - Automatic tracking stays at 0.
   - **Switching the setting on, then off, with a Started part:**
     - off: 4 updates and 1 delete;
@@ -145,7 +162,7 @@ Other rules:
     are displaced and 89 gained. 293 of the 505 land outside working hours. **Zero** occurrences
     are missed.
 - **Writes per changed poll.** With more pieces, a replan after a real change (a moved meeting,
-  an edit) writes about 40–60 % more (independent review).
+  an edit) writes about 30–60 % more (independent review).
 - **Odd lengths.** After a shortened piece the rest has even, not round, lengths, so two
   back-to-back parts can sit up to a few minutes apart (12:07½ then 12:10).
 - **Start on an off-quarter start.** Start pulls the start to the nearest quarter hour. It can
@@ -157,7 +174,8 @@ Other rules:
   - A gap piece planned earlier is gone at the first replan at or after its start unless it is
     Started first (§4.1 a).
   - Un-started pieces keep sliding, as without the setting, and since there are more of them,
-    idle polls write about 12–20 % more to Google (B.5; it was about 50 % before B.7).
+    idle polls write roughly 15–30 % more to Google, some of it deletes and re-creates (B.5).
+    Before B.7 it was about 50 % more.
   - A gap behind a piece pinned right at now (in practice, a piece just Started) also takes full
     pieces only. That piece does not slide, but before the press it did, so this keeps pressing
     Start write-free. The cost is that a short gap behind a running Started piece stays unfilled

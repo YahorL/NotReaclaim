@@ -264,6 +264,48 @@ describe('fill short gaps: the gap that starts now (protectNowGap = Require Star
     expect(layout(schedule({ ...on(i), protectNowGap: true }).blocks, 'B')[0]).toBe('Mon 10:30–11:10');
   });
 
+  it('protected, off-grid clock: a piece that starts at the next 5-minute mark after now still joins the sliding chain', () => {
+    // The reviewer's layout at now = 09:02:17, polled every 5 minutes for 30 minutes. A sits at
+    // ceil5(now) = 09:05 (after now itself), so the chain must compare starts with the frontier
+    // rounded up to the grid — otherwise A is not "at now", the gap behind it is not protected,
+    // and B's shortened piece there shrinks at every poll.
+    const layoutAt = (now: number) => schedule({
+      ...on(input({
+        workingWindows: [{ start: now, end: t('17:00') }, hours(TUE)],
+        horizon: { start: now, end: t('23:59', TUE) },
+        fixedEvents: meetings(['10:40', '17:00']),
+        tasks: [task('A', 60, { priority: 1 }), task('B', 120, { priority: 2, minChunkMs: 15 * M })],
+      })),
+      protectNowGap: true,
+    }).blocks;
+    const first = t('09:02') + 17_000;
+    const bAt = (now: number) => JSON.stringify(layoutAt(now).filter((b) => b.sourceId === 'B'));
+    let changes = 0;
+    for (let now = first + 5 * M; now <= first + 30 * M; now += 5 * M) if (bAt(now) !== bAt(now - 5 * M)) changes++;
+    expect(changes).toBe(0);
+    expect(layout(layoutAt(first), 'A')).toEqual(['Mon 09:05–10:05']);
+    expect(layout(layoutAt(first), 'B')).toEqual(['Tue 09:00–10:00', 'Tue 10:00–11:00']);
+  });
+
+  it('protected: a habit placed at now does NOT extend the chain (it begins within 5 minutes and is then frozen), so the gap behind it still takes a shortened piece', () => {
+    const n9 = t('09:00');
+    const habit: Habit = {
+      id: 'H', title: 'H', priority: 1, chunkMs: 30 * M, perPeriod: 1,
+      periods: [{ start: n9, end: t('23:59') }], allowedWindows: [{ start: t('00:00'), end: t('23:59') }],
+      preferredWindows: [{ start: t('09:00'), end: t('09:30') }],
+    };
+    const i = input({
+      workingWindows: [hours(MON), hours(TUE)],
+      horizon: { start: n9, end: t('23:59', TUE) },
+      fixedEvents: meetings(['10:10', '17:00']),
+      habits: [habit],
+      tasks: [task('B', 120, { priority: 2, minChunkMs: 15 * M })],
+    });
+    const r = schedule({ ...on(i), protectNowGap: true });
+    expect(layout(r.blocks, 'H')).toEqual(['Mon 09:00–09:30']);
+    expect(layout(r.blocks, 'B')[0]).toBe('Mon 09:30–10:10');
+  });
+
   it('protectNowGap without fillShortGaps changes nothing', () => {
     expect(schedule({ ...i, protectNowGap: true })).toEqual(schedule(i));
   });
