@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { PendingDeleteRef } from '@notreclaim/db';
-import { recordPendingDeletes as recordInStore, type OnPendingDropped } from '@notreclaim/google';
+import { eventIdFor, recordPendingDeletes as recordInStore, type OnPendingDropped } from '@notreclaim/google';
 import type { AppDeps } from './app.js';
 import { isGoogleConnected } from './auth/google-connection.js';
 import { prefetchAccessToken } from './google-writeback.js';
@@ -47,6 +47,27 @@ export async function recordPendingDeletes(
       // logging is best effort
     }
   }
+}
+
+/**
+ * A replan made without Google (core planDeferred) removed rows that held no event id: record the
+ * event an insert under each one's derived id may have left, as speculative, on the user's
+ * NotReclaim calendar (none yet → nothing can have been inserted). planDeferred calls this after
+ * its lock is released, i.e. after the delete committed. Never throws.
+ */
+export async function recordRemovedUnsentRows(
+  app: FastifyInstance, deps: Deps, userId: string, rowIds: readonly string[], now: number,
+): Promise<void> {
+  if (rowIds.length === 0) return;
+  let calendarId: string | null | undefined;
+  try {
+    calendarId = (await deps.repos.users.findById(userId))?.autoScheduledCalendarId;
+  } catch (err) {
+    try { app.log.warn({ err, userId, rows: rowIds.length }, 'google: pending event deletes not recorded'); } catch { /* best effort */ }
+    return;
+  }
+  if (!calendarId) return;
+  await recordPendingDeletes(app, deps, userId, rowIds.map((id) => ({ calendarId, eventId: eventIdFor('block', id), speculative: true })), now);
 }
 
 /**

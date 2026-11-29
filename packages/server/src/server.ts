@@ -19,7 +19,6 @@ import {
   reconcile,
   syncPrimaryCalendar,
   loadGoogleConfig,
-  eventIdFor,
 } from '@notreclaim/google';
 import { planDeferred, planLocally, type Exclusive } from '@notreclaim/core';
 import { buildApp } from './app.js';
@@ -33,7 +32,7 @@ import { createUserLock } from './user-lock.js';
 import { isGoogleConnected } from './auth/google-connection.js';
 import { createTimezoneFallbackWarner } from './timezone-warning.js';
 import { createReachabilityWiring } from './google-reachability.js';
-import { logPendingDropped, recordPendingDeletes } from './pending-deletes.js';
+import { logPendingDropped, recordRemovedUnsentRows } from './pending-deletes.js';
 
 async function main(): Promise<void> {
   const serverConfig = loadServerConfig();
@@ -124,12 +123,7 @@ async function main(): Promise<void> {
     planDeferred(schedulingRepos, scheduledBlocks, userId, now, exclusiveFor(userId), onRowFailure,
       (zone) => warnTimezoneFallback(userId, zone),
       // The derived events of unsent rows this plan removed: recorded for the drain (after the lock).
-      async (rowIds) => {
-        const calendarId = (await users.findById(userId))?.autoScheduledCalendarId;
-        if (!calendarId) return;
-        await recordPendingDeletes(app, { repos: { users, pendingGoogleDeletes } }, userId,
-          rowIds.map((id) => ({ calendarId, eventId: eventIdFor('block', id), speculative: true })), now);
-      });
+      (rowIds) => recordRemovedUnsentRows(app, { repos: { users, pendingGoogleDeletes } }, userId, rowIds, now));
   const isConnected = async (userId: string): Promise<boolean> => isGoogleConnected(await users.findById(userId));
   // The ONE replan every entry point uses (routes via buildApp AND the poll below): it is
   // serialised per user, so a second instance or a direct reconcileBound call would bypass it.
