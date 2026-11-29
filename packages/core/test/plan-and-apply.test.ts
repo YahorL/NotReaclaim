@@ -554,3 +554,39 @@ describe('the online pass cap (Review A, 2026-11-29)', () => {
     expect(overlaps(w.s, at('08:10'))).toEqual([]);
   });
 });
+
+describe('rows with no event id removed while Google could not be called are reported (Review A, 2026-11-29)', () => {
+  const unsent = (id: string, task: string) => mirrored(id, task, at('13:00'), at('14:00'), { googleEventId: null, googleCalendarId: null });
+
+  it('a deferred plan removing an unsent row (its task completed) reports it; a row with a stored id never is', async () => {
+    const w = world({
+      rows: [unsent('N', 'n'), mirrored('M', 'm', at('15:00'), at('16:00'))],
+      tasks: [task('n', 3, 60, { status: 'completed' }), task('m', 4, 60)],
+    });
+    w.s.clock.now = at('08:10');
+    const r = await planAndApply({ repos: w.repos, scheduledBlocks: w.s, userId: 'u1', now: at('08:10'), settings: w.settings, apply: {}, deferred: true });
+    expect(w.s.rows().map((x) => x.id)).not.toContain('N');
+    expect(r.unadoptedLeft).toEqual(['N']);
+  });
+
+  it('online with Google answering: the derived event is looked for at once (deleteUnmirrored), nothing reported', async () => {
+    const w = world({ rows: [unsent('N', 'n')], tasks: [task('n', 3, 60, { status: 'completed' })] });
+    const g = google();
+    const calls: string[] = [];
+    g.mirror.deleteUnmirrored = async (row) => { calls.push(row.id); };
+    const r = await onlineCycle(w, at('08:10'), g);
+    expect(calls).toEqual(['N']);
+    expect(r.unadoptedLeft).toEqual([]);
+  });
+
+  it('online with the circuit open (no answer before the sweep reaches it): reported', async () => {
+    const w = world({
+      rows: [mirrored('A', 'a', at('09:00'), at('10:00')), unsent('N', 'n')],
+      tasks: [task('a', 3, 60, { status: 'completed' }), task('n', 3, 60, { status: 'completed' })],
+    });
+    const g = google({ noAnswerFor: new Set(['A']) });
+    g.mirror.deleteUnmirrored = async () => { throw new Error('must not be called: the circuit is open'); };
+    const r = await onlineCycle(w, at('08:10'), g);
+    expect(r.unadoptedLeft).toEqual(['N']);
+  });
+});

@@ -81,6 +81,8 @@ export interface ReconcileDeps {
    * range and back on every cycle. In memory (server.ts passes one map); absent → no memory.
    */
   stuckRows?: Map<string, Map<string, number>>;
+  /** See UNADOPTED_MAX_AGE_MS: per user, row id → when it was recorded. In memory; absent → not tracked. */
+  unadoptedEvents?: Map<string, Map<string, number>>;
   /**
    * Told when Google could not be used for this replan (see isGoogleUnusable) and the plan was
    * made without it, with the cause. Never for a broken connection (revoked grant): that result
@@ -88,6 +90,29 @@ export interface ReconcileDeps {
    */
   onUnusable?: (cause: unknown) => void;
 }
+
+/**
+ * The derived event ids (by row) of rows with NO stored event id that a replan removed while Google
+ * could not be called: an insert under that id may have landed (its answer lost) before the
+ * outage, and nothing else would ever remove it. Removed on the next healthy cycle (404/410 = done);
+ * an entry older than UNADOPTED_MAX_AGE_MS is dropped; at most UNADOPTED_MAX_PER_USER per user
+ * (oldest dropped first). In memory: a restart forgets them.
+ */
+export const UNADOPTED_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+export const UNADOPTED_MAX_PER_USER = 500;
+
+/** Record rows whose derived events must be looked for (see above), bounded per user. */
+export function rememberUnadoptedEvents(
+  store: Map<string, Map<string, number>> | undefined, userId: string, rowIds: string[], now: number,
+): void {
+  if (!store || rowIds.length === 0) return;
+  const memory = store.get(userId) ?? new Map<string, number>();
+  for (const id of rowIds) if (!memory.has(id)) memory.set(id, now);
+  while (memory.size > UNADOPTED_MAX_PER_USER) memory.delete(memory.keys().next().value as string);
+  store.set(userId, memory);
+}
+const rememberUnadopted = (deps: ReconcileDeps, userId: string, rowIds: string[], now: number) =>
+  rememberUnadoptedEvents(deps.unadoptedEvents, userId, rowIds, now);
 
 /** How long a row whose move Google refused for good is held in place before it is tried again. */
 export const STUCK_HOLD_MS = 30 * 60_000;
@@ -167,14 +192,16 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
         // reporting is best effort
       }
     }
-    const counts = await exclusive(async () => {
+    const result = await exclusive(async () => {
       const settings = await deps.schedulingRepos.settings.getByUserId(userId);
       if (!settings) throw new SettingsRequiredError(userId);
-      return (await planAndApply({
+      return planAndApply({
         repos: deps.schedulingRepos, scheduledBlocks: deps.scheduledBlocks, userId, now, settings,
         apply: { onRowFailure: deps.onRowFailure }, onTimezoneFallback: deps.onTimezoneFallback, deferred: true,
-      })).counts;
+      });
     });
+    rememberUnadopted(deps, userId, result.unadoptedLeft, now);
+    const counts = result.counts;
     return { ...counts, pinned: 0, removed: 0, googleDeferred: true, ...(cause == null ? { googleBroken: true as const } : {}) };
   };
 
@@ -273,6 +300,23 @@ async function applyOnline(
   // between them and be overwritten, swept, or pushed stale to Google. They also share ONE
   // settings read taken inside it: the tracking mode decides which rows are frozen, and a
   // PUT /settings landing during drift or the lock wait must not give them different modes.
+  // Events an insert may have left for rows removed while Google could not be called (see
+  // UNADOPTED_MAX_AGE_MS): Google answers now, so look for them. Best effort, outside the lock (their
+  // rows are gone: nothing else references those ids). Google unusable again → keep the rest.
+  const pending = deps.unadoptedEvents?.get(userId);
+  if (pending) {
+    for (const [rowId, at] of [...pending]) {
+      if (now - at > UNADOPTED_MAX_AGE_MS) { pending.delete(rowId); continue; }
+      try {
+        await deps.client.deleteEvent(accessToken, calendarId, eventIdFor('block', rowId)); // 404/410 = done
+        pending.delete(rowId);
+      } catch (err) {
+        if (isGoogleUnusable(err)) break;
+      }
+    }
+    if (pending.size === 0) deps.unadoptedEvents!.delete(userId);
+  }
+
   // Rows Google refused for good in an earlier replan, still held (see ReconcileDeps.stuckRows).
   const remembered = deps.stuckRows?.get(userId);
   if (remembered) for (const [id, until] of remembered) if (until <= now) remembered.delete(id);
@@ -291,6 +335,7 @@ async function applyOnline(
       ...(remembered && remembered.size > 0 ? { holdFirst: new Set(remembered.keys()) } : {}),
     });
   });
+  rememberUnadopted(deps, userId, result.unadoptedLeft, now);
   if (deps.stuckRows && result.refusedDefinitely.size > 0) {
     const memory = deps.stuckRows.get(userId) ?? new Map<string, number>();
     for (const id of result.refusedDefinitely) if (!memory.has(id)) memory.set(id, now + STUCK_HOLD_MS);

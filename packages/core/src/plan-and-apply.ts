@@ -41,6 +41,8 @@ export interface PlanAndApplyResult {
   googleDeferred: boolean;
   /** Mirrored rows Google refused to move or remove with a definite (not transient) answer. */
   refusedDefinitely: Set<string>;
+  /** Rows with no event id removed while Google could not be called (ApplyOutcome.unadoptedLeft). */
+  unadoptedLeft: string[];
 }
 
 /** Upper bound for "every row": a plain ISO year the database stores as is. */
@@ -119,21 +121,25 @@ export async function planAndApply(args: PlanAndApplyArgs): Promise<PlanAndApply
     return { counts, outcome };
   };
 
+  const unadoptedLeft: string[] = [];
   if (args.deferred) {
-    const { counts } = await pass(heldMirrored, true);
-    return { counts, googleDeferred: true, refusedDefinitely: new Set() };
+    const { counts, outcome } = await pass(heldMirrored, true);
+    return { counts, googleDeferred: true, refusedDefinitely: new Set(), unadoptedLeft: outcome.unadoptedLeft };
   }
 
   const stuck = new Set<string>(args.holdFirst ?? []);
   const refusedDefinitely = new Set<string>();
   let { counts: total, outcome } = await pass(stuck.size > 0 ? (row) => stuck.has(row.id) : undefined, false);
+  unadoptedLeft.push(...outcome.unadoptedLeft);
   let googleDeferred = false;
   for (let online = 1; args.apply.mirror; online += 1) {
     for (const [id, r] of outcome.refused) if (!r.transient) refusedDefinitely.add(id);
     if (outcome.circuitOpened) {
       // Google stopped answering (or kept failing): no more calls this replan. Hold everything it
       // shows and plan the rest in the database alone.
-      total = addCounts(total, (await pass(heldMirrored, true)).counts, false);
+      const last = await pass(heldMirrored, true);
+      total = addCounts(total, last.counts, false);
+      unadoptedLeft.push(...last.outcome.unadoptedLeft);
       googleDeferred = true;
       break;
     }
@@ -147,14 +153,17 @@ export async function planAndApply(args: PlanAndApplyArgs): Promise<PlanAndApply
     if (!heldBack && !(await overlapsRefused(scheduledBlocks, userId, now, new Set(outcome.refused.keys())))) break;
     for (const id of fresh) stuck.add(id);
     if (online >= MAX_ONLINE_PASSES) {
-      total = addCounts(total, (await pass((row) => stuck.has(row.id) || heldMirrored(row), true)).counts, false);
+      const last = await pass((row) => stuck.has(row.id) || heldMirrored(row), true);
+      total = addCounts(total, last.counts, false);
+      unadoptedLeft.push(...last.outcome.unadoptedLeft);
       break;
     }
     const next = await pass((row) => stuck.has(row.id), false);
     total = addCounts(total, next.counts, true);
     outcome = next.outcome;
+    unadoptedLeft.push(...outcome.unadoptedLeft);
   }
-  return { counts: total, googleDeferred, refusedDefinitely };
+  return { counts: total, googleDeferred, refusedDefinitely, unadoptedLeft };
 }
 
 /**
@@ -171,13 +180,17 @@ export async function planDeferred(
   exclusive: Exclusive = (fn) => fn(),
   onRowFailure?: (failure: RowFailure) => void,
   onTimezoneFallback?: ComputeHooks['onTimezoneFallback'],
+  /** Told the rows with no event id this plan removed (their derived events are looked for later). */
+  onUnadoptedLeft?: (rowIds: string[]) => void,
 ): Promise<ReplanCounts> {
   const counts = await exclusive(async () => {
     const settings = await repos.settings.getByUserId(userId);
     if (!settings) throw new SettingsRequiredError(userId);
-    return (await planAndApply({
+    const result = await planAndApply({
       repos, scheduledBlocks, userId, now, settings, apply: { onRowFailure }, onTimezoneFallback, deferred: true,
-    })).counts;
+    });
+    if (result.unadoptedLeft.length > 0) onUnadoptedLeft?.(result.unadoptedLeft);
+    return result.counts;
   });
   return { ...counts, pinned: 0, removed: 0, googleDeferred: true };
 }

@@ -153,11 +153,18 @@ export interface ApplyOutcome {
   circuitOpened: boolean;
   /** An external call got no answer at all (isUnreachable). */
   noAnswer: boolean;
+  /**
+   * Rows with NO event id this apply removed while it could not call the external calendar
+   * (deferred, circuit open, no answer): the event an insert under the row's derived id may have
+   * left was not looked for. The caller removes it once the calendar answers again (Review A,
+   * 2026-11-29; ReconcileDeps.unadoptedEvents).
+   */
+  unadoptedLeft: string[];
 }
 
 /** A fresh, empty ApplyOutcome. */
 export function emptyOutcome(): ApplyOutcome {
-  return { refused: new Map(), skipped: new Set(), circuitOpened: false, noAnswer: false };
+  return { refused: new Map(), skipped: new Set(), circuitOpened: false, noAnswer: false, unadoptedLeft: [] };
 }
 
 /** Stands in for the mirror of a deferred apply that has none: never called (the circuit is open). */
@@ -316,10 +323,16 @@ export async function applyDesiredSchedule(
    * it is reported as an 'orphan', like a compensating delete. Ended rows are never swept.
    */
   const removeUnadoptedEvent = async (row: DbScheduledBlock): Promise<void> => {
-    if (!mirror?.deleteUnmirrored || row.googleEventId || row.endsAt.getTime() <= now) return;
+    if (row.googleEventId || row.endsAt.getTime() <= now) return;
+    if (!mirror?.deleteUnmirrored) {
+      // A deferred apply (no calendar call at all): look for that event once the calendar answers.
+      if (opts.deferExternal) outcome.unadoptedLeft.push(row.id);
+      return;
+    }
     try {
       await mirror.deleteUnmirrored(row);
     } catch (err) {
+      if (err instanceof ExternalCallSkipped || opts.isUnreachable?.(err)) outcome.unadoptedLeft.push(row.id);
       skipIfRowScoped(err);
       report('orphan', row, row.engineKey, err);
     }

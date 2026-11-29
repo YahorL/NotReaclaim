@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Habit, ScheduledBlock, Task } from '@notreclaim/db';
 import type { SchedulingRepositories } from '@notreclaim/core';
-import { reconcile, STUCK_HOLD_MS, type ReconcileDeps } from '../src/reconcile.js';
+import { reconcile, rememberUnadoptedEvents, STUCK_HOLD_MS, UNADOPTED_MAX_AGE_MS, UNADOPTED_MAX_PER_USER, type ReconcileDeps } from '../src/reconcile.js';
 import { GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleNetworkError, GoogleTimeoutError } from '../src/errors.js';
 import { FakeGoogleClient, fakeScheduledBlockStore, fakeUserRepo, makeSettings, makeTask, makeUser } from './fakes.js';
 
@@ -312,5 +312,49 @@ describe('a habit under the hold, through reconcile', () => {
     const writes = w.writes();
     await w.cycle('08:45');
     expect(w.writes()).toEqual(writes);
+  });
+});
+
+describe('a landed insert whose row is removed during the outage (Review A, 2026-11-29)', () => {
+  it('its derived event is removed on the first healthy cycle; no orphan; the memory empties', async () => {
+    const w = world({ tasks: [task('a', 3, 60)] });
+    w.deps.unadoptedEvents = new Map();
+    // The insert lands but its answer is lost; then Google goes away.
+    const insert = w.client.insertEvent.bind(w.client);
+    w.client.insertEvent = async (...args) => {
+      await insert(...args);
+      w.client.unreachable = new GoogleTimeoutError(15_000);
+      throw new GoogleTimeoutError(15_000);
+    };
+    await w.cycle('08:00');
+    expect(w.row('a')!.googleEventId).toBeNull();
+    expect(w.client.liveEvents('cal-auto')).toHaveLength(1); // landed
+    w.client.insertEvent = insert;
+    w.tasks.find((t) => t.id === 'a')!.status = 'completed';
+    await w.cycle('08:10'); // deferred: the row goes, its event cannot be looked for
+    expect(w.row('a')).toBeUndefined();
+    expect(w.deps.unadoptedEvents.get('u1')?.size).toBe(1);
+    w.client.unreachable = null;
+    await w.cycle('08:20');
+    expect(w.client.liveEvents('cal-auto')).toEqual([]);
+    expect(w.deps.unadoptedEvents.has('u1')).toBe(false);
+    expect(converged(w)).toEqual([]);
+  });
+});
+
+describe('the unadopted-event memory is bounded', () => {
+  it('per user at most UNADOPTED_MAX_PER_USER (oldest dropped); entries older than UNADOPTED_MAX_AGE_MS are dropped without a call', async () => {
+    const store = new Map<string, Map<string, number>>();
+    rememberUnadoptedEvents(store, 'u1', Array.from({ length: UNADOPTED_MAX_PER_USER + 2 }, (_, i) => `r${i}`), 1);
+    expect(store.get('u1')!.size).toBe(UNADOPTED_MAX_PER_USER);
+    expect(store.get('u1')!.has('r0')).toBe(false);
+
+    const w = world({ tasks: [task('a', 3, 60)] });
+    await w.cycle('08:00');
+    w.deps.unadoptedEvents = new Map([['u1', new Map([['old-row', at('08:00') - UNADOPTED_MAX_AGE_MS - 1]])]]);
+    const deletes = w.client.deletedEvents.length;
+    await w.cycle('08:10');
+    expect(w.client.deletedEvents).toHaveLength(deletes);
+    expect(w.deps.unadoptedEvents.has('u1')).toBe(false);
   });
 });

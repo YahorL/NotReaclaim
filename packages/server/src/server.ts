@@ -18,6 +18,7 @@ import {
   reconcile,
   syncPrimaryCalendar,
   loadGoogleConfig,
+  rememberUnadoptedEvents,
 } from '@notreclaim/google';
 import { planDeferred, planLocally, type Exclusive } from '@notreclaim/core';
 import { buildApp } from './app.js';
@@ -78,6 +79,9 @@ async function main(): Promise<void> {
   const createdCalendars = new Map<string, { calendarId: string; at: number }>();
   // Rows Google refused to move for good, per user: planned around for a while (reconcile.ts).
   const stuckRows = new Map<string, Map<string, number>>();
+  // Events an insert may have left for rows removed while Google could not be called, per user:
+  // looked for once Google answers again (reconcile.ts, UNADOPTED_MAX_AGE_MS). In memory.
+  const unadoptedEvents = new Map<string, Map<string, number>>();
 
   // Whether each user's Google can be used (google-reachability.ts, createReachabilityWiring):
   // one warn when it cannot, one info when it answers again, a google.status event each way.
@@ -98,6 +102,7 @@ async function main(): Promise<void> {
       onTimezoneFallback: (zone) => warnTimezoneFallback(userId, zone),
       createdCalendars,
       stuckRows,
+      unadoptedEvents,
       onUnusable: (cause) => googleState.onUnusable(userId, now, cause),
       // Called only once a replan has run, i.e. after `app` below exists.
       onCalendarLost: (info) => app.log.warn(
@@ -113,7 +118,8 @@ async function main(): Promise<void> {
       (zone) => warnTimezoneFallback(userId, zone));
   const planDeferredBound: ReplanPath = (userId, now, onRowFailure) =>
     planDeferred(schedulingRepos, scheduledBlocks, userId, now, exclusiveFor(userId), onRowFailure,
-      (zone) => warnTimezoneFallback(userId, zone));
+      (zone) => warnTimezoneFallback(userId, zone),
+      (rowIds) => rememberUnadoptedEvents(unadoptedEvents, userId, rowIds, now));
   const isConnected = async (userId: string): Promise<boolean> => isGoogleConnected(await users.findById(userId));
   // The ONE replan every entry point uses (routes via buildApp AND the poll below): it is
   // serialised per user, so a second instance or a direct reconcileBound call would bypass it.
