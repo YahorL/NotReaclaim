@@ -24,6 +24,8 @@ export type { SubtaskRepository, CreateSubtaskInput, UpdateSubtaskInput } from '
 export type { TaskWithSubtasks } from './repositories/task-repository.js';
 export { createInviteCodeRepository } from './repositories/invite-code-repository.js';
 export type { InviteCodeRepository, CreateInviteCodeInput } from './repositories/invite-code-repository.js';
+export { createPendingGoogleDeleteRepository } from './repositories/pending-google-delete-repository.js';
+export type { PendingGoogleDeleteRepository, PendingDeleteRef, EnqueueOptions } from './repositories/pending-google-delete-repository.js';
 export { createOAuthRepository } from './repositories/oauth-repository.js';
 export type { OAuthRepository, TokenInput, RedeemResult, RotateResult } from './repositories/oauth-repository.js';
 
@@ -39,6 +41,7 @@ export type {
   Habit,
   ScheduledBlock,
   CalendarSyncState,
+  PendingGoogleDelete,
   InviteCode,
   OAuthGrant,
   OAuthAuthCode,

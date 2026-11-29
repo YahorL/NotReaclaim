@@ -49,6 +49,7 @@ model User {
   invitesCreated      InviteCode[]
   oauthGrants         OAuthGrant[]
   oauthAuthCodes      OAuthAuthCode[]
+  pendingGoogleDeletes PendingGoogleDelete[]
 }
 
 model Settings {
@@ -215,6 +216,25 @@ model CalendarSyncState {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, googleCalendarId])
+}
+
+/// A Google event the app removed a row for but could not (yet) delete on Google — Google was
+/// unreachable, backed off, or the grant was broken. Recorded only AFTER the row's own delete
+/// committed; drained by reconcile's healthy path (404/410 = done), kept at most 30 days.
+/// `speculative`: the event id was derived for a row never known to be sent (it may not exist).
+model PendingGoogleDelete {
+  id               String   @id @default(uuid())
+  userId           String
+  googleCalendarId String
+  googleEventId    String
+  speculative      Boolean  @default(false)
+  attempts         Int      @default(0)
+  createdAt        DateTime @default(now()) @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, googleCalendarId, googleEventId])
+  @@index([userId, createdAt])
 }
 
 model InviteCode {
