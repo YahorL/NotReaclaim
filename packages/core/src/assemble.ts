@@ -19,7 +19,7 @@ import type {
 } from '@notreclaim/db';
 import { toFixedEvent, toFlexibleTask, toScheduledBlock } from '@notreclaim/db/mappers';
 import { expandWorkingWindows, horizonEndMs, isValidTimezone, type WorkingHourEntry } from './time-windows.js';
-import { expandHabit } from './habit-expansion.js';
+import { edgeTierEnd, expandHabit, horizonEdgeDay, withoutEdgeDay } from './habit-expansion.js';
 import { SettingsRequiredError } from './errors.js';
 import { computeSpentMs, isFrozenTaskRow } from './spent.js';
 import { isHeldRow } from './hold.js';
@@ -110,6 +110,15 @@ export async function assembleScheduleInput(
   const envelope = mergeIntervals([
     ...workingWindows,
     ...categories.flatMap((c) => expandedByCategoryId.get(c.id) ?? []),
+  ]);
+
+  // The same envelope one day further out, unclipped at the horizon end: what the horizon's last
+  // (partial) day will offer once it is fully inside (see edgeTierEnd).
+  const envelopePastHorizon = mergeIntervals([
+    ...expandWorkingWindows(settings.workingHours as unknown as WorkingHourEntry[], timezone, now, horizonDays + 1),
+    ...categories.flatMap((c) => c.windows === null
+      ? []
+      : expandWorkingWindows(c.windows as unknown as WorkingHourEntry[], timezone, now, horizonDays + 1)),
   ]);
 
   const events = await repos.calendarEvents.listByUserInRange(userId, horizonStart, horizonEnd);
@@ -307,6 +316,14 @@ export async function assembleScheduleInput(
 
   const allHabits = await repos.habits.listByUser(userId);
   const habits: EngineHabit[] = [];
+  // The horizon's partial last day opens to habits only once every active habit's better tier
+  // there is fully inside the horizon (habit-expansion.ts, horizonEdgeDay and below).
+  const edge = horizonEdgeDay(timezone, horizonEnd.getTime());
+  const edgeClosed = edge != null && allHabits.some((h) => {
+    if (h.status !== 'active') return false;
+    const end = edgeTierEnd(expandHabit(h, timezone, now, horizonDays), h, edge, envelopePastHorizon);
+    return end != null && end > horizonEnd.getTime();
+  });
   for (const h of allHabits) {
     if (h.status !== 'active') continue;
     // Feed the habit's current auto placements back in so a replan keeps the ones the
@@ -315,7 +332,8 @@ export async function assembleScheduleInput(
       .filter((b) => b.habitId === h.id && !b.pinned && b.startedAt == null && b.startsAt.getTime() >= now)
       .map((b) => ({ start: b.startsAt.getTime(), end: b.endsAt.getTime() }))
       .sort((a, b) => a.start - b.start);
-    const engineHabit = expandHabit(h, timezone, now, horizonDays, existingSlots);
+    let engineHabit = expandHabit(h, timezone, now, horizonDays, existingSlots);
+    if (edge && edgeClosed) engineHabit = withoutEdgeDay(engineHabit, edge);
 
     // An occurrence whose start has passed is history — missed or done, the app has no
     // habit-completion concept — so its day is retired instead of being re-planned at
