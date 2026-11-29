@@ -91,6 +91,11 @@ export interface ReconcileDeps {
   /** Told when pending deletes are dropped unconfirmed (age, bound or a definite refusal), ids only. */
   onPendingDropped?: OnPendingDropped;
   /**
+   * Told when the pending-delete store itself failed (a database error): the drain or the
+   * recording is skipped for this cycle, the replan goes on (the plan may already be applied).
+   */
+  onPendingStoreError?: (err: unknown) => void;
+  /**
    * Told when Google could not be used for this replan (see isGoogleUnusable) and the plan was
    * made without it, with the cause. Never for a broken connection (revoked grant): that result
    * carries `googleBroken` instead.
@@ -107,11 +112,24 @@ export interface ReconcileDeps {
  */
 async function recordUnadopted(deps: ReconcileDeps, userId: string, rowIds: string[], calendarId: string | null | undefined, now: number) {
   if (!deps.pendingDeletes || !calendarId || rowIds.length === 0) return;
-  await recordPendingDeletes(
-    deps.pendingDeletes, userId,
+  await bestEffortStore(deps, () => recordPendingDeletes(
+    deps.pendingDeletes!, userId,
     rowIds.map((id) => ({ calendarId, eventId: eventIdFor('block', id), speculative: true })),
     now, deps.onPendingDropped,
-  );
+  ));
+}
+
+/** A pending-delete store call that must never fail the replan (see onPendingStoreError). */
+async function bestEffortStore(deps: ReconcileDeps, work: () => Promise<void>): Promise<void> {
+  try {
+    await work();
+  } catch (err) {
+    try {
+      deps.onPendingStoreError?.(err);
+    } catch {
+      // reporting is best effort
+    }
+  }
 }
 
 /** How long a row whose move Google refused for good is held in place before it is tried again. */
@@ -307,7 +325,8 @@ async function applyOnline(
   // (pending-deletes.ts; bounded per cycle, oldest first, Google unusable again → keep the rest).
   // Outside the lock: their rows are gone, and nothing else references those ids.
   if (deps.pendingDeletes) {
-    await drainPendingDeletes({ client: deps.client, pendingDeletes: deps.pendingDeletes, onPendingDropped: deps.onPendingDropped }, userId, accessToken, now);
+    const pendingDeletes = deps.pendingDeletes;
+    await bestEffortStore(deps, () => drainPendingDeletes({ client: deps.client, pendingDeletes, onPendingDropped: deps.onPendingDropped }, userId, accessToken, now));
   }
 
   // Rows Google refused for good in an earlier replan, still held (see ReconcileDeps.stuckRows).

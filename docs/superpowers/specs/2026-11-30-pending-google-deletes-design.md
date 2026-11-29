@@ -55,7 +55,7 @@ The server's `pending-deletes.ts` (`recordPendingDeletes`) and google's `recordP
    - Google unusable (`isGoogleUnusable`: no answer, 401, 429, a usage limit, 5xx) or a non-Google error → stop; `attempts` + 1 on that entry; the rest wait;
    - any other 4xx → a definite refusal about that one event: dropped, reported.
 
-Deferred replans (back-off, broken grant, Google unusable) never drain. Mutation-triggered replans drain too. At most **1,000** entries per user (`PENDING_DELETE_MAX_PER_USER`): beyond it the oldest are dropped, reported.
+A failing store (a database error in the drain or in reconcile's recording) never fails the replan: that step is skipped for the cycle and reported once (`onPendingStoreError` → warn `google: pending event deletes skipped this cycle (store failed)`). Deferred replans (back-off, broken grant, Google unusable) never drain. Mutation-triggered replans drain too. At most **1,000** entries per user (`PENDING_DELETE_MAX_PER_USER`): beyond it the oldest are dropped, reported.
 
 Every drop (age, bound, refusal) is ONE warn line `google: pending event deletes dropped unconfirmed` with `{ userId, reason, dropped, events: ['calendarId/eventId', …] }` (ids only; a speculative one is marked). Nothing is logged per cycle.
 

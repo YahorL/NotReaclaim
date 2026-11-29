@@ -81,7 +81,7 @@ function world(tasks: Task[]) {
   };
   const writes = () => client.insertedEvents.length + client.updatedEvents.length + client.deletedEvents.length + client.patchedEvents.length;
   return {
-    clock, blocks, client, tasks, users, pending, events, dropped, cycle, cycleAt, row, restart, routeDeletesBlock, writes,
+    clock, blocks, client, tasks, users, pending, events, dropped, cycle, cycleAt, row, processDepsFor: processDeps, restart, routeDeletesBlock, writes,
     tokenLookups: () => tokenLookups,
   };
 }
@@ -316,5 +316,49 @@ describe('a re-link to another account, or a lost NotReclaim calendar', () => {
     expect(w.pending.all()).toEqual([]);
     expect(w.dropped).toEqual([]);
     expect(w.client.liveEvents('cal-auto').map((e) => e.id)).toEqual(live);
+  });
+});
+
+describe('the pending-delete store failing never fails the replan', () => {
+  it('a store that cannot be read: the healthy cycle still plans and sends; the failure is reported', async () => {
+    const w = world([task('a', 3, 60)]);
+    const errors: unknown[] = [];
+    w.pending.listOldest = async () => { throw new Error('db down'); };
+    w.pending.takeOlderThan = async () => { throw new Error('db down'); };
+    const deps = { ...w.processDepsFor(), onPendingStoreError: (e: unknown) => errors.push(e) };
+    w.clock.now = at('08:00');
+    const r = await reconcile(deps, 'u1', w.clock.now);
+    expect(r).toMatchObject({ created: 1 });
+    expect(w.row('a')!.googleEventId).toBeTruthy();
+    expect(errors).toHaveLength(1);
+  });
+
+  it('a store that cannot be written after a deferred plan removed unsent rows: the replan still resolves (googleDeferred); reported', async () => {
+    const w = world([task('a', 3, 60)]);
+    w.client.unreachable = new GoogleTimeoutError(15_000);
+    await w.cycle('08:00'); // a's row is planned, unsent
+    w.tasks.find((t) => t.id === 'a')!.status = 'completed';
+    const errors: unknown[] = [];
+    w.pending.enqueue = async () => { throw new Error('db down'); };
+    const deps = { ...w.processDepsFor(), onPendingStoreError: (e: unknown) => errors.push(e) };
+    w.clock.now = at('08:10');
+    await expect(reconcile(deps, 'u1', w.clock.now)).resolves.toMatchObject({ googleDeferred: true });
+    expect(w.row('a')).toBeUndefined();
+    expect(errors).toHaveLength(1);
+  });
+
+  it('online: rows with no id removed by a pass whose circuit opened are recorded after the pass (and a store failure there is reported, not thrown)', async () => {
+    const w = world([task('a', 3, 60), task('b', 4, 60)]);
+    w.client.unreachable = new GoogleTimeoutError(15_000);
+    await w.cycle('08:00'); // both planned, unsent
+    w.client.unreachable = null;
+    w.tasks.find((t) => t.id === 'b')!.status = 'completed';
+    const b0 = w.row('b')!;
+    // Every insert gets no answer: the circuit opens before the sweep reaches b's row.
+    w.client.insertEvent = async () => { throw new GoogleTimeoutError(15_000); };
+    w.client.deleteEvent = async () => { throw new GoogleTimeoutError(15_000); };
+    await w.cycle('08:10');
+    expect(w.row('b')).toBeUndefined();
+    expect(w.pending.all().map((e) => e.googleEventId)).toEqual([eventIdFor('block', b0.id)]);
   });
 });

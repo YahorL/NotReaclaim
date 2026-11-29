@@ -106,6 +106,7 @@ async function main(): Promise<void> {
       pendingDeletes: pendingGoogleDeletes,
       // Called only once a replan has run, i.e. after `app` below exists.
       onPendingDropped: (info) => logPendingDropped(app.log, userId)(info),
+      onPendingStoreError: (err) => app.log.warn({ err, userId }, 'google: pending event deletes skipped this cycle (store failed)'),
       onUnusable: (cause) => googleState.onUnusable(userId, now, cause),
       // Called only once a replan has run, i.e. after `app` below exists.
       onCalendarLost: (info) => app.log.warn(
