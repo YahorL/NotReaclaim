@@ -444,5 +444,8 @@ describe('over the transport', () => {
     expect(annotationsOf('pin_task')).toEqual({ destructiveHint: false, openWorldHint: false });
     expect(annotationsOf('move_block')).toEqual({ destructiveHint: false, idempotentHint: true, openWorldHint: false });
     expect(annotationsOf('unpin_block')).toEqual({ destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    // Decision 2026-11-30: the text points a started block to Stop.
+    const unpin = (list.body.result.tools as Array<{ name: string; description: string }>).find((t) => t.name === 'unpin_block');
+    expect(unpin?.description).toMatch(/started block cannot be unpinned.*use Stop in the app/);
   });
 });

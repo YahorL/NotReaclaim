@@ -241,7 +241,7 @@ export function registerBlockTools(server: McpServer, ctx: ToolContext): void {
       'gone and NotReclaim schedules that time again (if another block of the task was started and has not ended yet, only once it ' +
       'ends); mode unpinned: the block is unpinned and NotReclaim may move it, or ' +
       '(when the user tracks time only for started blocks) clear it. ' +
-      'Task blocks only; a started block cannot be unpinned. ' +
+      'Task blocks only; a started block cannot be unpinned: it is tracked work and stays where it is — to end it, use Stop in the app. ' +
       `Answers with the mode and the task's ${PLACEMENT_NOTE}`,
     inputSchema: { blockId },
     annotations: IDEMPOTENT,

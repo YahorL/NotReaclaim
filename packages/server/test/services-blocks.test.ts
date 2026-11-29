@@ -203,9 +203,21 @@ describe('block services', () => {
       expect(h.probe.heldAtReplan).toEqual([0]);
     });
 
+    it('updateBlock: a patch function that unpins a Started row is refused (decision 2026-11-30): nothing written, no token, no Google call', async () => {
+      const getAccessToken = vi.fn(async () => 'at');
+      const deleteEvent = vi.fn(async () => {});
+      const h = setup({ blocks: [blockRow({ googleEventId: 'ev1', googleCalendarId: 'cal', pinned: true, startedAt: iso('07:55') })], getAccessToken, deleteEvent });
+      const update = vi.spyOn(h.scheduledBlocks, 'update');
+      await expect(updateBlock(h.ctx, 'u1', 'b1', () => ({ pinned: false }))).rejects.toThrow(/started/i);
+      expect(await h.row('b1')).toMatchObject({ pinned: true, googleEventId: 'ev1' });
+      expect(update).not.toHaveBeenCalled();
+      expect(getAccessToken).not.toHaveBeenCalled();
+      expect(deleteEvent).not.toHaveBeenCalled();
+      expect(dataChanged(h.emitted)).toEqual([]);
+    });
+
     it.each([
       ['begun', { startsAt: iso('07:30'), endsAt: iso('08:30') }],
-      ['Started', { startedAt: iso('07:55') }],
     ] as const)('updateBlock: a patch function that unpins a %s mirrored row updates it, never removes it', async (_name, over) => {
       const getAccessToken = vi.fn(async () => 'at');
       const deleteEvent = vi.fn(async () => {});

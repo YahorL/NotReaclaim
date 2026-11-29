@@ -110,7 +110,6 @@ describe('PATCH /schedule/:id {pinned:false} on a hand-placed block that has not
   it.each([
     ['keyed', { engineKey: 'task:t1:0' }],
     ['begun', { startsAt: T('2026-01-05T08:00:00.000Z'), endsAt: T('2026-01-05T09:00:00.000Z') }],
-    ['Started', { startedAt: T('2026-01-05T07:55:00.000Z') }],
     ['habit', { taskId: null, habitId: 'h1' }],
   ] as const)('stays a plain unpin: %s', async (_name, over) => {
     // The default (recording) replan: what a later replan does with the row is apply's business.
@@ -121,6 +120,17 @@ describe('PATCH /schedule/:id {pinned:false} on a hand-placed block that has not
     expect(res.json()).toMatchObject({ id: 'b1', pinned: false });
     expect(res.json()).not.toHaveProperty('removed');
     expect(await scheduledBlocks.findById('u1', 'b1')).toMatchObject({ pinned: false });
+    expect(deleteEvent).not.toHaveBeenCalled();
+    expect(getAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('a Started block is never unpinned (decision 2026-11-30): 400, the row untouched, no token, no Google call', async () => {
+    const getAccessToken = vi.fn(async () => 'at');
+    const { inject, scheduledBlocks, deleteEvent } = setup({ blocks: [block({ pinned: true, startedAt: T('2026-01-05T07:55:00.000Z') })], localReplan: false, getAccessToken });
+    const res = await inject('PATCH', '/schedule/b1', { pinned: false });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().message).toMatch(/Stop/);
+    expect(await scheduledBlocks.findById('u1', 'b1')).toMatchObject({ pinned: true });
     expect(deleteEvent).not.toHaveBeenCalled();
     expect(getAccessToken).not.toHaveBeenCalled();
   });

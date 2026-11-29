@@ -5,6 +5,7 @@ import { removeUnadoptedEventsDetached } from '../unadopted-events.js';
 import { dataChanged } from '../events.js';
 import { isMirrored, prefetchAccessToken, type PrefetchedToken } from '../google-writeback.js';
 import type { ServiceContext } from './context.js';
+import { BadRequestError } from '../errors.js';
 
 /**
  * Block writes shared by the `/schedule` routes and the MCP block tools. Each runs its
@@ -16,6 +17,10 @@ import type { ServiceContext } from './context.js';
  */
 
 export type BlockPatch = { startsAt?: Date; endsAt?: Date; pinned?: boolean };
+
+/** Why PATCH {pinned: false} on a Started block is refused (also the MCP tool's wording). */
+export const STARTED_UNPIN_MESSAGE =
+  'This block was started: a started block is tracked work and stays where it is. Use Stop to end it.';
 export type UpdateBlockResult = { kind: 'updated'; block: ScheduledBlock } | { kind: 'removed'; id: string };
 
 /**
@@ -99,6 +104,9 @@ export async function updateBlock(
     const row = await deps.repos.scheduledBlocks.findById(userId, id);
     if (!row) throw new NotFoundError(`ScheduledBlock ${id} not found`);
     const data = dataFor(row);
+    // Decision 2026-11-30: a Started block is tracked work and always stays pinned (core treats it
+    // as pinned whatever its flag). Nothing is written, nothing announced, no replan.
+    if (data.pinned === false && row.startedAt != null) throw new BadRequestError(STARTED_UNPIN_MESSAGE);
     if (removes(row, data)) {
       if (isMirrored(row) && !token) return 'needs-token';
       await removeBlockAndEvent(app, deps, userId, row, token, onFailure);

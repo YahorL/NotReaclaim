@@ -133,10 +133,11 @@ describe('schedule routes', () => {
     expect(list.json()).toHaveLength(0);
   });
 
-  it('DELETE of a mirrored Started block removes its Google event (removeBlockAndEvent) and still re-plans', async () => {
-    // Merge glue: the shared removal helper (block-removal.ts) and the Started-delete replan.
+  it('DELETE of a mirrored, ENDED Started block removes its Google event (removeBlockAndEvent) and re-plans', async () => {
+    // Merge glue: the shared removal helper (block-removal.ts) and the past-block replan.
     const deleted: string[] = [];
     const { app, reconcileCalls } = buildTestApp({
+      now: () => Date.parse('2026-01-05T10:00:00.000Z'),
       blocks: [block({ pinned: true, startedAt: new Date('2026-01-05T09:00:00.000Z'), googleEventId: 'g-1', googleCalendarId: 'cal-auto' })],
       settings: settings(),
       accessToken: 'access-1',
@@ -192,11 +193,22 @@ describe('schedule routes', () => {
       return { ctx, replan, wake, replanned, pending, rows, setClock: (hm: string) => { clock = at(hm).getTime(); } };
     }
 
-    it('a running Started block deleted at 09:10: replan requested, the task\'s hour is planned right away, the wake-up cancelled', async () => {
+    it('a running Started block cannot be deleted (decision 2026-11-30): 400 at 09:10, kept, no replan, the wake-up still armed', async () => {
       const s = setup([block({ id: 'x', taskId: 'tX', engineKey: 'task:tX:0', pinned: true, startedAt: at('09:00'), startsAt: at('09:00'), endsAt: at('10:00') })]);
       await s.replan('u1', at('09:00').getTime()); // the Start's replan armed the wake-up for 10:00
       await vi.waitFor(() => expect([...s.pending.values()]).toEqual([at('10:00').getTime() + 1000]));
       s.setClock('09:10');
+      const token = await tokenFor(s.ctx.app);
+      const res = await s.ctx.app.inject({ method: 'DELETE', url: '/schedule/x', headers: { authorization: `Bearer ${token}` } });
+      expect(res.statusCode).toBe(400);
+      expect((await s.rows()).map((r) => r.id)).toEqual(['x']);
+      expect(s.replanned).toEqual([at('09:00').getTime()]);
+      expect([...s.pending.values()]).toEqual([at('10:00').getTime() + 1000]);
+    });
+
+    it('an ENDED Started block deleted at 10:10 (removed from the record): replan at once, its hour is planned again, the wake-up cancelled', async () => {
+      const s = setup([block({ id: 'x', taskId: 'tX', engineKey: 'task:tX:0', pinned: true, startedAt: at('09:00'), startsAt: at('09:00'), endsAt: at('10:00') })]);
+      s.setClock('10:10');
       const token = await tokenFor(s.ctx.app);
       const res = await s.ctx.app.inject({ method: 'DELETE', url: '/schedule/x', headers: { authorization: `Bearer ${token}` } });
       expect(res.statusCode).toBe(204);
@@ -204,9 +216,9 @@ describe('schedule routes', () => {
       const [rest] = (await s.rows()).filter((r) => r.taskId === 'tX');
       expect(rest).toMatchObject({ startedAt: null, pinned: false });
       expect(rest!.endsAt.getTime() - rest!.startsAt.getTime()).toBe(3_600_000);
-      expect(rest!.startsAt.getTime()).toBeGreaterThanOrEqual(at('09:10').getTime());
-      expect(s.replanned).toEqual([at('09:00').getTime(), at('09:10').getTime()]);
-      await vi.waitFor(() => expect([...s.pending.values()]).toEqual([])); // no Started block left: nothing to wake for
+      expect(rest!.startsAt.getTime()).toBeGreaterThanOrEqual(at('10:10').getTime());
+      expect(s.replanned).toEqual([at('10:10').getTime()]);
+      await vi.waitFor(() => expect([...s.pending.values()]).toEqual([]));
     });
 
     it('a never-Started block: still no replan', async () => {
@@ -271,10 +283,10 @@ describe('POST /schedule', () => {
 });
 
 describe('POST /schedule/:id/start', () => {
-  it('late start snaps startsAt to the nearest 15 min, pins, sets startedAt', async () => {
+  it('late start snaps startsAt to the nearest 15 min, pins, sets startedAt (manual tracking; automatic keeps a begun start since 2026-11-30)', async () => {
     // FIXED_NOW rounds to 00:00; block 23:50→01:00 spans it so the snap (00:00) lands inside.
     const b = block({ id: 'b1', startsAt: new Date('2026-01-04T23:50:00.000Z'), endsAt: new Date('2026-01-05T01:00:00.000Z') });
-    const { app, reconcileCalls } = buildTestApp({ blocks: [b], settings: settings() });
+    const { app, reconcileCalls } = buildTestApp({ blocks: [b], settings: settings({ requireStartToTrack: true }) });
     const token = await tokenFor(app);
     const res = await app.inject({ method: 'POST', url: '/schedule/b1/start', headers: { authorization: `Bearer ${token}` } });
     expect(res.statusCode).toBe(200);
@@ -434,11 +446,11 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
       expect(await row('h')).toMatchObject({ endsAt: iso('09:17') });
     });
 
-    it('has-begun branch: Y (begun 09:16) keeps its end and begins at 09:17; H ends at 09:17', async () => {
+    it('has-begun branch: Y (begun 09:16) keeps its start since 2026-11-30 (automatic: it has been counting); H ends at 09:16', async () => {
       const { res, row, ctx } = await start({ now: '09:17', id: 'y', blocks: [h(), y({ startsAt: iso('09:16'), endsAt: iso('10:00') })] });
-      expect(res.json()).toMatchObject({ startsAt: '2026-01-05T09:17:00.000Z', endsAt: '2026-01-05T10:00:00.000Z' });
-      expect(await row('h')).toMatchObject({ startsAt: iso('09:15'), endsAt: iso('09:17'), pinned: true });
-      // H 09:15–09:17 + Y 09:17–10:00 = 45 (Y's own 09:16–09:17 is dropped: Start pulls a begun start later, as before).
+      expect(res.json()).toMatchObject({ startsAt: '2026-01-05T09:16:00.000Z', endsAt: '2026-01-05T10:00:00.000Z' });
+      expect(await row('h')).toMatchObject({ startsAt: iso('09:15'), endsAt: iso('09:16'), pinned: true });
+      // H 09:15–09:16 + Y 09:16–10:00 = 45: no minute dropped, none counted twice (was 09:17, dropping Y's first minute).
       expect(await trackedAfter(ctx, ['tH', 'tY'], '12:00')).toBe(45);
     });
 
@@ -549,10 +561,10 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
       expect(await row('h')).toMatchObject({ endsAt: iso('09:15') });
     });
 
-    it('fallback: a begun Y that has already ended at the exact minute keeps today\'s round15 patch, and H is left whole', async () => {
-      // Y 08:00–09:16, Start at 09:17 (outside the web: it has ended) → round15 makes it 09:15–09:16.
+    it('fallback: a begun Y that has already ended keeps its times (automatic, since 2026-11-30), and H is left whole', async () => {
+      // Y 08:00–09:16, Start at 09:17 (outside the web: it has ended) → kept (was round15: 09:15–09:16, dropping 75 minutes).
       const { res, row } = await start({ now: '09:17', id: 'y', blocks: [h(), y({ startsAt: iso('08:00'), endsAt: iso('09:16') })] });
-      expect(res.json()).toMatchObject({ startsAt: '2026-01-05T09:15:00.000Z', endsAt: '2026-01-05T09:16:00.000Z' });
+      expect(res.json()).toMatchObject({ startsAt: '2026-01-05T08:00:00.000Z', endsAt: '2026-01-05T09:16:00.000Z' });
       expect(await row('h')).toMatchObject({ startsAt: iso('09:15'), endsAt: iso('10:15') });
     });
 
@@ -634,10 +646,10 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
     expect(await row('started')).toMatchObject({ startsAt: iso('09:00'), endsAt: iso('09:30'), pinned: true, startedAt: iso('09:00') });
   });
 
-  it('manual tracking: a running Started block is left alone too (Start writes only the started block)', async () => {
+  it('manual tracking: a running Started block ends at the hand-over (decision 2026-11-30); an un-started one is left alone', async () => {
     const { res, row } = await start({ now: '09:30', blocks: startedTwoTasks(), manual: true });
     expect(res.json()).toMatchObject({ id: 'p1', startsAt: '2026-01-05T09:30:00.000Z' });
-    expect(await row('started')).toMatchObject({ startsAt: iso('09:00'), endsAt: iso('10:00'), startedAt: iso('09:00') });
+    expect(await row('started')).toMatchObject({ startsAt: iso('09:00'), endsAt: iso('09:30'), startedAt: iso('09:00') });
     expect(await row('a')).toMatchObject({ endsAt: iso('10:00'), pinned: false });
   });
 
@@ -940,16 +952,16 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
     it('Start on the running Started block itself: never ends itself; the same instant changes nothing; later it touches no other block', async () => {
       const s = await session([started('x', 'tX', '09:30', '10:30'), planned('done', 'tD', '08:00', '09:00')]);
       expect(await s.press('start', 'x', '09:30')).toMatchObject({ startsAt: '2026-01-05T09:30:00.000Z', endsAt: '2026-01-05T10:30:00.000Z', startedAt: '2026-01-05T09:30:00.000Z' });
-      // A later press pulls the start to round15(now) (the existing re-Start behaviour, §10) and keeps the end.
-      expect(await s.press('start', 'x', '09:40')).toMatchObject({ startsAt: '2026-01-05T09:45:00.000Z', endsAt: '2026-01-05T10:30:00.000Z' });
+      // A later press changes nothing either (decision 2026-11-30: it used to pull the start to round15(now)).
+      expect(await s.press('start', 'x', '09:40')).toMatchObject({ startsAt: '2026-01-05T09:30:00.000Z', endsAt: '2026-01-05T10:30:00.000Z', startedAt: '2026-01-05T09:30:00.000Z' });
       expect(await s.row('done')).toMatchObject({ startsAt: iso('08:00'), endsAt: iso('09:00'), pinned: false });
       expect(await s.rows()).toHaveLength(2);
     });
 
-    it('manual tracking: unchanged, a Started running block is left alone ("Start next" is not offered there)', async () => {
+    it('manual tracking: a Started running block ends at the hand-over (decision 2026-11-30; it used to be left running, overlapping)', async () => {
       const s = await session([started('x', 'tX', '09:00', '10:00'), planned('y', 'tY', '11:00', '12:00')], { manual: true });
       await s.press('start', 'y', '09:30');
-      expect(await s.row('x')).toMatchObject({ startsAt: iso('09:00'), endsAt: iso('10:00') });
+      expect(await s.row('x')).toMatchObject({ startsAt: iso('09:00'), endsAt: iso('09:30'), startedAt: iso('09:00') });
     });
   });
 });

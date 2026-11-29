@@ -115,7 +115,9 @@ const rejectedCases: Array<Omit<Case, 'resources'>> = [
 ];
 
 async function send(opts: TestAppOptions, c: Omit<Case, 'resources'>) {
-  const ctx = buildTestApp(opts);
+  // Fresh copies: the fake repo writes into the row objects it was given, so a case (e.g. Start)
+  // would otherwise leave the shared seed changed for the cases after it.
+  const ctx = buildTestApp({ ...opts, ...(opts.blocks ? { blocks: opts.blocks.map((b) => ({ ...b })) } : {}) });
   const token = await tokenFor(ctx.app);
   const res = await ctx.app.inject({
     method: c.method, url: c.url, headers: { authorization: `Bearer ${token}` },

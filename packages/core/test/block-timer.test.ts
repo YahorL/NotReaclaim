@@ -4,6 +4,26 @@ import { exactStartMs, startBlockPatch, stopBlockEndMs } from '../src/block-time
 const at = (hm: string) => Date.parse(`2026-01-05T${hm}:00.000Z`);
 
 describe('startBlockPatch', () => {
+  describe('keepBegun (automatic tracking, decision 2026-11-30): a begun block keeps its times', () => {
+    it('a running block is only stamped and pinned: no startsAt, no endsAt', () => {
+      expect(startBlockPatch(at('09:00'), at('11:00'), at('10:08'), [], undefined, true)).toStrictEqual({
+        pinned: true, startedAt: new Date(at('10:08')),
+      });
+    });
+
+    it('exactly at its start counts as begun: kept too', () => {
+      expect(startBlockPatch(at('09:05'), at('10:05'), at('09:05'), [], undefined, true)).toStrictEqual({
+        pinned: true, startedAt: new Date(at('09:05')),
+      });
+    });
+
+    it('a block still to come is moved as without it (early Start keeps its length)', () => {
+      expect(startBlockPatch(at('11:00'), at('12:00'), at('10:08'), [], undefined, true)).toStrictEqual(
+        startBlockPatch(at('11:00'), at('12:00'), at('10:08')),
+      );
+    });
+  });
+
   describe('the block has begun (startsAt <= now): the start is pulled to round15(now), the end is kept', () => {
     it('a running block: pulls the start to round15(now), stamps the raw now, pins', () => {
       // 10:08 rounds to 10:15, still before the 11:00 end.

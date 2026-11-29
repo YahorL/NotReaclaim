@@ -262,12 +262,12 @@ describe('POST /schedule/:id/start and /stop: time snapping', () => {
     });
   });
 
-  it('Start reads the clock ONCE: startedAt is that raw instant, startsAt its round15; then announces, then replans', async () => {
+  it('Start reads the clock ONCE: startedAt is that raw instant, startsAt its round15 (manual tracking: automatic keeps a begun start since 2026-11-30); then announces, then replans', async () => {
     // The clock moves on every read: 00:08 (→ 00:15), then 00:23 (→ 00:30), …
     const reads = [T('2026-01-05T00:08:00.000Z'), T('2026-01-05T00:23:00.000Z'), T('2026-01-05T00:41:00.000Z')].map((d) => d.getTime());
     let i = 0;
     const h = harness({
-      settings: settings(),
+      settings: settings({ requireStartToTrack: true }),
       blocks: [block({ id: 'b1', startsAt: T('2026-01-05T00:00:00.000Z'), endsAt: T('2026-01-05T01:00:00.000Z') })],
       now: () => reads[Math.min(i++, reads.length - 1)]!,
     });
@@ -277,8 +277,8 @@ describe('POST /schedule/:id/start and /stop: time snapping', () => {
       startsAt: '2026-01-05T00:15:00.000Z', endsAt: '2026-01-05T01:00:00.000Z', startedAt: '2026-01-05T00:08:00.000Z', pinned: true,
     });
     // Under the lock, after the row read: the blocks that ended in the last 7.5 minutes (Start never
-    // moves the block back over them), then (automatic tracking) the other running pieces to end,
-    // then the Start write.
+    // moves the block back over them), then the other running pieces to end (manual tracking: the
+    // Started ones, since 2026-11-30), then the Start write.
     expect(h.trace).toEqual(['blocks.findById b1', 'blocks.listByUserInRange', 'blocks.listByUserInRange', 'blocks.update b1', 'emit data.changed [schedule,tasks] | replans=0']);
     expect(h.reconcileCalls).toEqual([{ userId: 'u1', now: reads[1] }]);
   });
@@ -319,8 +319,8 @@ describe('DELETE /schedule/:id: order', () => {
     expect(h.reconcileCalls).toEqual([]);
   });
 
-  it('a mirrored STARTED block: the same order, then ONE replan after the announcement (decision 2026-11-28)', async () => {
-    const h = harness({ settings: settings(), blocks: [{ ...mirrored, startedAt: new Date('2026-01-05T09:00:00.000Z') }] });
+  it('a mirrored, ENDED Started block (removed from the record): the same order, then ONE replan after the announcement', async () => {
+    const h = harness({ settings: settings(), blocks: [{ ...mirrored, startedAt: new Date('2026-01-05T09:00:00.000Z') }], now: () => T('2026-01-05T10:00:00.000Z').getTime() });
     const res = await h.send('DELETE', '/schedule/b1');
     expect(res.statusCode).toBe(204);
     expect(h.trace).toEqual([

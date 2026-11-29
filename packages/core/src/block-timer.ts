@@ -23,12 +23,17 @@ export interface StartBlockPatch {
  * most `now` and the block's own start bounds it, the clamp never empties a block.
  * `from` replaces round15(now) as the candidate start in both branches (see exactStartMs); the
  * clamp then applies to it the same way, so the start is the later of the two.
+ * `keepBegun` (automatic tracking): a block that has begun keeps its times (stamp and pin only).
  */
 export function startBlockPatch(
   startsAtMs: number, endsAtMs: number, now: number, recentEnds: number[] = [], from: number = round15(now),
+  keepBegun = false,
 ): StartBlockPatch {
   const snapped = from;
   const patch: StartBlockPatch = { pinned: true, startedAt: new Date(now) };
+  // `keepBegun` (automatic tracking, decision 2026-11-30): a block that has already begun has been
+  // counting since its start, so Start only stamps and pins it — its start and minutes are kept.
+  if (keepBegun && startsAtMs <= now) return patch;
   let start = now < startsAtMs ? Math.min(snapped, startsAtMs) : snapped;
   if (start < startsAtMs) {
     const counted = recentEnds.filter((end) => end > start && end <= now);

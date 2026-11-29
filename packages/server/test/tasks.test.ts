@@ -550,7 +550,7 @@ describe('PATCH /tasks/:id taking a task out of the plan while one of its pieces
       expect(await ctx.scheduledBlocks.findById('u1', 's')).toBeNull();
     });
 
-    it.each([false, true])('a Started block is measured from when the user pressed Start: Start at 09:08 (snapped to 09:15), complete at 09:22 → kept as 09:15–09:30 (manual: %s)', async (manual) => {
+    it.each([false, true])('a Started block is measured from when the user pressed Start: Start at 09:08 (manual: snapped to 09:15; automatic: kept at 09:00 since 2026-11-30), complete at 09:22 → kept, not deleted (manual: %s)', async (manual) => {
       let clock = after(8 * 60_000);
       const deleted: string[] = [];
       const ctx = buildTestApp({
@@ -560,10 +560,14 @@ describe('PATCH /tasks/:id taking a task out of the plan while one of its pieces
       });
       const token = await tokenFor(ctx.app);
       const auth = { authorization: `Bearer ${token}` };
-      expect((await ctx.app.inject({ method: 'POST', url: '/schedule/p/start', headers: auth })).json()).toMatchObject({ startsAt: '2026-01-05T09:15:00.000Z' });
+      // Automatic tracking keeps a begun block's start (it has been counting since 09:00).
+      const startedAt = manual ? '09:15' : '09:00';
+      expect((await ctx.app.inject({ method: 'POST', url: '/schedule/p/start', headers: auth })).json()).toMatchObject({ startsAt: `2026-01-05T${startedAt}:00.000Z` });
       clock = after(22 * 60_000); // 14 minutes after Start, 7 after the snapped start
       await ctx.app.inject({ method: 'PATCH', url: '/tasks/t1', headers: auth, payload: { status: 'completed' } });
-      expect(await ctx.scheduledBlocks.findById('u1', 'p')).toMatchObject({ startsAt: iso('09:15'), endsAt: iso('09:30'), pinned: true });
+      expect(await ctx.scheduledBlocks.findById('u1', 'p')).toMatchObject(
+        manual ? { startsAt: iso('09:15'), endsAt: iso('09:30'), pinned: true } : { startsAt: iso('09:00'), endsAt: iso('09:15'), pinned: true },
+      );
       expect(deleted).toEqual([]);
     });
 

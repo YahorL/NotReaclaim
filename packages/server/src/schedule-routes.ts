@@ -10,8 +10,16 @@ import { deletedOnStart, endRunningPieces, runningTargets, SHORT_PIECE_MS } from
 import { resolveRange } from './range.js';
 import { rangeQuerySchema, idParamSchema, updateScheduledBlockSchema, createScheduledBlockSchema } from './schemas.js';
 import { dataChanged } from './events.js';
+import { BadRequestError } from './errors.js';
 import type { ServiceContext } from './services/context.js';
 import { announceBlockWrite as emitBlockWrite, createPinnedBlock, updateBlock } from './services/blocks.js';
+
+/** A Started block still running or ahead (the web's "running Started block" rule). */
+const isRunningStarted = (row: ScheduledBlock, now: number) => row.startedAt != null && row.endsAt.getTime() > now;
+
+/** Why DELETE of a running Started block is refused. */
+export const RUNNING_DELETE_MESSAGE =
+  'This block is running: it cannot be deleted. Use Stop to end it (the time worked is kept); once it has ended you can remove it from the record.';
 
 /**
  * Every block write below runs its read-modify-write under `deps.withUserLock` (POST and PATCH
@@ -147,8 +155,24 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       const recentEnds = (await deps.repos.scheduledBlocks.listByUserInRange(userId, new Date(now - SHORT_PIECE_MS), new Date(now + 1)))
         .filter((b) => b.id !== row.id && b.taskId != null && b.endsAt.getTime() <= now && (automatic || b.startedAt != null))
         .map((b) => b.endsAt.getTime());
-      let patch = startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds);
-      if (automatic) {
+      // Automatic tracking (decision 2026-11-30): a block that has already begun keeps its start
+      // and minutes (it has been counting since then); a Started block still running is left
+      // exactly as it is (a second press changes nothing). Manual tracking keeps pulling the start
+      // to round15(now): un-started time never counted there.
+      const alreadyStarted = automatic && row.startedAt != null && row.endsAt.getTime() > now;
+      let patch: UpdateScheduledBlockInput = alreadyStarted
+        ? { pinned: true }
+        : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, undefined, automatic);
+      if (!automatic) {
+        // Manual tracking (decision 2026-11-30): a Started block still running ends at the hand-over
+        // (no 15-minute Stop-floor overlap); begun under 7.5 minutes ago it is removed, as in
+        // automatic tracking. Un-started blocks never counted and are left to the replan.
+        const targets = await runningTargets(deps, userId, now, (b) => others(b) && b.startedAt != null);
+        const started = { start: (patch.startsAt ?? row.startsAt).getTime(), exact: false };
+        const ended = await endRunningPieces(app, deps, userId, now, targets, token, started, removedPieces);
+        if (ended === 'needs-token') return 'needs-token' as const;
+      }
+      if (automatic && !alreadyStarted) {
         const targets = await runningTargets(deps, userId, now, others);
         // Start at the exact minute (owner decision): a hand-placed (or Started) running block that begins at or
         // after the snapped start would be left whole beside the Started block (both counting).
@@ -190,11 +214,11 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
   app.delete('/schedule/:id', guard, async (request, reply) => {
     const { id } = idParamSchema.parse(request.params);
     const { userId } = request;
-    // No reconcile here: deleting a block clears it from the planner. The task (if any)
-    // stays in Priorities and only reappears on an explicit re-plan — EXCEPT a Started block:
-    // while one runs or lies ahead its task is held (nothing more of it is planned), so removing
-    // it must release the task right away (owner decision 2026-11-28: "ended or removed →
-    // planned again"); the replan below does that, after the delete and the announcement. Skipping reconcile
+    // No reconcile here for a block still to come: deleting it clears it from the planner and the
+    // task's time comes back at the next re-plan (until "not here", part 2 of the Started-tiles
+    // design). A Started block that is running or ahead is refused (Stop it). A PAST task block
+    // is removed from the record (decision 2026-11-30): the task's remaining time grows, so the
+    // replan below plans it again at once, after the delete and the announcement. Skipping reconcile
     // does mean nothing else will ever sweep the mirrored event, so remove it here —
     // best-effort, exactly like the calendar routes: a Google failure must not block the
     // local delete, and a row with no Google ids never even looks up a token.
@@ -204,11 +228,13 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     // Peek first (unlocked) only to decide whether a token is needed, and look it up before
     // taking the lock. Under the lock: re-read, Google delete, row delete — a replan can
     // never run between the two deletes (it would PUT to the event just removed).
+    const now = deps.now();
     const peek = await deps.repos.scheduledBlocks.findById(userId, id);
     if (!peek) throw new NotFoundError(`ScheduledBlock ${id} not found`);
     const onFailure = { fields: { blockId: id }, message: 'google write-back failed: block event not removed remotely' };
-    // Whether the row this request deleted was a Started block (read under the lock).
-    let deletedStarted = false;
+    // Whether the row this request deleted was a PAST task block (read under the lock): removing
+    // it from the record changes the task's remaining time, so it is planned again at once.
+    let deletedPast = false;
     // The row as this request deleted it (for its possible unadopted event, after the lock).
     const deleted: { row?: ScheduledBlock } = {};
 
@@ -219,8 +245,11 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       if (!row) return 'done';
       // Mirrored by a replan while this waited (first reconcile after linking Google), but no
       // token was fetched: let go of the lock and come back with one.
+      // Decision 2026-11-30: a Started block that is running (or still ahead) cannot be deleted —
+      // Stop it (that keeps the time worked). Decided on the row read here, under the lock.
+      if (isRunningStarted(row, now)) throw new BadRequestError(RUNNING_DELETE_MESSAGE);
       if (isMirrored(row) && !token) return 'needs-token';
-      deletedStarted = row.startedAt != null;
+      deletedPast = row.taskId != null && row.endsAt.getTime() <= now;
       // Drift (which runs outside the lock) removing it after the read above still counts as deleted.
       await removeBlockAndEvent(app, deps, userId, row, token, onFailure);
       deleted.row = row;
@@ -231,10 +260,10 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     if (first === 'needs-token') await deleteUnderLock(await prefetchAccessToken(deps, userId));
     // A row with no id: the event a lost insert may have left under its derived id (unadopted-events.ts).
     if (deleted.row) removeUnadoptedEventsDetached(app, deps, userId, [deleted.row], deps.now());
-    // Tell the other tabs; no replan (there are no replan counts to report) unless a Started
+    // Tell the other tabs; no replan (there are no replan counts to report) unless a past task
     // block went, see above.
     announceBlockWrite(userId);
-    if (deletedStarted) afterMutation(userId);
+    if (deletedPast) afterMutation(userId);
     return reply.code(204).send();
   });
 }

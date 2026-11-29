@@ -183,18 +183,28 @@ describe('block routes wait for a replan that holds the user lock, then apply on
     expect(h.emitted.filter((e) => e.type === 'data.changed')).toEqual([]);
   });
 
-  it.each([
-    [false, true, 'a block Started while the DELETE waited for the lock: the re-plan IS requested'],
-    [true, false, 'a block no longer Started by the time the lock is held: no re-plan'],
-  ])('DELETE decides on the row read UNDER the lock (Started at the peek: %s, under the lock: %s): %s', async (atPeek, underLock) => {
-    const h = harness({ blocks: [block({ pinned: true, startedAt: atPeek ? T('2026-01-05T09:00:00.000Z') : null })] });
+  it('DELETE decides on the row read UNDER the lock: a block Started (running) while the request waited is refused, 400, kept', async () => {
+    const h = harness({ blocks: [block({ pinned: true, startsAt: T('2026-01-05T09:00:00.000Z'), endsAt: T('2026-01-05T10:00:00.000Z') })], now: () => T('2026-01-05T09:30:00.000Z').getTime() });
     const held = h.holdLock();
     const res = h.send('DELETE', '/schedule/b1');
     await untilQueued(h);
-    await held.release(() => h.raw.update('u1', 'b1', { startedAt: underLock ? T('2026-01-05T09:00:00.000Z') : null }));
-    expect((await res).statusCode).toBe(204);
+    await held.release(() => h.raw.update('u1', 'b1', { startedAt: T('2026-01-05T09:00:00.000Z') }));
+    expect((await res).statusCode).toBe(400);
+    expect(await h.row('b1')).not.toBeNull();
     await flush();
-    expect(h.reconcileCalls).toHaveLength(underLock ? 1 : 0);
+    expect(h.reconcileCalls).toEqual([]);
+  });
+
+  it('DELETE decides on the row read UNDER the lock: a running Started block Stopped (ended) while the request waited is removed from the record and re-planned', async () => {
+    const h = harness({ blocks: [block({ pinned: true, startedAt: T('2026-01-05T09:00:00.000Z'), startsAt: T('2026-01-05T09:00:00.000Z'), endsAt: T('2026-01-05T10:00:00.000Z') })], now: () => T('2026-01-05T09:30:00.000Z').getTime() });
+    const held = h.holdLock();
+    const res = h.send('DELETE', '/schedule/b1');
+    await untilQueued(h);
+    await held.release(() => h.raw.update('u1', 'b1', { endsAt: T('2026-01-05T09:30:00.000Z') }));
+    expect((await res).statusCode).toBe(204);
+    expect(await h.row('b1')).toBeNull();
+    await flush();
+    expect(h.reconcileCalls).toHaveLength(1);
   });
 
   it('DELETE: the Google delete and the row delete both wait for the lock', async () => {
