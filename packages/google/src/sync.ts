@@ -1,6 +1,7 @@
 import type {
   CalendarEventRepository,
   CalendarSyncStateRepository,
+  PendingGoogleDeleteRepository,
   UpsertCalendarEventInput,
 } from '@notreclaim/db';
 import type { GoogleClient, GoogleEvent, ListEventsArgs } from './client.js';
@@ -23,6 +24,11 @@ export interface SyncDeps {
   tokens: AccessTokenProvider;
   syncState: Pick<CalendarSyncStateRepository, 'getByCalendar' | 'upsert'>;
   events: Pick<CalendarEventRepository, 'upsertMany' | 'deleteByGoogleEventIds' | 'deleteMirroredByCalendar'>;
+  /**
+   * The pending Google deletes (pending-deletes.ts): an event the app deleted but Google still
+   * shows is never imported back as a read-only copy while its delete waits. Absent → no guard.
+   */
+  pendingDeletes?: Pick<PendingGoogleDeleteRepository, 'pendingEventIds'>;
 }
 
 export interface SyncResult {
@@ -76,6 +82,13 @@ export async function syncPrimaryCalendar(deps: SyncDeps, userId: string, now: n
       startsAt: new Date(ev.start.dateTime),
       endsAt: new Date(ev.end.dateTime),
     });
+  }
+
+  // An event whose app row was deleted while Google could not be told: its delete is pending, so
+  // it is not imported (incremental or full listing alike) — the drain removes it in Google.
+  if (deps.pendingDeletes && toUpsert.length > 0) {
+    const pending = await deps.pendingDeletes.pendingEventIds(userId, PRIMARY_CALENDAR_ID, toUpsert.map((e) => e.googleEventId));
+    if (pending.size > 0) toUpsert.splice(0, toUpsert.length, ...toUpsert.filter((e) => !pending.has(e.googleEventId)));
   }
 
   if (fullResync) {

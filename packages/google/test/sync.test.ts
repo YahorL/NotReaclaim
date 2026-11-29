@@ -7,6 +7,7 @@ import {
   fakeEventsRepo,
   fakeTokenProvider,
   makeSyncState,
+  fakePendingDeleteRepo,
 } from './fakes.js';
 
 const timed = (id: string, start: string, end: string) => ({
@@ -165,5 +166,55 @@ describe('syncPrimaryCalendar: the app\'s edit wins over a listing taken before 
       ['nre1', 'Edited', '2026-01-05T15:00:00.000Z'],
       ['g2', 'g2', '2026-01-05T10:00:00.000Z'],
     ]);
+  });
+});
+
+describe('syncPrimaryCalendar: an event with a pending delete is not imported back (pending Google deletes, 2026-11-30)', () => {
+  const pendingFor = async (ids: string[], calendarId = 'primary') => {
+    const pending = fakePendingDeleteRepo();
+    await pending.enqueue('u1', ids.map((eventId) => ({ calendarId, eventId })));
+    return pending;
+  };
+
+  it('incremental: the app-deleted event (moved in Google meanwhile) is skipped; the others are imported; no read-only copy appears', async () => {
+    const client = new FakeGoogleClient();
+    client.listQueue = [{
+      events: [timed('g-deleted', '2026-01-05T14:00:00Z', '2026-01-05T15:00:00Z'), timed('g-other', '2026-01-05T11:00:00Z', '2026-01-05T12:00:00Z')],
+      nextSyncToken: 'tok-2',
+    }];
+    const d = { ...deps(client, makeSyncState({ syncToken: 'tok-1' })), pendingDeletes: await pendingFor(['g-deleted']) };
+    const result = await syncPrimaryCalendar(d, 'u1', 2000);
+    expect(d.events.all().map((r) => r.googleEventId)).toEqual(['g-other']);
+    expect(result).toMatchObject({ upserted: 1 });
+  });
+
+  it('full resync (410): the same guard — the purge-and-reimport does not bring it back', async () => {
+    const client = new FakeGoogleClient();
+    client.listQueue = ['GONE', {
+      events: [timed('g-deleted', '2026-01-05T14:00:00Z', '2026-01-05T15:00:00Z'), timed('g-other', '2026-01-05T11:00:00Z', '2026-01-05T12:00:00Z')],
+      nextSyncToken: 'tok-fresh',
+    }];
+    const d = { ...deps(client, makeSyncState({ syncToken: 'stale' })), pendingDeletes: await pendingFor(['g-deleted']) };
+    const result = await syncPrimaryCalendar(d, 'u1', 4000);
+    expect(result).toMatchObject({ fullResync: true, upserted: 1 });
+    expect(d.events.all().map((r) => r.googleEventId)).toEqual(['g-other']);
+  });
+
+  it('only the primary calendar\'s pending ids count (an Auto-scheduled calendar entry with the same id does not hide an event)', async () => {
+    const client = new FakeGoogleClient();
+    client.listQueue = [{ events: [timed('g-x', '2026-01-05T14:00:00Z', '2026-01-05T15:00:00Z')], nextSyncToken: 't' }];
+    const d = { ...deps(client), pendingDeletes: await pendingFor(['g-x'], 'cal-auto') };
+    await syncPrimaryCalendar(d, 'u1', 1000);
+    expect(d.events.all().map((r) => r.googleEventId)).toEqual(['g-x']);
+  });
+
+  it('once the delete is confirmed (entry gone), the id is no longer filtered', async () => {
+    const client = new FakeGoogleClient();
+    client.listQueue = [{ events: [timed('g-deleted', '2026-01-05T14:00:00Z', '2026-01-05T15:00:00Z')], nextSyncToken: 't' }];
+    const pending = await pendingFor(['g-deleted']);
+    await pending.removeEvents('u1', 'primary', ['g-deleted']);
+    const d = { ...deps(client), pendingDeletes: pending };
+    await syncPrimaryCalendar(d, 'u1', 1000);
+    expect(d.events.all().map((r) => r.googleEventId)).toEqual(['g-deleted']);
   });
 });

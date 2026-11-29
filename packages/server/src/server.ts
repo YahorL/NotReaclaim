@@ -115,7 +115,7 @@ async function main(): Promise<void> {
       ),
     }, userId, now);
   const syncBound = (userId: string, now: number) =>
-    syncPrimaryCalendar({ client, tokens, syncState: calendarSyncState, events: calendarEvents }, userId, now);
+    syncPrimaryCalendar({ client, tokens, syncState: calendarSyncState, events: calendarEvents, pendingDeletes: pendingGoogleDeletes }, userId, now);
 
   const planLocallyBound: ReplanPath = (userId, now, onRowFailure) =>
     planLocally(schedulingRepos, scheduledBlocks, userId, now, exclusiveFor(userId), onRowFailure,
