@@ -93,6 +93,7 @@ async function main(): Promise<void> {
       error: (err) => app.log.error(err),
     },
     emit: (event) => bus.emit(event),
+    subscribe: (listener) => bus.subscribe(listener),
   });
   const reachability = googleState.reachability;
 

@@ -143,3 +143,30 @@ describe('the "still cannot be used" line', () => {
     expect(emit).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('the connection breaking or being re-linked drops the "unreachable" state (re-review, 2026-11-29)', () => {
+  it.each([
+    ['the grant breaks (token service)', true],
+    ['a re-link heals a broken grant (link callback)', false],
+  ])('%s: unreachableSince is cleared silently, so no stale quiet note and no misleading "answers again" later', (_n, broken) => {
+    const log = { warn: vi.fn(), info: vi.fn(), error: vi.fn() };
+    const bus = createEventBus();
+    const events: ServerEvent[] = [];
+    bus.subscribe((e) => events.push(e));
+    const w = createReachabilityWiring({ log, emit: (e) => bus.emit(e), subscribe: (l) => bus.subscribe(l) });
+    w.onUnusable('u1', NOW, new GoogleTimeoutError(15_000));
+    expect(w.reachability.unreachableSince('u1')).toBe(NOW);
+    bus.emit({ type: 'google.status', userId: 'u1', broken });
+    expect(w.reachability.unreachableSince('u1')).toBeNull();
+    w.reachability.markUsable('u1');
+    expect(log.info).not.toHaveBeenCalled(); // nothing to declare: the state was dropped
+    expect(events.filter((e) => e.type === 'google.status' && 'unreachable' in e)).toHaveLength(1);
+  });
+
+  it('its own unreachable events never drop the state', () => {
+    const bus = createEventBus();
+    const w = createReachabilityWiring({ log: { warn: vi.fn(), info: vi.fn(), error: vi.fn() }, emit: (e) => bus.emit(e), subscribe: (l) => bus.subscribe(l) });
+    w.onUnusable('u1', NOW, new GoogleTimeoutError(15_000));
+    expect(w.reachability.unreachableSince('u1')).toBe(NOW);
+  });
+});

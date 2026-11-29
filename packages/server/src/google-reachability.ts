@@ -108,6 +108,13 @@ export interface ReachabilityLog {
 export function createReachabilityWiring(deps: {
   log: ReachabilityLog;
   emit: (event: ServerEvent) => void;
+  /**
+   * The event bus's subscribe: a `google.status { broken }` event — the grant broke (token
+   * service) or a re-link healed it (link callback) — drops the user's state silently, so a broken
+   * user (no longer polled) keeps no stale "unreachable since" for the quiet note, and the next
+   * replan after a re-link does not log a misleading "answers again" (re-review, 2026-11-29).
+   */
+  subscribe?: (listener: (event: ServerEvent) => void) => unknown;
   backoffMs?: number;
 }) {
   const reachability = createGoogleReachability({
@@ -125,6 +132,9 @@ export function createReachabilityWiring(deps: {
       { userId, since: new Date(since).toISOString(), ...(cause != null ? { cause: describeError(cause) } : {}) },
       'Google Calendar still cannot be used: still planning without it',
     ),
+  });
+  deps.subscribe?.((event) => {
+    if (event.type === 'google.status' && 'broken' in event) reachability.forget(event.userId);
   });
   return {
     reachability,
