@@ -169,6 +169,25 @@ describe('detectDrift', () => {
     expect(store.all()[0]!.startsAt.toISOString()).toBe('2026-01-05T11:00:00.000Z');
   });
 
+  it('an UN-pinned Started block is arbitrated like a pinned one (decision 2026-11-30): a newer app-side copy is not reverted, a newer Google edit still wins', async () => {
+    const row = (updatedAt: string) => makeScheduledBlock({ id: 'b1', googleEventId: 'g1', engineKey: 'task:t:0', pinned: false,
+      startedAt: new Date('2026-01-04T23:00:00.000Z'),
+      startsAt: new Date('2026-01-05T11:00:00.000Z'), endsAt: new Date('2026-01-05T11:30:00.000Z'), updatedAt: new Date(updatedAt) });
+    const google = [gEvent('g1', '2026-01-05T09:00:00.000Z', '2026-01-05T09:30:00.000Z', 'confirmed', '2026-01-04T12:00:00.000Z')];
+
+    const appNewer = fakeScheduledBlockStore([row('2026-01-05T00:00:00.000Z')]);
+    const c1 = new FakeGoogleClient();
+    c1.listQueue = [{ events: google }];
+    expect(await detectDrift({ client: c1, scheduledBlocks: appNewer }, 'u1', 'cal-auto', 'access', NOW, HORIZON_END)).toMatchObject({ pinned: 0, removed: 0 });
+    expect(appNewer.all()[0]!.startsAt.toISOString()).toBe('2026-01-05T11:00:00.000Z');
+
+    const googleNewer = fakeScheduledBlockStore([row('2026-01-04T00:00:00.000Z')]);
+    const c2 = new FakeGoogleClient();
+    c2.listQueue = [{ events: google }];
+    expect(await detectDrift({ client: c2, scheduledBlocks: googleNewer }, 'u1', 'cal-auto', 'access', NOW, HORIZON_END)).toMatchObject({ pinned: 1 });
+    expect(googleNewer.all()[0]!.startsAt.toISOString()).toBe('2026-01-05T09:00:00.000Z');
+  });
+
   it('still pulls a PINNED block when the Google event was edited more recently', async () => {
     const store = fakeScheduledBlockStore([
       makeScheduledBlock({ id: 'b1', googleEventId: 'g1', engineKey: null, pinned: true,

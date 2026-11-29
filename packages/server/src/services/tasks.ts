@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { z } from 'zod';
 import { ZodError } from 'zod';
-import { computeSpentMs, isFrozenTaskRow } from '@notreclaim/core';
+import { computeSpentMs, isFrozenTaskRow, isPinnedRow } from '@notreclaim/core';
 import { NotFoundError, type CategoryRepository, type ScheduledBlock, type Settings, type Task } from '@notreclaim/db';
 import { prefetchAccessToken, type PrefetchedToken } from '../google-writeback.js';
 import { endRunningPiecesUnderLock } from '../running-pieces.js';
@@ -45,7 +45,8 @@ async function endTaskRunningPieces(
   app: FastifyInstance, deps: AppDeps, userId: string, taskId: string, now: number,
 ): Promise<number> {
   const targetFor = (settings: Settings | null) => (b: ScheduledBlock) =>
-    b.taskId === taskId && (b.pinned || (settings != null && isFrozenTaskRow(b, now, settings)));
+    // A Started block counts as pinned whatever its flag (decision 2026-11-30: legacy un-pinned rows).
+    b.taskId === taskId && (isPinnedRow(b) || (settings != null && isFrozenTaskRow(b, now, settings)));
   const removed: ScheduledBlock[] = [];
   const attempt = (token: PrefetchedToken | null) => deps.withUserLock(userId, async () =>
     endRunningPiecesUnderLock(app, deps, userId, now, targetFor(await deps.repos.settings.getByUserId(userId)), token, removed));

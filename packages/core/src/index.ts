@@ -11,6 +11,6 @@ export type { HoldPredicate } from './hold.js';
 export type {
   ScheduleMirror, BlocksRepo, ReplanCounts, MirrorSnapshot, MirrorEventState, Exclusive, RowFailure, ApplyOutcome, ApplyCounts,
 } from './apply.js';
-export { computeSpentMs, isDiscardableUnstarted, isFrozenTaskRow } from './spent.js';
+export { computeSpentMs, isDiscardableUnstarted, isFrozenTaskRow, isPinnedRow } from './spent.js';
 export type { TrackingMode } from './spent.js';
 export { exactStartMs, startBlockPatch, stopBlockEndMs } from './block-timer.js';

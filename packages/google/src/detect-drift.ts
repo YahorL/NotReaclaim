@@ -1,5 +1,5 @@
 import type { ScheduledBlock, ScheduledBlockRepository } from '@notreclaim/db';
-import type { MirrorEventState, MirrorSnapshot } from '@notreclaim/core';
+import { isPinnedRow, type MirrorEventState, type MirrorSnapshot } from '@notreclaim/core';
 import type { GoogleClient } from './client.js';
 import { collectPages } from './pagination.js';
 
@@ -29,7 +29,8 @@ export interface DriftResult {
  * conservative choice for the case this exists to fix (a block the app just moved).
  */
 function googleWins(googleUpdatedAt: number | undefined, block: ScheduledBlock): boolean {
-  if (!block.pinned) return true;
+  // A Started row counts as pinned whatever its flag (decision 2026-11-30): the app is its author too.
+  if (!isPinnedRow(block)) return true;
   return googleUpdatedAt !== undefined && googleUpdatedAt > block.updatedAt.getTime();
 }
 

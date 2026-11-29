@@ -31,10 +31,15 @@ function settings(over: Partial<Settings> = {}): Settings {
 const started = (id: string, from: string, to: string, over: Partial<ScheduledBlock> = {}) =>
   block({ id, taskId: `t-${id}`, engineKey: null, pinned: true, startedAt: iso(from), startsAt: iso(from), endsAt: iso(to), ...over });
 
-async function app(blocks: ScheduledBlock[], at: string, opts: { manual?: boolean; deleteEvent?: (id: string) => void } = {}) {
+async function app(blocks: ScheduledBlock[], at: string, opts: { manual?: boolean; deleteEvent?: (id: string) => void; tasks?: string[] } = {}) {
   let clock = iso(at).getTime();
   const ctx = buildTestApp({
     blocks, settings: settings({ requireStartToTrack: opts.manual ?? false }), now: () => clock,
+    tasks: (opts.tasks ?? []).map((id) => ({
+      id, userId: 'u1', title: id, priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null,
+      minChunkMs: 1_800_000, maxChunkMs: 3_600_000, categoryId: null, status: 'pending' as const, completedAt: null,
+      createdAt: new Date(0), updatedAt: new Date(0),
+    })),
     accessToken: 'access-1', deleteEvent: async (_t, _c, id) => { opts.deleteEvent?.(id); },
   });
   const token = await tokenFor(ctx.app);
@@ -199,5 +204,14 @@ describe('manual tracking: Start ends a running Started block at the hand-over',
     const a = await app([block({ id: 'u' }), block({ id: 'y', taskId: 'tY', engineKey: 'task:tY:0', startsAt: iso('11:00'), endsAt: iso('12:00') })], '09:30', { manual: true });
     await a.send('POST', '/schedule/y/start');
     expect(await a.row('u')).toMatchObject({ startsAt: iso('09:00'), endsAt: iso('10:00'), pinned: false });
+  });
+});
+
+describe('a legacy UN-pinned Started block counts as pinned on the server too (review A, 2026-11-30)', () => {
+  it('manual tracking: completing its task ends it like any running Started block (Stop\'s write)', async () => {
+    const a = await app([started('x', '09:00', '10:00', { pinned: false })], '09:30', { manual: true, tasks: ['t-x'] });
+    const res = await a.send('PATCH', '/tasks/t-x', { status: 'completed' });
+    expect(res.statusCode).toBe(200);
+    expect(await a.row('x')).toMatchObject({ startsAt: iso('09:00'), endsAt: iso('09:30'), pinned: true, startedAt: iso('09:00') });
   });
 });

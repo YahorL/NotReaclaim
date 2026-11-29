@@ -743,7 +743,7 @@ async function mirrorPinnedBlocks(
   let failed = 0;
 
   for (const row of existing) {
-    if (!row.pinned) continue;
+    if (!isPinnedRow(row)) continue; // a Started row counts as pinned whatever its flag (2026-11-30)
     // Ended: history, not worth a write — unless its event still runs past now. Stop (and
     // completing a task mid-piece) moves the end down to round15(now), which can already be in
     // the past: the shortened end must still reach the event once. Drift never fixes it (it

@@ -179,6 +179,17 @@ describe('applyDesiredSchedule (pinned blocks are mirrored too)', () => {
     expect(res).toEqual({ created: 0, updated: 0, deleted: 0, pinnedSynced: 1, pinnedFailed: 0, attached: 0, attachFailed: 0 });
   });
 
+  it('an UN-pinned Started block counts as pinned here too (decision 2026-11-30): its missing event is created once, and a steady state then writes nothing', async () => {
+    const repo = fakeRepo([pinned({ pinned: false, startedAt: new Date('2026-01-05T08:55:00.000Z') })]);
+    const mirror = stubMirror();
+    const opts = { now: NOW, horizonEnd: HORIZON, requireStartToTrack: true, requireStartSince: null, mirror };
+    expect(await applyDesiredSchedule(repo, 'u1', desired([]), opts)).toMatchObject({ pinnedSynced: 1, deleted: 0 });
+    expect(mirror.create).toHaveBeenCalledTimes(1);
+    expect(await applyDesiredSchedule(repo, 'u1', desired([]), { ...opts, mirrorSnapshot: snapshot() })).toMatchObject({ pinnedSynced: 0, deleted: 0 });
+    expect(mirror.create).toHaveBeenCalledTimes(1);
+    expect(mirror.update).not.toHaveBeenCalled();
+  });
+
   it('does not mirror a pinned block without a mirror (local planning)', async () => {
     const repo = fakeRepo([pinned()]);
     const res = await applyDesiredSchedule(repo, 'u1', desired([]), { now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null });
