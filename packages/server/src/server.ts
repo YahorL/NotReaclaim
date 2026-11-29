@@ -18,7 +18,6 @@ import {
   reconcile,
   syncPrimaryCalendar,
   loadGoogleConfig,
-  isGoogleUnusable,
 } from '@notreclaim/google';
 import { planDeferred, planLocally, type Exclusive } from '@notreclaim/core';
 import { buildApp } from './app.js';
@@ -31,8 +30,7 @@ import { loadServerConfig, loadMcpConfig } from './config.js';
 import { createUserLock } from './user-lock.js';
 import { isGoogleConnected } from './auth/google-connection.js';
 import { createTimezoneFallbackWarner } from './timezone-warning.js';
-import { createGoogleReachability } from './google-reachability.js';
-import { describeError } from './replan-router.js';
+import { createReachabilityWiring } from './google-reachability.js';
 
 async function main(): Promise<void> {
   const serverConfig = loadServerConfig();
@@ -81,20 +79,18 @@ async function main(): Promise<void> {
   // Rows Google refused to move for good, per user: planned around for a while (reconcile.ts).
   const stuckRows = new Map<string, Map<string, number>>();
 
-  // Whether each user's Google can be used (google-reachability.ts): one warn when it cannot,
-  // one info when it answers again, and a google.status event each way — never per cycle.
-  // Called only once a replan or poll has run, i.e. after `app` below exists.
-  const reachability = createGoogleReachability({
-    onChange: (userId, unreachable, cause) => {
-      if (unreachable) {
-        app.log.warn({ userId, ...(cause != null ? { cause: describeError(cause) } : {}) },
-          'Google Calendar cannot be used: planning without it; changes will sync when it answers again');
-      } else {
-        app.log.info({ userId }, 'Google Calendar answers again: changes made meanwhile are being sent');
-      }
-      bus.emit({ type: 'google.status', userId, unreachable });
+  // Whether each user's Google can be used (google-reachability.ts, createReachabilityWiring):
+  // one warn when it cannot, one info when it answers again, a google.status event each way.
+  // The log is reached only once a replan or poll has run, i.e. after `app` below exists.
+  const googleState = createReachabilityWiring({
+    log: {
+      warn: (fields, message) => app.log.warn(fields, message),
+      info: (fields, message) => app.log.info(fields, message),
+      error: (err) => app.log.error(err),
     },
+    emit: (event) => bus.emit(event),
   });
+  const reachability = googleState.reachability;
 
   const reconcileBound: ReplanPath = (userId, now, onRowFailure) =>
     reconcile({
@@ -102,7 +98,7 @@ async function main(): Promise<void> {
       onTimezoneFallback: (zone) => warnTimezoneFallback(userId, zone),
       createdCalendars,
       stuckRows,
-      onUnusable: (cause) => reachability.markUnusable(userId, now, cause),
+      onUnusable: (cause) => googleState.onUnusable(userId, now, cause),
       // Called only once a replan has run, i.e. after `app` below exists.
       onCalendarLost: (info) => app.log.warn(
         { userId, ...info },
@@ -181,15 +177,11 @@ async function main(): Promise<void> {
       pollAndReplan(
         {
           sync: syncBound, replan, bus, now: () => Date.now(),
-          // The sync is the probe: one that works means Google answers (the back-off is lifted, so
-          // this poll's replan uses Google again); one that fails because Google cannot be used
-          // starts the back-off (the replan then plans without it at once) — logged only on the
-          // transition. Any other sync failure is logged; the replan runs either way.
-          onSyncOk: (id) => reachability.markUsable(id),
-          onSyncFailed: (id, err) => {
-            if (isGoogleUnusable(err)) reachability.markUnusable(id, Date.now(), err);
-            else app.log.error(err);
-          },
+          // The sync is the probe (createReachabilityWiring): one that works lifts the back-off so
+          // this poll's replan tries Google; "answers again" is only declared by a replan that used
+          // it. A failed sync starts the back-off when Google is unusable; the replan runs anyway.
+          onSyncOk: googleState.onSyncOk,
+          onSyncFailed: (id, err) => googleState.onSyncFailed(id, err, Date.now()),
         },
         userId,
       ),

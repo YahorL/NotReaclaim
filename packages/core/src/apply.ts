@@ -834,6 +834,11 @@ export interface ReplanCounts extends ApplyCounts {
    * cycle where it stopped answering): changes wait for a later cycle. Present only when true.
    */
   googleDeferred?: true;
+  /**
+   * With googleDeferred: the reason is a broken connection (revoked grant), not an outage —
+   * nothing syncs until the user reconnects. Present only when true.
+   */
+  googleBroken?: true;
 }
 
 /**

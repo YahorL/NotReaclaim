@@ -218,7 +218,12 @@ describe('makeReplan while Google cannot be used (owner decision 2026-11-28)', (
     await s.replan('u1', NOW);
     await s.replan('u1', NOW + 1000);
     expect(s.warn).not.toHaveBeenCalled();
+    // Review B: the warn now keys on the reported failure (the database refusal), not on the count alone.
     const t = await setup({ reconcileResult: { ...DEFERRED, createFailed: 1 } as never });
+    t.reconcile.mockImplementationOnce((async (_u: string, _n: number, report: (f: unknown) => void) => {
+      report({ kind: 'create', blockId: null, engineKey: 'task:t1:0', error: Object.assign(new Error('fk'), { code: 'P2003' }) });
+      return { ...DEFERRED, createFailed: 1 };
+    }) as never);
     await t.replan('u1', NOW);
     expect(t.warn).toHaveBeenCalledWith(expect.objectContaining({ failed: { createFailed: 1 } }), expect.any(String));
   });
@@ -231,5 +236,45 @@ describe('makeReplan while Google cannot be used (owner decision 2026-11-28)', (
     await replan('u1', NOW);
     expect(planLocally).toHaveBeenCalled();
     expect(reachability.unreachableSince('u1')).toBeNull();
+  });
+});
+
+describe('makeReplan warns about real refusals even when the replan turned deferred partway (Review B, 2026-11-29)', () => {
+  type Report = Parameters<NonNullable<Parameters<Parameters<typeof makeReplan>[0]['reconcile']>[2]>>[0];
+  async function run(reports: Report[], counts: Record<string, number>) {
+    const { GoogleApiError: ApiError } = await import('@notreclaim/google');
+    void ApiError;
+    const warn = vi.fn();
+    const reconcile = async (_u: string, _n: number, report: (f: Report) => void) => {
+      for (const r of reports) report(r);
+      return { ...COUNTS, googleDeferred: true as const, ...counts };
+    };
+    const replan = makeReplan({ reconcile, planLocally: vi.fn(), isConnected: async () => true, warn });
+    await replan('u1', NOW);
+    return warn;
+  }
+
+  it('a 403 refusal before the outage began is still logged; the outage\'s own timeouts and circuit are not listed', async () => {
+    const { GoogleApiError, GoogleTimeoutError } = await import('@notreclaim/google');
+    const refusal = new GoogleApiError(403, 'forbidden', 'forbiddenForNonOrganizer', 'calendar');
+    const warn = await run([
+      { kind: 'update', blockId: 'b0', engineKey: 'task:t0:0', error: new GoogleTimeoutError(15_000) },
+      { kind: 'circuit-open', blockId: null, engineKey: null, error: new GoogleTimeoutError(15_000) },
+      { kind: 'update', blockId: 'b1', engineKey: 'task:t1:0', error: refusal },
+    ], { updateFailed: 3, attachFailed: 2 });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0].failed).toEqual({ updateFailed: 3 }); // not the attaches the outage skipped
+    expect(warn.mock.calls[0]![0].failures).toEqual([
+      { kind: 'update', blockId: 'b1', engineKey: 'task:t1:0', error: expect.objectContaining({ status: 403 }) },
+    ]);
+  });
+
+  it('only the outage\'s own failures: no warn (the reachability line says it)', async () => {
+    const { GoogleTimeoutError } = await import('@notreclaim/google');
+    const warn = await run([
+      { kind: 'update', blockId: 'b0', engineKey: 'task:t0:0', error: new GoogleTimeoutError(15_000) },
+      { kind: 'circuit-open', blockId: null, engineKey: null, error: new GoogleTimeoutError(15_000) },
+    ], { updateFailed: 3, attachFailed: 2 });
+    expect(warn).not.toHaveBeenCalled();
   });
 });

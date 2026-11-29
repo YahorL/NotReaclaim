@@ -16,7 +16,7 @@ import type { AccessTokenProvider } from './sync.js';
 import { ensureAutoScheduledCalendar } from './ensure-calendar.js';
 import { detectDrift } from './detect-drift.js';
 import { toGoogleEventWrite } from './writeback.js';
-import { GoogleApiError, GoogleTimeoutError, SyncTokenExpiredError, isGoogleNoAnswer, isGoogleUnusable, isGoogleUsageLimit } from './errors.js';
+import { GoogleApiError, GoogleGrantRevokedError, GoogleTimeoutError, SyncTokenExpiredError, isGoogleNoAnswer, isGoogleUnusable, isGoogleUsageLimit } from './errors.js';
 import { eventIdFor } from './event-ids.js';
 import { insertOrAdopt } from './insert-or-adopt.js';
 
@@ -83,7 +83,8 @@ export interface ReconcileDeps {
   stuckRows?: Map<string, Map<string, number>>;
   /**
    * Told when Google could not be used for this replan (see isGoogleUnusable) and the plan was
-   * made without it, with the cause — or with null when the connection is known to be broken.
+   * made without it, with the cause. Never for a broken connection (revoked grant): that result
+   * carries `googleBroken` instead.
    */
   onUnusable?: (cause: unknown) => void;
 }
@@ -156,11 +157,15 @@ export type ReconcileResult = ReplanCounts;
  */
 export async function reconcile(deps: ReconcileDeps, userId: string, now: number): Promise<ReconcileResult> {
   const exclusive = deps.exclusive ?? ((fn) => fn());
+  // `cause` null: the connection is broken (revoked grant) — not an outage, so never reported
+  // as one (onUnusable); flagged googleBroken instead.
   const deferred = async (cause: unknown): Promise<ReconcileResult> => {
-    try {
-      deps.onUnusable?.(cause);
-    } catch {
-      // reporting is best effort
+    if (cause != null) {
+      try {
+        deps.onUnusable?.(cause);
+      } catch {
+        // reporting is best effort
+      }
     }
     const counts = await exclusive(async () => {
       const settings = await deps.schedulingRepos.settings.getByUserId(userId);
@@ -170,7 +175,7 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
         apply: { onRowFailure: deps.onRowFailure }, onTimezoneFallback: deps.onTimezoneFallback, deferred: true,
       })).counts;
     });
-    return { ...counts, pinned: 0, removed: 0, googleDeferred: true };
+    return { ...counts, pinned: 0, removed: 0, googleDeferred: true, ...(cause == null ? { googleBroken: true as const } : {}) };
   };
 
   // A broken connection (revoked grant) waits for the user to reconnect: no refresh attempt.
@@ -181,7 +186,8 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
     online = await prepare(deps, userId, now, exclusive);
   } catch (err) {
     if (!isGoogleUnusable(err)) throw err;
-    return deferred(err);
+    // A revoked grant (the token service has just flagged the connection broken) is no outage.
+    return deferred(err instanceof GoogleGrantRevokedError ? null : err);
   }
   return applyOnline(deps, userId, now, exclusive, online);
 }

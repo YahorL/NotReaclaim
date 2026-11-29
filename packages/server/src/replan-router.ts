@@ -1,5 +1,5 @@
 import type { RowFailure } from '@notreclaim/core';
-import type { ReconcileResult } from '@notreclaim/google';
+import { isGoogleUnusable, type ReconcileResult } from '@notreclaim/google';
 import { serialisePerUser } from './replan-queue.js';
 import type { GoogleReachability } from './google-reachability.js';
 
@@ -83,18 +83,24 @@ export function makeReplan(deps: ReplanRouterDeps): (userId: string, now: number
   return serialisePerUser<ReconcileResult>(
     async (userId, now) => {
       const firstPerKind = new Map<RowFailure['kind'], RowFailure>();
+      // The same, without the failures that are the outage itself (Google unusable: no answer, a
+      // struggling Google, the circuit): a replan that turned deferred partway still reports the
+      // real refusals it met before (Review B, 2026-11-29).
+      const firstReal = new Map<RowFailure['kind'], RowFailure>();
       const report = (failure: RowFailure) => {
         if (!firstPerKind.has(failure.kind)) firstPerKind.set(failure.kind, failure);
+        const outage = failure.kind === 'circuit-open' || isGoogleUnusable(failure.error);
+        if (!outage && !firstReal.has(failure.kind)) firstReal.set(failure.kind, failure);
       };
       // Logging is best effort: it must never turn a replan's outcome into another one.
-      const warnSkipped = (failed: unknown, deferred?: Record<string, unknown>) => {
+      const warnSkipped = (failed: unknown, deferred?: Record<string, unknown>, listed = firstPerKind) => {
         if (!deps.warn) return;
         try {
           deps.warn({
             userId,
             failed,
             ...(deferred && Object.keys(deferred).length > 0 ? { deferred } : {}),
-            failures: [...firstPerKind.values()].map(({ kind, blockId, engineKey, error }) => ({
+            failures: [...listed.values()].map(({ kind, blockId, engineKey, error }) => ({
               kind, blockId, engineKey, error: describeError(error),
             })),
           }, 'replan skipped blocks that failed to save (retried next cycle)');
@@ -111,9 +117,11 @@ export function makeReplan(deps: ReplanRouterDeps): (userId: string, now: number
           result = await deps.planDeferred(userId, now, report);
         } else {
           result = await deps.reconcile(userId, now, report);
-          // A replan that used Google clears the back-off; one that could not starts it (once:
-          // reconcile's onUnusable may already have, with the cause).
-          if (result.googleDeferred) deps.reachability?.markUnusable(userId, now);
+          // A replan that used Google declares it reachable again; one that could not starts the
+          // back-off (once: reconcile's onUnusable may already have, with the cause). A broken
+          // connection is no outage: any earlier "unreachable" is dropped silently.
+          if (result.googleBroken) deps.reachability?.forget(userId);
+          else if (result.googleDeferred) deps.reachability?.markUnusable(userId, now);
           else deps.reachability?.markUsable(userId);
         }
       } catch (err) {
@@ -122,15 +130,22 @@ export function makeReplan(deps: ReplanRouterDeps): (userId: string, now: number
         if (firstPerKind.size > 0) warnSkipped('unavailable: the replan failed after skipping these rows');
         throw err;
       }
-      // A plan made without Google skips every Google write by design: those counts are the
-      // changes waiting for Google, announced once by the reachability log line, not per cycle.
-      // Only a database refusal (createFailed) still warns.
-      const failed = Object.fromEntries(FAILED_COUNTS
-        .filter((k) => !result.googleDeferred || k === 'createFailed')
-        .flatMap((k) => (result[k] ? [[k, result[k]]] : [])));
+      const failed = Object.fromEntries(FAILED_COUNTS.flatMap((k) => (result[k] ? [[k, result[k]]] : [])));
       const counts = result as ReconcileResult & Partial<Record<(typeof DEFERRED_COUNTS)[number], number>>;
       const deferred = Object.fromEntries(DEFERRED_COUNTS.flatMap((k) => (counts[k] ? [[k, counts[k]]] : [])));
-      if (Object.keys(failed).length > 0) warnSkipped(failed, deferred);
+      if (!result.googleDeferred) {
+        if (Object.keys(failed).length > 0) warnSkipped(failed, deferred);
+      } else if (firstReal.size > 0) {
+        // A plan made (partly) without Google skips its Google writes by design: those are the
+        // changes waiting for Google, announced once by the reachability line. Warn only when a
+        // real refusal (or a database refusal) was met too — listing those, with the counts.
+        // The counts are not split by cause: only those of the kinds a real failure was met in.
+        const KIND_COUNT: Partial<Record<RowFailure['kind'], (typeof FAILED_COUNTS)[number]>> = {
+          create: 'createFailed', update: 'updateFailed', delete: 'deleteFailed', attach: 'attachFailed', pinned: 'pinnedFailed',
+        };
+        const realKinds = new Set([...firstReal.keys()].map((k) => KIND_COUNT[k]));
+        warnSkipped(Object.fromEntries(Object.entries(failed).filter(([k]) => realKinds.has(k as never))), deferred, firstReal);
+      }
       return result;
     },
     { clock: deps.clock },

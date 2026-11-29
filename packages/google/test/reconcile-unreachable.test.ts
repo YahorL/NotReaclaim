@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { Habit, ScheduledBlock, Task } from '@notreclaim/db';
 import type { SchedulingRepositories } from '@notreclaim/core';
 import { reconcile, STUCK_HOLD_MS, type ReconcileDeps } from '../src/reconcile.js';
-import { GoogleApiError, GoogleAuthError, GoogleNetworkError, GoogleTimeoutError } from '../src/errors.js';
+import { GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleNetworkError, GoogleTimeoutError } from '../src/errors.js';
 import { FakeGoogleClient, fakeScheduledBlockStore, fakeUserRepo, makeSettings, makeTask, makeUser } from './fakes.js';
 
 /**
@@ -180,13 +180,22 @@ describe('outage → deferred cycles with edits on both sides → recovery → s
     const calls = w.tokenCalls.length;
     await w.users.update('u1', { googleAuthBrokenAt: new Date(at('07:00')) });
     w.tasks.push(task('c', 1, 60));
-    expect(await w.cycle('08:10')).toMatchObject({ googleDeferred: true, created: 1 });
-    expect(await w.cycle('08:20')).toMatchObject({ googleDeferred: true });
+    expect(await w.cycle('08:10')).toMatchObject({ googleDeferred: true, googleBroken: true, created: 1 });
+    expect(await w.cycle('08:20')).toMatchObject({ googleDeferred: true, googleBroken: true });
     expect(w.tokenCalls).toHaveLength(calls);
-    expect(w.unusable).toEqual([null, null]);
+    // Not "unreachable": nothing syncs until the user reconnects (Review B, 2026-11-29). Was [null, null].
+    expect(w.unusable).toEqual([]);
     await w.users.update('u1', { googleAuthBrokenAt: null }); // reconnected
     await w.cycle('08:30');
     expect(converged(w)).toEqual([]);
+  });
+
+  it('a revoked grant found at the token refresh is a broken connection, not an outage: googleBroken, never reported unusable', async () => {
+    const w = world({ tasks: [task('a', 3, 60)] });
+    await w.cycle('08:00');
+    w.setTokenError(new GoogleGrantRevokedError());
+    expect(await w.cycle('08:10')).toMatchObject({ googleDeferred: true, googleBroken: true });
+    expect(w.unusable).toEqual([]);
   });
 
   it('a piece planned while Google was unreachable that begins before it is back: sent once while it still runs, never again; a finished one stays app-only', async () => {

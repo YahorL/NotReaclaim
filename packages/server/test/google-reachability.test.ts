@@ -38,3 +38,22 @@ describe('google reachability (per user, in memory)', () => {
     expect(r.isBackedOff('u1', 2)).toBe(true);
   });
 });
+
+describe('allowRetry and forget (Review B, 2026-11-29)', () => {
+  it('allowRetry lifts the back-off silently and keeps "unreachable since"; forget drops the state silently', () => {
+    const onChange = vi.fn();
+    const r = createGoogleReachability({ onChange });
+    r.markUnusable('u1', 1000);
+    r.allowRetry('u1');
+    expect(r.isBackedOff('u1', 1001)).toBe(false);
+    expect(r.unreachableSince('u1')).toBe(1000);
+    r.markUnusable('u1', 5000); // still unreachable: no second transition
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(r.unreachableSince('u1')).toBe(1000);
+    r.forget('u1');
+    expect(r.unreachableSince('u1')).toBeNull();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    r.allowRetry('u2'); // unknown user: nothing
+    expect(r.unreachableSince('u2')).toBeNull();
+  });
+});
