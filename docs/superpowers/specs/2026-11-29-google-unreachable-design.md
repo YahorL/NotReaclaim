@@ -215,6 +215,18 @@ This replaces the "proper fix next" of the B2c interim rule. The online path run
 | `server/test/google-timeout.test.ts` "fails an explicit replan with 502" | → 200 with `googleDeferred` through the real router and reconcile; the 502 path is kept for a replan that throws a Google error |
 | `server/test/auth.test.ts` status shapes | Gain `unreachableSince: null` |
 
+### Changed on purpose by the reviews (2026-11-29)
+
+| Test | Old → new |
+|---|---|
+| `core/test/apply.test.ts` "a create that hits a foreign key…" | Writes `['update b-t1', 'delete b-t9', …]` → `['delete b-t9', 'update b-t1', …]` (sweep first) |
+| `core/test/apply.test.ts` "one report per isolated failure…" | Reports ordered update, attach, delete → delete, update, attach |
+| `core/test/apply.test.ts` "the probe: three rows always 503…" | Calls `['update b-f1', 'update b-f2', 'update b-f3']` → `['delete b-m1', 'update b-f1', 'update b-f2']`; counts unchanged |
+| `core/test/apply-refused-overlap.test.ts` "order: moves, then the sweep…" | Renamed "order: the sweep, then moves…"; `['update A', 'delete S', …]` → `['delete S', 'update A', …]` |
+| `core/test/apply-refused-overlap.test.ts` C8 replacement | `{ deleted: 1, createDeferred: 1 }` → `{ deleted: 0, updateDeferred: 1 }` (G waits behind refused A; replaced next cycle with `deleted: 1`) |
+| `google/test/reconcile-unreachable.test.ts` broken connection | `unusable` `[null, null]` → `[]`; results gain `googleBroken: true` |
+| `server/test/replan-router.test.ts` "a database refusal still warns" | The reconcile stub now reports the database failure: the warn keys on reported real failures |
+
 ## Known limits
 
 - **Plan quality while deferred.** Blocks Google shows do not make room: an urgent task takes the next free slot and reshuffles at recovery. A completed task's held blocks stay until Google is back. With a broken grant this lasts until the user reconnects.
