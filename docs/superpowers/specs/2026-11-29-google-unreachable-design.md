@@ -125,24 +125,27 @@ This replaces the "proper fix next" of the B2c interim rule. The online path run
 
 - **`google-reachability.ts`:** per-user `{ since, until }` in memory, `GOOGLE_BACKOFF_MS` = 2 min.
   - `markUnusable` starts or extends the back-off.
-  - `markUsable` clears it.
+  - `markUsable` clears it and declares Google reachable again (a transition). Only a replan that actually used Google calls it.
+  - `allowRetry` (Review B, 2026-11-29) only lifts the back-off, silently: the poll's working sync calls it so the following replan tries Google, without declaring Google reachable. Before the fix, a working primary-calendar sync with the NotReclaim calendar still failing flipped the state twice per poll (5 polls → 9 transitions).
+  - `forget` drops the state silently: a broken connection (revoked grant) is no outage. Reconcile flags such a result `googleBroken` (with `googleDeferred`) and never calls `onUnusable` for it, so `unreachableSince` stays null and no "changes will sync" line is logged; the red banner covers it.
+  - The wiring (log lines, the `google.status` event, the poll's sync hooks, reconcile's `onUnusable`) is `createReachabilityWiring`, tested in `server/test/reachability-wiring.test.ts`.
   - `onChange` fires on transitions only.
-- **Router** (`replan-router.ts:109–117`):
+- **Router** (`replan-router.ts`):
   - a backed-off connected user is planned with `planDeferred` without touching Google;
   - otherwise reconcile runs, and its result marks the user unusable (`googleDeferred`) or usable;
-  - a deferred result does not emit the "replan skipped blocks" warn for the Google writes it skipped by design, except a database refusal (`createFailed`).
+  - a deferred result does not emit the "replan skipped blocks" warn for the Google writes it skipped because of the outage (failures that are `isGoogleUnusable`, and the circuit). Real refusals met before the replan turned deferred (a 403 about one event, a database refusal) are still warned, listing those failures and the counts of their kinds only (Review B, 2026-11-29).
 - **Poll** (`replan.ts`):
   - a failed inbound sync no longer stops the replan: `onSyncFailed`, default logged;
   - `schedule.updated` is still emitted; `sync.completed` is emitted only when the sync worked.
-  - The sync is the probe: it ignores the back-off; one that works calls `markUsable` (`server.ts:188`); one that fails as unusable calls `markUnusable`; any other failure is logged.
+  - The sync is the probe: it ignores the back-off; one that works calls `allowRetry` (the replan right after tries Google; only that replan, if it used Google, declares it reachable); one that fails as unusable calls `markUnusable`; a revoked grant does nothing (the token service flagged it); any other failure is logged.
 - **Poller:** `listConnectedIds` leaves out broken grants (`googleAuthBrokenAt: null`, `user-repository.ts:46`). They are polled again after the user reconnects.
-- **Logs:** one warn when a user's Google becomes unusable ("Google Calendar cannot be used: planning without it; changes will sync when it answers again", with the cause described) and one info when it answers again (`server.ts:91,93`). Nothing per cycle.
+- **Logs:** one warn when a user's Google becomes unusable ("Google Calendar cannot be used: planning without it; changes will sync when it answers again", with the cause described) and one info when it answers again. While the state lasts nothing more is logged per cycle. The state changes only when Google's usability really changes: if Google itself alternates from one poll to the next (works, fails, works…) each real change is one transition — at most one per poll; a hysteresis was not added because it would delay the note's removal after a real recovery and hide a real relapse.
 - **Status:**
   - `GET /auth/google/status` gains `unreachableSince` (ISO or null), distinct from `brokenAt`;
   - the `google.status` WebSocket event gains a variant `{ unreachable: boolean }`, emitted on transitions;
   - the web already refetches the status on any `google.status`.
 - **`POST /schedule/replan`:** a replan made in deferred mode answers **200** with `googleDeferred: true` (it no longer throws). A 502 remains only for a replan that fails with a Google error that is not "unusable".
-- **MCP:** write tools replan through `afterMutation`, which never rejects. During an outage the replan resolves deferred, so a tool answers `replanned: true` with the app's placement (`server/test/mcp/outage.test.ts`). `mapDomainError` is not involved: nothing throws.
+- **MCP:** write tools replan through `afterMutation`, which never rejects. During an outage the replan resolves deferred, so a tool answers `replanned: true` with the app's placement (`server/test/mcp/outage.test.ts`). `mapDomainError` is not involved: nothing throws. Follow-up (not built): the tool result could carry a hint that Google lags (`googleDeferred`), so an agent can explain why the calendar is behind; it needs `afterMutation` to hand the replan's counts back.
 
 ### 10. Web
 
