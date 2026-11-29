@@ -7,6 +7,7 @@ import { SettingsRequiredError } from './errors.js';
 import type { SchedulingRepositories } from './assemble.js';
 import { horizonEndMs } from './time-windows.js';
 import { isFrozenTaskRow } from './spent.js';
+import type { HoldPredicate } from './hold.js';
 
 /** The external calendar's ids for one mirrored block. */
 export interface MirrorIds {
@@ -111,7 +112,60 @@ export interface ApplyScheduleOptions {
    * ignored: reporting never aborts the apply.
    */
   onRowFailure?: (failure: RowFailure) => void;
+  /**
+   * Plan made WITHOUT the external calendar (Google cannot be used this cycle): the circuit is
+   * open from the start, so no external call is made at all; every step that needs one is skipped
+   * and counted like any skipped row (Google first: no DB write for a mirrored row), while steps
+   * that need none — rows not yet sent, created, moved and removed in the DB — still run. Pair it
+   * with `hold` (isHeldMirrored), so the plan keeps every row the calendar shows where it is.
+   * Without a `mirror`, one that is never called stands in.
+   */
+  deferExternal?: boolean;
+  /**
+   * Rows held in place (see hold.ts): never matched, moved, swept, re-keyed or recreated — like a
+   * pinned row, except that a held row's engine key is never released: a planned block that
+   * reissues it is not created this pass (createDeferred). Must be the predicate the plan was
+   * computed with (ComputeHooks.hold), or the plan could overlap the held rows.
+   */
+  hold?: HoldPredicate;
+  /**
+   * Errors that are NO answer at all (Google: a timeout, a network failure). Instead of aborting
+   * the apply, the first one opens the circuit (no further external call this apply) and is
+   * isolated like a skipped row; the caller then re-plans around what could not be moved
+   * (planAndApply). Without it such an error aborts, as every unknown error does.
+   */
+  isUnreachable?: (err: unknown) => boolean;
+  /** Filled in by the apply: what kept rows the plan moved in place (read by planAndApply). */
+  outcome?: ApplyOutcome;
 }
+
+/** What an apply could not do externally (see ApplyScheduleOptions.outcome). */
+export interface ApplyOutcome {
+  /**
+   * Mirrored rows whose move or removal the external calendar REFUSED (an answer, isolated),
+   * with whether that answer was transient (5xx, 429, a usage limit). They still hold their old
+   * range in the DB and the calendar.
+   */
+  refused: Map<string, { transient: boolean }>;
+  /** Mirrored rows whose move or removal was skipped because the circuit was open. */
+  skipped: Set<string>;
+  /** The circuit opened during this apply (a transient streak, or no answer at all). */
+  circuitOpened: boolean;
+  /** An external call got no answer at all (isUnreachable). */
+  noAnswer: boolean;
+}
+
+/** A fresh, empty ApplyOutcome. */
+export function emptyOutcome(): ApplyOutcome {
+  return { refused: new Map(), skipped: new Set(), circuitOpened: false, noAnswer: false };
+}
+
+/** Stands in for the mirror of a deferred apply that has none: never called (the circuit is open). */
+const NO_MIRROR: ScheduleMirror = {
+  create: async () => { throw new Error('no mirror: the circuit of a deferred apply is always open'); },
+  update: async () => { throw new Error('no mirror: the circuit of a deferred apply is always open'); },
+  delete: async () => { /* only reached for a row with no event: nothing to remove */ },
+};
 
 /** One row the apply skipped: what it was doing, which row (null for a not-yet-created one), and why. */
 export interface RowFailure {
@@ -210,8 +264,11 @@ export async function applyDesiredSchedule(
   // row (counted, no DB write — Google first) while steps that need none still run, and the
   // apply returns its counts (the caller announces them; the next cycle retries).
   let transientStreak = 0;
-  let circuitOpen = false;
-  const mirror: ScheduleMirror | undefined = opts.mirror && guardedMirror(opts.mirror, {
+  let circuitOpen = opts.deferExternal === true;
+  const outcome = opts.outcome ?? emptyOutcome();
+  if (circuitOpen) outcome.circuitOpened = true;
+  const baseMirror = opts.mirror ?? (opts.deferExternal ? NO_MIRROR : undefined);
+  const mirror: ScheduleMirror | undefined = baseMirror && guardedMirror(baseMirror, {
     isOpen: () => circuitOpen,
     onSuccess: () => { transientStreak = 0; },
   });
@@ -222,9 +279,21 @@ export async function applyDesiredSchedule(
   const skipIfRowScoped = (err: unknown): void => {
     // MirrorEventGone is an answer about that one row's event (a kept Started row, see the diff loop).
     if (err instanceof ExternalCallSkipped || err instanceof MirrorEventGone || isRowScopedDbError(err)) return;
+    // No answer at all: Google cannot be reached. Stop calling it (open the circuit) and isolate
+    // the row, instead of aborting with the plan half applied; planAndApply re-plans around it.
+    if (opts.isUnreachable?.(err)) {
+      outcome.noAnswer = true;
+      if (!circuitOpen) {
+        circuitOpen = true;
+        outcome.circuitOpened = true;
+        report('circuit-open', null, null, err);
+      }
+      return;
+    }
     if (!opts.isRowScoped?.(err)) throw err;
     if (opts.isTransient?.(err) && ++transientStreak >= MAX_TRANSIENT_STREAK && !circuitOpen) {
       circuitOpen = true;
+      outcome.circuitOpened = true;
       report('circuit-open', null, null, err);
     }
   };
@@ -265,6 +334,11 @@ export async function applyDesiredSchedule(
    * deleted in Google. A fresh row that gets its event counts as `created` only.
    */
   const createAndAttach = async (block: EngineScheduledBlock): Promise<void> => {
+    // A held row keeps its key (never released, see `hold`): the block is planned again next pass.
+    if (heldKeys.has(block.id)) {
+      createDeferred += 1;
+      return;
+    }
     let row: DbScheduledBlock;
     try {
       const holder = pinnedKeyHolders.get(block.id);
@@ -338,8 +412,14 @@ export async function applyDesiredSchedule(
   // Spared: rows that have begun (owner decision 2026-11-27: tracked time stays where it is),
   // were Started, or belong to no task/habit. Pinned and frozen rows never get here (above).
   const unpinnedKeyless: DbScheduledBlock[] = [];
+  // Held rows (opts.hold): like pinned rows, never matched, moved or swept, and their engine echo
+  // is skipped by row id — but their key is never released (heldKeys).
+  const heldKeys = new Set<string>();
   for (const b of existing) {
-    if (b.pinned || isFrozenTaskRow(b, now, opts)) {
+    if (opts.hold?.(b)) {
+      pinnedIds.add(b.id);
+      if (b.engineKey) heldKeys.add(b.engineKey);
+    } else if (b.pinned || isFrozenTaskRow(b, now, opts)) {
       pinnedIds.add(b.id);
       if (b.engineKey) pinnedKeyHolders.set(b.engineKey, b);
     } else if (b.engineKey) {
@@ -387,7 +467,13 @@ export async function applyDesiredSchedule(
    */
   const held: Array<{ start: number; end: number }> = [];
   const hold = (row: DbScheduledBlock) => { held.push({ start: row.startsAt.getTime(), end: row.endsAt.getTime() }); };
-  const refuse = (row: DbScheduledBlock) => { if (row.googleEventId) hold(row); };
+  const refuse = (row: DbScheduledBlock, err: unknown) => {
+    if (!row.googleEventId) return;
+    hold(row);
+    if (err instanceof ExternalCallSkipped) outcome.skipped.add(row.id);
+    else if (!(opts.isUnreachable?.(err))) outcome.refused.set(row.id, { transient: opts.isTransient?.(err) ?? false });
+    else outcome.skipped.add(row.id);
+  };
   const overlapsHeld = (start: number, end: number) => held.some((r) => start < r.end && r.start < end);
   const toCreate: EngineScheduledBlock[] = [];
 
@@ -457,7 +543,7 @@ export async function applyDesiredSchedule(
         skipIfRowScoped(err);
         updateFailed += 1;
         report('update', match, block.id, err);
-        refuse(match);
+        refuse(match, err);
       }
     } else if (mirror && match.googleEventId == null) {
       // Planned locally before the calendar was linked (or its first insert failed) and
@@ -523,7 +609,7 @@ export async function applyDesiredSchedule(
       skipIfRowScoped(err);
       deleteFailed += 1;
       report('delete', block, block.engineKey, err);
-      refuse(block);
+      refuse(block, err);
     }
   }
 
@@ -534,6 +620,20 @@ export async function applyDesiredSchedule(
       continue;
     }
     await createAndAttach(block);
+  }
+
+  // A task piece frozen (automatic tracking, begun) before it ever got its event — saved while
+  // Google was refusing or unreachable — and still running is sent ONCE (owner decision
+  // 2026-11-28: "only a piece still running when Google returns"): nothing else would ever send
+  // it (the diff and the pinned pass never write a frozen row). Its row-derived id makes a lost
+  // insert adopted, not duplicated; once its ids are stored it is never written again (frozen rows
+  // are never pushed, and drift stops listing it once it has ended): no churn. Finished pieces
+  // stay app-only.
+  if (mirror) {
+    for (const b of existing) {
+      if (b.googleEventId != null || b.endsAt.getTime() <= now || !isFrozenTaskRow(b, now, opts)) continue;
+      if ((await attachEvent(toScheduledBlock(b), b)) === 'stored') attached += 1;
+    }
   }
 
   const { synced: pinnedSynced, failed: pinnedFailed } = mirror
@@ -729,6 +829,11 @@ function isNotFoundError(err: unknown): boolean {
 export interface ReplanCounts extends ApplyCounts {
   pinned: number;
   removed: number;
+  /**
+   * The plan was made while Google could not be used (unreachable, a broken connection, or a
+   * cycle where it stopped answering): changes wait for a later cycle. Present only when true.
+   */
+  googleDeferred?: true;
 }
 
 /**

@@ -2,6 +2,7 @@ import { schedule } from '@notreclaim/scheduler';
 import type { ScheduleResult } from '@notreclaim/scheduler';
 import type { Settings } from '@notreclaim/db';
 import { assembleScheduleInput, type SchedulingRepositories } from './assemble.js';
+import { holdingRepos, type HoldPredicate } from './hold.js';
 
 /** Optional observers of a compute; each is best effort (a hook that throws is ignored). */
 export interface ComputeHooks {
@@ -11,6 +12,11 @@ export interface ComputeHooks {
    * does not log; the server warns once per user and zone.
    */
   onTimezoneFallback?: (storedTimezone: string) => void;
+  /**
+   * Rows to plan around as if pinned, without moving them (see hold.ts): set by a plan made
+   * while Google cannot be told about a move (deferred), or around rows whose move Google refused.
+   */
+  hold?: HoldPredicate;
 }
 
 /**
@@ -24,7 +30,7 @@ export async function computeDesiredSchedule(
   settings?: Settings,
   hooks: ComputeHooks = {},
 ): Promise<ScheduleResult> {
-  const input = await assembleScheduleInput(repos, userId, now, settings);
+  const input = await assembleScheduleInput(hooks.hold ? holdingRepos(repos, hooks.hold) : repos, userId, now, settings);
   if (input.timezoneFallbackFrom != null && hooks.onTimezoneFallback) {
     try {
       hooks.onTimezoneFallback(input.timezoneFallbackFrom);

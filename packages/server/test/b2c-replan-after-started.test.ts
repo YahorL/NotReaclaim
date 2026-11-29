@@ -163,7 +163,10 @@ describe('B2c × re-plan after Started', () => {
     expect(w.google.events.size).toBe(2);
   });
 
-  it('known limit: a piece saved while Google refused it that has BEGUN before Google is back (automatic tracking: frozen) is never sent', async () => {
+  // Was the known limit "… is never sent" (attached: 0, still null ids, 1 event). Changed on
+  // purpose 2026-11-29 (owner decision 2026-11-28): a piece still running when Google is back is
+  // sent once, then never written again.
+  it('a piece saved while Google refused it that has BEGUN before Google is back (automatic tracking: frozen) is sent once while it still runs', async () => {
     const w = world();
     await w.replan(at('09:00'));
     w.google.state.insertFailure = new GoogleApiError(503, 'backend error');
@@ -171,9 +174,13 @@ describe('B2c × re-plan after Started', () => {
     const [rest] = (await w.rows()).filter((r) => r.id !== 's');
     w.google.state.insertFailure = null;
     const res = await w.replan(rest!.startsAt.getTime() + 60_000);
-    expect(res).toMatchObject({ created: 0, attached: 0 });
-    expect((await w.rows()).find((r) => r.id === rest!.id)).toMatchObject({ googleEventId: null });
-    expect(w.google.events.size).toBe(1);
+    expect(res).toMatchObject({ created: 0, attached: 1 });
+    expect((await w.rows()).find((r) => r.id === rest!.id)!.googleEventId).not.toBeNull();
+    expect(w.google.events.size).toBe(2);
+    // Sent once: the next cycle writes nothing for it.
+    const again = await w.replan(rest!.startsAt.getTime() + 2 * 60_000);
+    expect(again).toMatchObject({ created: 0, attached: 0, updated: 0 });
+    expect(w.google.events.size).toBe(2);
   });
 
   it('deleting a task with a running Started block removes its in-progress event and the after-mutation replan cancels the wake-up', async () => {

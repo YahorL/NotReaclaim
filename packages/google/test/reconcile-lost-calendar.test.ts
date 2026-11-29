@@ -169,7 +169,9 @@ describe('reconcile: the NotReclaim calendar was deleted in Google', () => {
 });
 
 describe('reconcile: a lost calendar × Started, frozen, past and beyond-horizon rows (re-plan after Started)', () => {
-  it('every row\'s ids are cleared, no row\'s times or Started stamp change; a running pinned Started block is re-sent, the others are not; the next cycle removes nothing', async () => {
+  // Changed on purpose 2026-11-29 (owner decision 2026-11-28, "only a piece still running when
+  // Google returns is sent once"): the running frozen piece is now re-sent too (it was not).
+  it('every row\'s ids are cleared, no row\'s times or Started stamp change; the running pieces (pinned Started, and frozen) are re-sent, the others are not; the next cycle removes nothing', async () => {
     const startedAt = new Date('2026-01-04T23:45:00.000Z');
     const blocks = fakeScheduledBlockStore([
       // Started, pinned, running at NOW (00:00).
@@ -201,8 +203,8 @@ describe('reconcile: a lost calendar × Started, frozen, past and beyond-horizon
     const after = blocks.all();
     expect(after.map((b) => ({ id: b.id, startsAt: b.startsAt, endsAt: b.endsAt, startedAt: b.startedAt, pinned: b.pinned, engineKey: b.engineKey }))).toEqual(before);
     const ids = Object.fromEntries(after.map((b) => [b.id, b.googleEventId]));
-    expect(ids).toEqual({ run: eventIdFor('block', 'run'), frozen: null, far: null, past: null });
-    expect(client.liveEvents('cal-auto').map((e) => e.id)).toEqual([eventIdFor('block', 'run')]);
+    expect(ids).toEqual({ run: eventIdFor('block', 'run'), frozen: eventIdFor('block', 'frozen'), far: null, past: null });
+    expect(client.liveEvents('cal-auto').map((e) => e.id).sort()).toEqual([eventIdFor('block', 'frozen'), eventIdFor('block', 'run')].sort());
     // Clearing ids never turns into bulk deletes of derived ids against the NEW calendar: no row
     // here is swept (pinned, frozen, past), so no delete at all (Review A bound).
     expect(client.deletedEvents).toEqual([]);

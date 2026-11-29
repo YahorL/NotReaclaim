@@ -22,6 +22,7 @@ import { expandWorkingWindows, horizonEndMs, isValidTimezone, type WorkingHourEn
 import { expandHabit } from './habit-expansion.js';
 import { SettingsRequiredError } from './errors.js';
 import { computeSpentMs, isFrozenTaskRow } from './spent.js';
+import { isHeldRow } from './hold.js';
 
 /** The repository surface the scheduling layer reads from (DI seam). */
 export interface SchedulingRepositories {
@@ -230,7 +231,7 @@ export async function assembleScheduleInput(
   // piece's place, destroying the tracked time.
   const startedKeyIndexes = new Map<string, number[]>();
   for (const b of [...blocks, ...startedBeyond]) {
-    if (b.startedAt == null || b.taskId == null) continue;
+    if ((b.startedAt == null && !isHeldRow(b)) || b.taskId == null) continue; // held: see hold.ts
     const index = taskChunkIndex(b.engineKey, b.taskId);
     if (index != null) startedKeyIndexes.set(b.taskId, [...(startedKeyIndexes.get(b.taskId) ?? []), index]);
   }
