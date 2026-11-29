@@ -100,6 +100,8 @@ export interface ReconcileDeps {
  */
 export const UNADOPTED_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 export const UNADOPTED_MAX_PER_USER = 500;
+/** At most this many of those deletes per healthy cycle (oldest first): nearly all answer 404. */
+export const UNADOPTED_FLUSH_PER_CYCLE = 25;
 
 /** Record rows whose derived events must be looked for (see above), bounded per user. */
 export function rememberUnadoptedEvents(
@@ -305,13 +307,18 @@ async function applyOnline(
   // rows are gone: nothing else references those ids). Google unusable again → keep the rest.
   const pending = deps.unadoptedEvents?.get(userId);
   if (pending) {
+    let calls = 0;
     for (const [rowId, at] of [...pending]) {
       if (now - at > UNADOPTED_MAX_AGE_MS) { pending.delete(rowId); continue; }
+      if (calls >= UNADOPTED_FLUSH_PER_CYCLE) break; // the rest next cycle (Map order: oldest first)
+      calls += 1;
       try {
         await deps.client.deleteEvent(accessToken, calendarId, eventIdFor('block', rowId)); // 404/410 = done
         pending.delete(rowId);
       } catch (err) {
         if (isGoogleUnusable(err)) break;
+        // Any other definite answer (a 4xx refusal) will not change: drop it rather than retry for days.
+        if (err instanceof GoogleApiError && err.status >= 400 && err.status < 500) pending.delete(rowId);
       }
     }
     if (pending.size === 0) deps.unadoptedEvents!.delete(userId);

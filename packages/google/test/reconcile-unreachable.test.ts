@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import type { Habit, ScheduledBlock, Task } from '@notreclaim/db';
 import type { SchedulingRepositories } from '@notreclaim/core';
-import { reconcile, rememberUnadoptedEvents, STUCK_HOLD_MS, UNADOPTED_MAX_AGE_MS, UNADOPTED_MAX_PER_USER, type ReconcileDeps } from '../src/reconcile.js';
+import { reconcile, rememberUnadoptedEvents, STUCK_HOLD_MS, UNADOPTED_FLUSH_PER_CYCLE, UNADOPTED_MAX_AGE_MS, UNADOPTED_MAX_PER_USER, type ReconcileDeps } from '../src/reconcile.js';
+import { eventIdFor } from '../src/event-ids.js';
 import { GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleNetworkError, GoogleTimeoutError } from '../src/errors.js';
 import { FakeGoogleClient, fakeScheduledBlockStore, fakeUserRepo, makeSettings, makeTask, makeUser } from './fakes.js';
 
@@ -502,5 +503,34 @@ describe('with Fill short gaps on (rebase onto a66c281, 2026-11-29)', () => {
     await w.cycle('08:20');
     expect(converged(w)).toEqual([]); // no orphan event left
     expect(w.deps.unadoptedEvents.has('u1')).toBe(false);
+  });
+});
+
+describe('the unadopted-event flush is gentle (re-review, 2026-11-29)', () => {
+  it('at most UNADOPTED_FLUSH_PER_CYCLE deletes per healthy cycle, oldest first; the rest next cycle', async () => {
+    const w = world({ tasks: [task('a', 3, 60)] });
+    await w.cycle('08:00');
+    const ids = Array.from({ length: UNADOPTED_FLUSH_PER_CYCLE + 5 }, (_, i) => `row-${i}`);
+    w.deps.unadoptedEvents = new Map([['u1', new Map(ids.map((id, i) => [id, at('08:00') + i]))]]);
+    const deletes = w.client.deletedEvents.length;
+    await w.cycle('08:10');
+    expect(w.client.deletedEvents.length - deletes).toBe(UNADOPTED_FLUSH_PER_CYCLE);
+    expect([...w.deps.unadoptedEvents.get('u1')!.keys()]).toEqual(ids.slice(UNADOPTED_FLUSH_PER_CYCLE));
+    await w.cycle('08:20');
+    expect(w.deps.unadoptedEvents.has('u1')).toBe(false);
+  });
+
+  it('an entry Google refuses with a definite 4xx (not a usage limit) is dropped, not retried for days; a usage limit keeps it', async () => {
+    const w = world({ tasks: [task('a', 3, 60)] });
+    await w.cycle('08:00');
+    w.deps.unadoptedEvents = new Map([['u1', new Map([['refused', at('08:00')], ['later', at('08:00') + 1]])]]);
+    const del = w.client.deleteEvent.bind(w.client);
+    w.client.deleteEvent = async (token, cal, id) => {
+      if (id === eventIdFor('block', 'refused')) throw new GoogleApiError(403, 'forbidden', 'forbidden', 'global');
+      if (id === eventIdFor('block', 'later')) throw new GoogleApiError(403, 'limit', 'rateLimitExceeded', 'usageLimits');
+      return del(token, cal, id);
+    };
+    await w.cycle('08:10');
+    expect([...w.deps.unadoptedEvents.get('u1')!.keys()]).toEqual(['later']);
   });
 });
