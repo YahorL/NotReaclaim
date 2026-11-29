@@ -1,6 +1,6 @@
 # Calendar churn clean-up — design (as built)
 
-**Status:** built on `chore/followups-2` (on `1650929`). **Scope:** `packages/core` (`assemble.ts`, `habit-expansion.ts`) and tests. No schema, scheduler, google, server or web change.
+**Status:** built on `chore/followups-2` (on `1650929`): parts A and B, then part C after the owner decision of 2026-11-30. **Scope:** `packages/core` (`assemble.ts`, `habit-expansion.ts`) and tests. No schema, scheduler, google, server or web change.
 
 ## A. Habits at the horizon's partial last day
 
@@ -54,11 +54,57 @@
 - Class (i) always comes with a change in the task's planned amount. Start snaps a block's start to the quarter hour (`startBlockPatch`), so a piece starting on a 5-minute mark gains or loses up to 7½ minutes at the press, and the hold rule plans that difference when the block ends. That can be a 5-minute piece below the min chunk: a remainder below min is one piece.
 - 3 more inserts per run fell at a poll that coincided exactly with a block's end, before its wake-up. They are the same release.
 
-## Found, not changed (owner question)
+## C. "N per week" counts what already happened (owner decision 2026-11-30, "It counts")
 
-A habit asks for `perPeriod` occurrences in the rest of each week **without subtracting the ones that already began**. `assemble.ts` subtracts only pinned occurrences, so that a missed one can be re-placed, and the app has no "done" state for an occurrence.
+**Found.**
+- A habit's weekly target subtracted only PINNED occurrences, so that a missed one could be
+  re-placed later in the week. The app has no "done" state.
+- So once an occurrence began, the week asked for N more. A "2 a week" habit eligible every day
+  got one every day: 7 a week, measured over two weeks.
 
-As a result, a habit set to 2 per week, eligible every day, gets an occurrence **every day**: 7 a week, measured over two weeks. In the multi-habit runs above, the remaining 24 updates come from such extra occurrences taking another habit's slot.
+**Decision (2026-11-30).** Once an occurrence's time has come, it counts toward its week. A
+skipped one is not made up later that week.
+
+**Rule** (`assemble.ts`, the `occurrences` term of `periodTargets`;
+`habit-expansion.ts` `currentWeekStart`). The current week's target is
+`perPeriod − (occurrences that already happened this week) − (pinned occurrences still ahead)`,
+then capped by the capacity term as before. What counts as "happened":
+
+| Occurrence | Counts? |
+|---|---|
+| Ended, or running now (start ≤ now), pinned or not | Yes. Counted from the start of the ISO week `now` is in, which began before `now` (the period itself is clipped to start at `now`) |
+| Pinned and already begun | Once, as happened |
+| Pinned and still ahead | Once, as before |
+| Pinned and starting exactly now | Once |
+| Last week's | No |
+| A past occurrence whose row was deleted (`DELETE /schedule/:id`) | No: the week asks for it again |
+
+- **Habit rows are durable.** They are never swept: the manual-mode discard of un-started past
+  blocks only removes task rows (`isDiscardableUnstarted` requires a `taskId`), and apply's sweep
+  keeps begun habit rows. So "it counts" holds in both tracking modes.
+- **Habit period types.** `HabitPeriod` has only `week`.
+- **Unchanged.**
+  - The capacity term and the R27 `ineligibilityShortfall`: a `perPeriod` above the eligible-day
+    count still warns for the days that can never hold it.
+  - Daily habits: they are already asked for at most the days left.
+  - Future weeks: nothing has happened in them.
+
+**Warnings.**
+- "2 a week" with 2 done: nothing is planned, and nothing is reported.
+- With 1 done and no room left that week, it warns for 1 (it warned for 2 before).
+
+**Measured.**
+- **Against the `f2da7de` build** (part A), over 5,000 generated inputs with past occurrences
+  (some pinned) in the current week: 1,186 plans differ. Every one has a habit with
+  `perPeriod < 7` that already had an occurrence this week. 0 have more unscheduled time, 38 have
+  less.
+- **Against the `1650929` build:** 2,812 differ. All are explained by part A (the partial last day,
+  or the 3-day-horizon class) or by this rule. 0 have more unscheduled time, 143 have less.
+- **The 12 multi-habit 21-day runs:**
+  - before this rule: 459 inserts / 24 updates / 0 deletes;
+  - after: 354 inserts, 0 updates, 0 deletes.
+  - Every insert is a new occurrence placed once. There are fewer of them because no habit
+    overshoots its weekly count any more.
 
 ## Tests
 
@@ -73,3 +119,15 @@ As a result, a habit set to 2 per week, eligible every day, gets an occurrence *
   - clipped envelope → 6;
   - a whole-day-only day dropped → 1;
   - the day closed only when every habit is unready (`some` → `every`) → 1.
+- `core/test/habit-weekly-count.test.ts` (part C), 14 tests:
+  - the happened rule: ended, running, a week that began before now, pinned past/running/ahead/exactly now, last week, never negative;
+  - daily habits unchanged; the misconfiguration still warns;
+  - "2 done → nothing"; "1 done, no room → warns for 1";
+  - habit rows are not swept; a deleted row no longer counts;
+  - a 2-week polled run: exactly 2 a week in both tracking modes.
+- Red on the previous `assemble.ts`: 8 of 14.
+- Mutants:
+  - pinned counted twice → 1 fails;
+  - "this week" taken as "today" → 7 fail;
+  - happened not counted → 8 fail.
+- Existing assertion changed: `core/test/assemble.test.ts` "merges begun … into consumedSlotTimes": `periodTargets[0]` 2 ("3 − 1 pinned") → 1 ("3 − 1 begun − 1 pinned").
