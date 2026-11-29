@@ -10,7 +10,7 @@ import { describe, it, expect } from 'vitest';
 import type { Habit, Settings } from '@notreclaim/db';
 import { assembleScheduleInput } from '../src/assemble.js';
 import { computeDesiredSchedule } from '../src/compute.js';
-import { fakeRepos, makeCategory, makeHabit } from './fakes.js';
+import { fakeRepos, makeCategory, makeEvent, makeHabit, makeTask } from './fakes.js';
 import { at, M, weekdaySettings, world } from './replan-world.js';
 
 const NEXT_MON = '2026-01-12';
@@ -25,17 +25,22 @@ const input = (h: Habit, now: number, over: Partial<Settings> = {}) =>
 const hasDay = (windows: { start: number }[] | undefined, day: string) => (windows ?? []).some((w) => w.start === at('00:00', day));
 
 describe('assemble: the horizon\'s partial last day', () => {
-  it('a habit with a preferred window: the day is left out until its preferred window is fully inside', async () => {
-    // Monday 08:00 + 7 days: the horizon ends next Monday 08:00; the preferred window is 12:00–13:00.
+  it('a habit with a preferred window: the day waits for its LAST tier before the whole day — the later of its preferred window and the working hours', async () => {
+    // Monday 08:00 + 7 days: the horizon ends next Monday 08:00; preferred 12:00–13:00, working
+    // hours 09:00–17:00. Should the preferred window be booked, the occurrence falls back to the
+    // working hours, so the day opens only when those are inside too: it then settles once.
     const early = (await input(preferred, at('08:00'))).habits[0]!;
     expect(hasDay(early.allowedWindows, NEXT_MON)).toBe(false);
     expect((early.preferredWindows ?? []).some((w) => w.start >= at('00:00', NEXT_MON))).toBe(false);
-    // 12:40: the window is partly inside (12:00–12:40), still not whole.
-    expect(hasDay((await input(preferred, at('12:40'))).habits[0]!.allowedWindows, NEXT_MON)).toBe(false);
-    // 13:00: the whole window is inside.
-    const ready = (await input(preferred, at('13:00'))).habits[0]!;
+    expect(hasDay((await input(preferred, at('13:00'))).habits[0]!.allowedWindows, NEXT_MON)).toBe(false);
+    expect(hasDay((await input(preferred, at('16:55'))).habits[0]!.allowedWindows, NEXT_MON)).toBe(false);
+    const ready = (await input(preferred, at('17:00'))).habits[0]!;
     expect(hasDay(ready.allowedWindows, NEXT_MON)).toBe(true);
     expect(ready.preferredWindows).toContainEqual({ start: at('12:00', NEXT_MON), end: at('13:00', NEXT_MON) });
+    // On a day without working hours the preferred window alone decides (next Saturday, 12:00–13:00).
+    const sat = '2026-01-03';
+    expect(hasDay((await input(preferred, at('12:40', sat))).habits[0]!.allowedWindows, NEXT_SAT)).toBe(false);
+    expect(hasDay((await input(preferred, at('13:00', sat))).habits[0]!.allowedWindows, NEXT_SAT)).toBe(true);
   });
 
   it('no preferred window: the day waits for its working hours (09:00–17:00) to be fully inside', async () => {
@@ -44,10 +49,18 @@ describe('assemble: the horizon\'s partial last day', () => {
     expect(hasDay((await input(plain, at('17:00'))).habits[0]!.allowedWindows, NEXT_MON)).toBe(true);
   });
 
-  it('a day whose only tier is the whole day (no preferred window, no working hours) is kept as before', async () => {
+  it('a day whose only tier is the whole day (no preferred window, no working hours) opens once one occurrence fits', async () => {
     // Saturday 08:00 + 7 days ends next Saturday 08:00; Saturday has no working hours.
     const sat = (await input(weekend, at('08:00', '2026-01-03'))).habits[0]!;
     expect(hasDay(sat.allowedWindows, NEXT_SAT)).toBe(true);
+    // Right after midnight only a few minutes of it are inside: not before 00:45 (the habit's 45
+    // minutes), so no "missed" is reported for a 2-minute window.
+    expect(hasDay((await input(weekend, at('00:02', '2026-01-03'))).habits[0]!.allowedWindows, NEXT_SAT)).toBe(false);
+    expect(hasDay((await input(weekend, at('00:45', '2026-01-03'))).habits[0]!.allowedWindows, NEXT_SAT)).toBe(true);
+    for (const now of [at('00:02', '2026-01-03'), at('00:20', '2026-01-03')]) {
+      const desired = await computeDesiredSchedule(fakeRepos({ settings: weekdaySettings(), categories: [makeCategory()], habits: [weekend] }), 'u1', now);
+      expect(desired.unscheduled, new Date(now).toISOString()).toEqual([]);
+    }
   });
 
   it('category windows count as schedulable hours', async () => {
@@ -61,18 +74,68 @@ describe('assemble: the horizon\'s partial last day', () => {
   });
 
   it('the day opens for all habits together: one whose window is inside waits for one whose window is not', async () => {
+    // Saturdays (no working hours): E prefers 07:00–08:00, P 12:00–13:00.
     const early = makeHabit({ id: 'E', title: 'E', priority: 3, chunkMs: 30 * M, perPeriod: 7, eligibleDays: [0, 1, 2, 3, 4, 5, 6], preferredStartMinute: 420, preferredEndMinute: 480 });
     const repos = (habits: Habit[]) => fakeRepos({ settings: weekdaySettings(), categories: [makeCategory()], habits });
+    const sat = '2026-01-03';
     // Alone, E's 07:00–08:00 window is inside at 08:00, so its day is open…
-    expect(hasDay((await assembleScheduleInput(repos([early]), 'u1', at('08:00'))).habits[0]!.allowedWindows, NEXT_MON)).toBe(true);
+    expect(hasDay((await assembleScheduleInput(repos([early]), 'u1', at('08:00', sat))).habits[0]!.allowedWindows, NEXT_SAT)).toBe(true);
     // …but with P (12:00–13:00) on that day it waits until 13:00, so it can never take a slot P
     // claims a few hours later.
-    const both = await assembleScheduleInput(repos([early, preferred]), 'u1', at('08:00'));
-    expect(both.habits.map((h) => hasDay(h.allowedWindows, NEXT_MON))).toEqual([false, false]);
-    const later = await assembleScheduleInput(repos([early, preferred]), 'u1', at('13:00'));
-    expect(later.habits.map((h) => hasDay(h.allowedWindows, NEXT_MON))).toEqual([true, true]);
-    // A whole-day-only habit (weekend) does not hold the day back.
-    expect(hasDay((await assembleScheduleInput(repos([weekend, early]), 'u1', at('08:00', '2026-01-03'))).habits[1]!.allowedWindows, NEXT_SAT)).toBe(true);
+    const both = await assembleScheduleInput(repos([early, preferred]), 'u1', at('08:00', sat));
+    expect(both.habits.map((h) => hasDay(h.allowedWindows, NEXT_SAT))).toEqual([false, false]);
+    const later = await assembleScheduleInput(repos([early, preferred]), 'u1', at('13:00', sat));
+    expect(later.habits.map((h) => hasDay(h.allowedWindows, NEXT_SAT))).toEqual([true, true]);
+    // A whole-day-only habit (weekend, 45 min) holds the day back only until 00:45.
+    expect(hasDay((await assembleScheduleInput(repos([weekend, early]), 'u1', at('08:00', sat))).habits[1]!.allowedWindows, NEXT_SAT)).toBe(true);
+  });
+
+  it('re-closing never removes an occurrence already placed on the day: a habit with a row there keeps its window', async () => {
+    // P is placed on next Monday once the day opens (17:00); then a habit with a later window
+    // (22:00–22:30) is activated: the day closes again for it, but P keeps its occurrence.
+    const late = makeHabit({ id: 'L', title: 'L', priority: 2, chunkMs: 30 * M, perPeriod: 7, eligibleDays: [0, 1, 2, 3, 4, 5, 6], preferredStartMinute: 1320, preferredEndMinute: 1350 });
+    const habits: Habit[] = [preferred];
+    const w = world([], {}, [], habits);
+    await w.replan(at('17:05'));
+    const pOnMon = w.store.rows().filter((r) => r.habitId === 'P' && r.startsAt.getTime() >= at('00:00', NEXT_MON));
+    expect(pOnMon).toHaveLength(1);
+    habits.push(late);
+    const before = { ...w.google.calls };
+    await w.replan(at('17:10'));
+    expect(w.google.calls.delete - before.delete).toBe(0);
+    expect(w.store.rows().filter((r) => r.habitId === 'P' && r.startsAt.getTime() >= at('00:00', NEXT_MON))).toEqual(pOnMon);
+    // L waits for its 22:30 end before it gets next Monday.
+    expect(w.store.rows().some((r) => r.habitId === 'L' && r.startsAt.getTime() >= at('00:00', NEXT_MON))).toBe(false);
+    await w.replan(at('22:35'));
+    expect(w.store.rows().some((r) => r.habitId === 'L' && r.startsAt.getTime() >= at('00:00', NEXT_MON))).toBe(true);
+  });
+
+  it('a booked preferred window settles once: with a daily meeting on it, the occurrence goes to working hours when the day opens and stays', async () => {
+    // Preferred 07:00–07:30, but a meeting 07:00–08:00 every day books it.
+    const morning = makeHabit({ id: 'B', title: 'B', priority: 2, chunkMs: 30 * M, perPeriod: 7, eligibleDays: [1, 2, 3, 4, 5], preferredStartMinute: 420, preferredEndMinute: 450 });
+    const meetings = Array.from({ length: 21 }, (_, d) => {
+      const day = new Date(at('00:00') + d * 86_400_000).toISOString().slice(0, 10);
+      return makeEvent({ id: `m${d}`, startsAt: new Date(at('07:00', day)), endsAt: new Date(at('08:00', day)) });
+    });
+    const w = world([], {}, meetings, [morning]);
+    const t0 = at('00:00') + 137_000;
+    await w.replan(t0);
+    const before = { ...w.google.calls };
+    for (let now = t0 + 20 * M; now <= t0 + 10 * 24 * 60 * M; now += 20 * M) await w.replan(now);
+    expect(w.google.calls.update - before.update).toBe(0);
+    expect(w.google.calls.delete - before.delete).toBe(0);
+    expect(w.store.rows().every((r) => r.startsAt.getUTCHours() === 9)).toBe(true);
+  });
+
+  it('today\'s last minutes do not count as room for the week when less than one occurrence fits in them', async () => {
+    // A 1-day horizon at Thursday 23:09: once a week, 60 min, preferred 23:00–24:00. Friday (the
+    // partial day) is closed until its window is inside, and only 51 minutes of Thursday are left —
+    // nothing can be placed this week now, and nothing is reported missed.
+    const weekly = makeHabit({ id: 'Y', title: 'Y', priority: 2, chunkMs: 60 * M, perPeriod: 1, eligibleDays: [0, 1, 2, 3, 4, 5, 6], preferredStartMinute: 1380, preferredEndMinute: 1440 });
+    const repos = fakeRepos({ settings: weekdaySettings({ horizonDays: 1 }), categories: [makeCategory()], habits: [weekly] });
+    const desired = await computeDesiredSchedule(repos, 'u1', at('23:09', '2026-01-08'));
+    expect(desired.unscheduled).toEqual([]);
+    expect((await assembleScheduleInput(repos, 'u1', at('23:09', '2026-01-08'))).habits[0]!.periodTargets).toEqual([0]);
   });
 
   it('a horizon ending exactly at midnight has no partial day: nothing is left out', async () => {
@@ -121,4 +184,33 @@ describe('30 days polled every 20 minutes, habits only: one insert per new occur
       }
     }
   }
+});
+
+describe('tasks keep off the partial last day while it is closed to habits', () => {
+  it('a no-preference habit lands in working hours when the day opens, and the task pieces already there do not move', async () => {
+    const tasks = [makeTask({ id: 't1', title: 't1', priority: 3, durationMs: 80 * 60 * M, minChunkMs: 30 * M, maxChunkMs: 60 * M, dueBy: null })];
+    for (const fillShortGaps of [false, true]) {
+      const w = world(tasks, { taskBufferMs: 10 * M, fillShortGaps }, [], [plain]);
+      const t0 = at('00:00') + 137_000;
+      await w.replan(t0);
+      const before = { ...w.google.taskCalls };
+      for (let now = t0 + 20 * M; now <= t0 + 3 * 24 * 60 * M; now += 20 * M) await w.replan(now);
+      // New pieces may be inserted as the horizon grows; none is moved or removed.
+      expect(w.google.taskCalls.update - before.update, `fill ${fillShortGaps}`).toBe(0);
+      expect(w.google.taskCalls.delete - before.delete, `fill ${fillShortGaps}`).toBe(0);
+    }
+  });
+
+  it('a task due on the partial last day still uses it', async () => {
+    // Monday 10:00 + 7 days: next Monday is partial (until 10:00) and closed to the habit (its
+    // hours end at 17:00). A task due next Monday 10:00 with no other room keeps 09:00–10:00.
+    const busy = Array.from({ length: 7 }, (_, d) => {
+      const day = new Date(at('00:00') + d * 86_400_000).toISOString().slice(0, 10);
+      return makeEvent({ id: `b${d}`, startsAt: new Date(at('00:00', day)), endsAt: new Date(at('23:59', day) + 60_000) });
+    });
+    const t = makeTask({ id: 'due', title: 'due', durationMs: 60 * M, minChunkMs: 60 * M, maxChunkMs: 60 * M, dueBy: new Date(at('10:00', NEXT_MON)) });
+    const desired = await computeDesiredSchedule(fakeRepos({ settings: weekdaySettings(), categories: [makeCategory()], habits: [plain], tasks: [t], events: busy }), 'u1', at('10:00'));
+    expect(desired.blocks.filter((b) => b.sourceType === 'task').map((b) => new Date(b.start).toISOString())).toEqual([new Date(at('09:00', NEXT_MON)).toISOString()]);
+    expect(desired.unscheduled.filter((u) => u.sourceType === 'task')).toEqual([]);
+  });
 });

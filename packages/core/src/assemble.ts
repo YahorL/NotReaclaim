@@ -267,6 +267,17 @@ export async function assembleScheduleInput(
       && !isFrozenTaskRow(b, now, settings))
     .reduce((sum, b) => sum + (b.endsAt.getTime() - b.startsAt.getTime()), 0);
 
+  // The horizon's partial last day opens only once every active habit's last tier before the whole
+  // day is fully inside the horizon (habit-expansion.ts, horizonEdgeDay and below). While it is
+  // closed, tasks keep off it too (those due on it excepted), so that when it opens the habits and
+  // the task pieces are placed there together, once — a habit landing on pieces already planned
+  // there would push them along.
+  const allHabits = await repos.habits.listByUser(userId);
+  const edge = horizonEdgeDay(timezone, horizonEnd.getTime());
+  const edgeClosed = edge != null && allHabits.some((h) =>
+    h.status === 'active'
+    && (edgeTierEnd(expandHabit(h, timezone, now, horizonDays), h, edge, envelopePastHorizon) ?? -Infinity) > horizonEnd.getTime());
+
   const allTasks = await repos.tasks.listByUser(userId);
   const tasks: FlexibleTask[] = [];
   const undatedTaskIds: string[] = [];
@@ -286,6 +297,9 @@ export async function assembleScheduleInput(
     let allowedWindows = resolvedId ? expandedByCategoryId.get(resolvedId)! : workingWindows;
     // Clip windows to [notBefore, horizonEnd]: the engine has no notBefore field;
     // window confinement in assemble is the sole enforcement of "schedule after".
+    if (edge && edgeClosed && (t.dueBy == null || t.dueBy.getTime() >= edge.end)) {
+      allowedWindows = intersectIntervals(allowedWindows, [{ start: now, end: edge.start }]);
+    }
     if (t.notBefore) {
       allowedWindows = intersectIntervals(allowedWindows, [{ start: t.notBefore.getTime(), end: horizonEnd.getTime() }]);
     }
@@ -314,16 +328,7 @@ export async function assembleScheduleInput(
     tasks.push({ ...flexible, durationMs: remaining, allowedWindows, ...(first ? { firstChunkIndex: first } : {}) });
   }
 
-  const allHabits = await repos.habits.listByUser(userId);
   const habits: EngineHabit[] = [];
-  // The horizon's partial last day opens to habits only once every active habit's better tier
-  // there is fully inside the horizon (habit-expansion.ts, horizonEdgeDay and below).
-  const edge = horizonEdgeDay(timezone, horizonEnd.getTime());
-  const edgeClosed = edge != null && allHabits.some((h) => {
-    if (h.status !== 'active') return false;
-    const end = edgeTierEnd(expandHabit(h, timezone, now, horizonDays), h, edge, envelopePastHorizon);
-    return end != null && end > horizonEnd.getTime();
-  });
   for (const h of allHabits) {
     if (h.status !== 'active') continue;
     // Feed the habit's current auto placements back in so a replan keeps the ones the
@@ -333,7 +338,12 @@ export async function assembleScheduleInput(
       .map((b) => ({ start: b.startsAt.getTime(), end: b.endsAt.getTime() }))
       .sort((a, b) => a.start - b.start);
     let engineHabit = expandHabit(h, timezone, now, horizonDays, existingSlots);
-    if (edge && edgeClosed) engineHabit = withoutEdgeDay(engineHabit, edge);
+    // Never close the day for a habit that already has an occurrence on it (the day re-closes when
+    // a habit with a later window is added or edited): taking its window away would delete that
+    // occurrence now and re-create it once the day opens again.
+    const hasRowOnEdge = edge != null && blocks.some((b) => b.habitId === h.id
+      && b.startsAt.getTime() >= edge.start && b.startsAt.getTime() < edge.end);
+    if (edge && edgeClosed && !hasRowOnEdge) engineHabit = withoutEdgeDay(engineHabit, edge);
 
     // An occurrence whose start has passed is history — missed or done, the app has no
     // habit-completion concept — so its day is retired instead of being re-planned at
@@ -386,10 +396,11 @@ export async function assembleScheduleInput(
     const dayWindows = engineHabit.allowedWindows;
     const ineligibilityShortfall = Math.max(0, h.perPeriod - new Set(h.eligibleDays).size);
     engineHabit.periodTargets = engineHabit.periods.map((p, i) => {
+      // A day counts as room only when at least one occurrence still fits in what is left of it
+      // inside the period (today's last minutes, late in the evening, do not).
       const capacity = dayWindows.filter(
         (w) =>
-          w.start < p.end &&
-          w.end > p.start &&
+          Math.min(w.end, p.end) - Math.max(w.start, p.start) >= h.chunkMs &&
           !consumed.some((t) => t >= w.start && t < w.end),
       ).length;
       return Math.max(0, Math.min(h.perPeriod - occurrences[i]!, capacity + ineligibilityShortfall));

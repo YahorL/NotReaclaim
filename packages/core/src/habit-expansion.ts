@@ -87,10 +87,10 @@ export function expandHabit(
 
 /**
  * The horizon ends `horizonDays` × 24 h after `now`, so its last day is only partly inside it. On
- * that day habit occurrences wait until every habit's BETTER tier there is fully inside the
- * horizon — the preferred window when a habit has one, else the schedulable hours (working hours ∪
- * category windows) of that day — instead of falling back to a worse tier merely because the
- * horizon clips the day. Before, an occurrence was first placed at 00:00 by the whole-day fallback
+ * that day habit occurrences wait until every habit's LAST tier before the whole day is fully
+ * inside the horizon — the later of its preferred window and the day's schedulable hours (working
+ * hours ∪ category windows) — instead of falling back to a worse tier merely because the horizon
+ * clips the day (or because its preferred window turns out to be booked). Before, an occurrence was first placed at 00:00 by the whole-day fallback
  * (nothing better was inside yet), then moved into working hours, then into its preferred window:
  * one calendar insert and two updates per habit per day — and a habit with no preferred window
  * kept its 00:00 slot for good (a still-valid slot is sticky). The day waits for ALL habits, not
@@ -99,8 +99,10 @@ export function expandHabit(
  *
  * With the day gone from `allowedWindows`, the period's capacity — and with it `periodTargets` —
  * no longer counts it, so no "missed" warning is raised for it. A habit whose only tier on that
- * day IS the whole day (no preferred window, no schedulable hours, e.g. a weekend) does not hold
- * the day back, and lands where it always did once the day is open.
+ * day IS the whole day (no preferred window, no schedulable hours, e.g. a weekend) holds the day
+ * back only until one occurrence fits in it, and lands where it always did. Tasks keep off the
+ * day while it is closed (assemble.ts), and a habit that already has an occurrence there keeps its
+ * window.
  */
 export interface HorizonEdgeDay {
   /** Wall-clock midnight starting the partial last day (the habit's allowed-window anchor). */
@@ -118,9 +120,13 @@ export function horizonEdgeDay(timezone: string, horizonEnd: number): HorizonEdg
 }
 
 /**
- * When `habit`'s better tier on the edge day ends (its preferred window, else the day's
- * schedulable hours in `envelope`, which must be expanded past the horizon so they are seen
- * whole); null when the habit is not eligible that day or the whole day is its only tier.
+ * When the LAST tier before the whole day of `habit` on the edge day ends — the tier it would fall
+ * back to, should a better one be booked: the later of its preferred window and that day's
+ * schedulable hours (working hours ∪ category windows, from `envelope`, which must be expanded past
+ * the horizon so they are seen whole). With neither (e.g. a weekend, no preference) the whole day
+ * is its only tier, and the day opens for it once one occurrence fits: at the day's start plus the
+ * habit's length (an earlier, few-minutes window would only report it missed). Null when the habit
+ * is not eligible that day.
  */
 export function edgeTierEnd(
   engineHabit: EngineHabit & { allowedWindows: Interval[] },
@@ -129,14 +135,17 @@ export function edgeTierEnd(
   envelope: Interval[],
 ): number | null {
   if (!engineHabit.allowedWindows.some((w) => w.start === edge.start)) return null;
+  const hours = envelope.filter((w) => w.start < edge.end && w.end > edge.start);
+  const hoursEnd = hours.length > 0 ? Math.min(Math.max(...hours.map((w) => w.end)), edge.end) : undefined;
+  let preferredEnd: number | undefined;
   if (habit.preferredStartMinute != null && habit.preferredEndMinute != null) {
     const ps = atMinuteOfDay(edge.day, habit.preferredStartMinute);
     const pe = atMinuteOfDay(edge.day, habit.preferredEndMinute);
-    if (pe > ps) return pe;
+    if (pe > ps) preferredEnd = pe;
   }
-  const hours = envelope.filter((w) => w.start < edge.end && w.end > edge.start);
-  if (hours.length === 0) return null;
-  return Math.min(Math.max(...hours.map((w) => w.end)), edge.end);
+  if (preferredEnd !== undefined) return hoursEnd !== undefined ? Math.max(preferredEnd, hoursEnd) : preferredEnd;
+  if (hoursEnd !== undefined) return hoursEnd;
+  return edge.start + engineHabit.chunkMs;
 }
 
 /** The habit without the edge day: its allowed window and any preferred window on it. */
