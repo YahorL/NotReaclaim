@@ -170,6 +170,16 @@ The independent review of `1650929..c748392` found one medium issue and several 
      - 1 (fill off, 3-day horizon) is the 3-day-horizon habit class of part A.
        - A 3-a-week habit preferring 07:00 has the last day closed until its working hours end, so the week's target puts that occurrence on today's afternoon instead. That takes 30 minutes from a dated task.
        - Possible follow-up: on a tight week (every remaining day needed), keep one occurrence back for the closed day.
+   - **Re-check fix (2026-11-30).** The fallback's second plan used to give the day back to the DATED tasks only.
+     - That let a lower-priority dated task borrow it while it was closed, and lose it to a higher-priority undated task the moment it opened. Its pieces were deleted, every day.
+       - The reviewer's layout: a 3-day horizon from Friday 08:02, with a habit preferring 22:00–22:30 that keeps Monday closed until Friday 22:30. U is undated, priority 1, 30 h. D is dated, priority 3, 10 h, due after the horizon.
+     - The second plan now gives the day back to EVERY clipped task, so priority decides exactly as without the clip.
+     - In the regression test, D had 8 deletes over Friday before; now it has 0, and D's and U's rows equal a world without the habit (no clip).
+     - Both mutants fail a test: "only dated" fails this one; "only undated" fails the "gets that day back" test.
+     - The comparison numbers above are unchanged by this fix:
+       - the clip against the same build without it: 0 / 0;
+       - against `1650929`: 3 / 6, attributed as above;
+       - my churn harness's 3-day-horizon dated configs give the same numbers before and after (it does not happen to produce the borrowing layout).
 2. **Short-horizon phantom, seed 2951** (LOW): **known limit, not fixed.**
    - Layout: a 2-day horizon, Tuesday 22:59. Two habits both prefer 23:00–24:00; h2 (30 min, priority 1) takes 23:00–23:30.
    - The week's capacity counts today's remaining 61 minutes as room for h1 (60 min), and the last day is closed until midnight, so h1 is reported missed until midnight.
@@ -188,7 +198,10 @@ The independent review of `1650929..c748392` found one medium issue and several 
    - `hasRowOnEdge`: a task re-close test.
    - Capacity rule: Sunday 23:20 on a 7-day horizon.
    - Each mutant now fails 2 tests.
-6. **Known limit, possible follow-up: "preference beats stickiness".**
+6. **Accepted limits from the final re-check.**
+   - **Undated-last can cost a different dated task time.** In rare tight worlds (2 of 3,000), a dated task now placed ahead of an undated one takes time another dated task had.
+   - **Editing the window of a habit that has a row on the last day** is now one delete plus one re-create once the new window is inside (E.3), instead of two moves.
+7. **Known limit, possible follow-up: "preference beats stickiness".**
    - An occurrence sitting outside its preferred window (e.g. pushed to working hours) moves to a newly opened day's free preferred window: 1 delete + 1 create.
    - It is a better placement, made once, and pre-existing.
 
