@@ -27,7 +27,8 @@
   - `assemble.ts`: beyond-horizon Started coverage;
   - `apply.ts`: the first loop's pinned branch, so the row is never matched, moved, swept or replaced, and its echo is skipped.
 - Started keys are never issued by assemble, so the pinned branch never releases one in practice. A plan that names one anyway gets the pinned holder's treatment: the key is released and the block created anew; the Started row's times are untouched.
-- The pinned pass (`mirrorPinnedBlocks`) still keys on the flag. An un-pinned Started row cannot move (a drag pins it again), so a steady state writes nothing to Google. This is tested through `reconcile`, poll after poll, in both modes.
+- The pinned pass (`mirrorPinnedBlocks`) uses `isPinnedRow` too (review A): a legacy un-pinned Started row that never got a Google event gets it once. A steady state writes nothing to Google; this is tested in core and through `reconcile`, poll after poll, in both modes.
+- **Drift** (`google/src/detect-drift.ts` `googleWins`) arbitrates an un-pinned Started row like a pinned one: the newer copy wins, instead of Google always winning. This keeps it consistent with the pinned pass, which may push such a row.
 - Deferred planning (`hold.ts` `isHeldMirrored`) still excludes Started rows: they keep their own (now pinned) rules.
 - The trailing task buffer is unchanged: an ended un-pinned Started row is already frozen in automatic tracking.
 
@@ -37,18 +38,25 @@
   - A Started row with `endsAt > now` is refused with 400 `RUNNING_DELETE_MESSAGE`. This covers a running block and one still ahead (the web's "running" rule).
   - The decision uses the row read under the lock, never the unlocked peek.
   - Any **past task block** (`endsAt <= now`) is removed together with its Google event and any unadopted derived event, announced, and **re-planned at once**.
+  - **The clock is read under the lock** (review B), so a block that ended while the request waited behind a replan is judged past, not running.
+  - **A past habit block:** deleted with no replan, and the web shows no dialog. That occurrence no longer consumes its day, so at the next replan the habit may be planned again in what is left of that day. This matches the weekly-count rule coming from another branch: an occurrence that happened counts, a deleted past one no longer does.
   - A future block is deleted with no replan, as before.
 - **Start:**
   - Automatic tracking:
     - A block that has begun keeps its times (`startBlockPatch(..., keepBegun)`: stamp and pin only).
+    - The **other running blocks end at the hand-over moment** (review A): the exact minute of the press, or the current second when one began within that minute. They do not end at the piece's old start, where a block begun after it used to be kept whole and both kept counting.
+    - Still applies: blocks begun under 7.5 minutes ago are removed (auto pieces, or Started ones), and a hand-placed block begun within the press's very second is left whole.
+    - **The overlap stays counted on both.** Example: Y 09:00–10:00 running, H 09:30–10:30 over it, Start on Y at 09:40. H ends at 09:40; 09:30–09:40 counts on both (70 tracked for 60 of wall time). That is the user's own overlap (two blocks ran at once); the alternative, rewriting Y's start or H's record, would drop time that was counting.
     - A Started block still running is left exactly as it is (`{pinned: true}`; `startedAt` kept); other running blocks are not touched.
+    - Start on a block that has already ENDED keeps its times and ends nothing else.
   - Manual tracking: a running **Started** block ends at the hand-over through `endRunningPieces`, with the same rules as automatic tracking: begun under 7.5 minutes ago it is removed. Un-started blocks are never touched.
 - **MCP `unpin_block`:** the text says "a started block cannot be unpinned: it is tracked work and stays where it is — to end it, use Stop in the app." It already refused Started blocks.
 
 ### Web
 - `WeekGrid`: no Unpin on a Started tile, and no × on a running tile (`runningKeys`).
 - `BlockDetailCard`: Stop for a running block; Unpin only for a pinned block that was never Started; Delete is labelled "Remove from record" for a past task block (`detail.past`).
-- `Planner`: × or Delete on a past task block opens `ConfirmDialog` ("Remove from record?"); confirming deletes the block, using the existing optimistic delete with rollback. A future block is deleted at once.
+- `Planner`: × or Delete on a past task block opens `ConfirmDialog` ("Remove from record?"); confirming deletes the block, using the existing optimistic delete with rollback. A future block, or any habit block, is deleted at once.
+- **Focus:** Cancel returns focus to the control that opened the dialog. After the removal (the opener goes with the block) focus lands on the planner grid pane (`tabIndex -1`), never `<body>`.
 - `currentOrNext`: `startNext` skips blocks of the running task.
 
 ## 3. Before deploy: count the protected rows (read-only)
@@ -69,6 +77,9 @@ The count is the number of un-pinned Started blocks still running or ahead. The 
 - **The wake-up timer is lost on a restart.** Boot re-arms Started blocks still running or ahead.
 - **A Started block dragged into the future** is "running" by the web's rule. It cannot be deleted until it has ended; Stop on it gives start + 15 minutes.
 - **A running never-Started piece (automatic tracking):** the API still deletes it; only the web hides its ×.
+- **The manual-tracking hand-over has no web control.** The web offers no Start while a Started block runs in manual tracking, so the rule is reachable through the API only.
+- **Clock skew near a block's end.** If the browser thinks a block has ended a moment before the server does, × is offered and the server answers 400. The toast then shows the server's message ("This block is running… Use Stop…").
+- **The hand-over overlap** (§2, review A): time two blocks ran at once before a Start stays counted on both.
 - **Pause after an explicit Stop:** not built. It needs a stop marker.
 - **The legacy un-pinned flag stays on old rows.** It is harmless, since planning ignores it for Started rows.
 
