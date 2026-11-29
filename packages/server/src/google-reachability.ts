@@ -35,12 +35,21 @@ export interface GoogleReachability {
 /** The default back-off: about two minutes. */
 export const GOOGLE_BACKOFF_MS = 2 * 60_000;
 
+/** While Google stays unusable for a user, it is reported again at most this often (onStill). */
+export const STILL_UNUSABLE_REPORT_MS = 60 * 60_000;
+
 export function createGoogleReachability(opts: {
   backoffMs?: number;
   onChange?: (userId: string, unreachable: boolean, cause: unknown) => void;
+  /**
+   * Google is STILL unusable for the user (no transition), reported at most once per
+   * STILL_UNUSABLE_REPORT_MS while the state lasts — so a lasting failure that is not a passing
+   * outage (a rejected client, a persistent 401) stays visible in the log (Review A, 2026-11-29).
+   */
+  onStill?: (userId: string, cause: unknown, since: number) => void;
 } = {}): GoogleReachability {
   const backoffMs = opts.backoffMs ?? GOOGLE_BACKOFF_MS;
-  const state = new Map<string, { since: number; until: number }>();
+  const state = new Map<string, { since: number; until: number; reported: number }>();
   const notify = (userId: string, unreachable: boolean, cause: unknown) => {
     try {
       opts.onChange?.(userId, unreachable, cause);
@@ -52,8 +61,20 @@ export function createGoogleReachability(opts: {
     isBackedOff: (userId, now) => (state.get(userId)?.until ?? -Infinity) > now,
     markUnusable(userId, now, cause) {
       const current = state.get(userId);
-      state.set(userId, { since: current?.since ?? now, until: now + backoffMs });
-      if (!current) notify(userId, true, cause);
+      if (!current) {
+        state.set(userId, { since: now, until: now + backoffMs, reported: now });
+        notify(userId, true, cause);
+        return;
+      }
+      current.until = now + backoffMs;
+      if (now - current.reported >= STILL_UNUSABLE_REPORT_MS) {
+        current.reported = now;
+        try {
+          opts.onStill?.(userId, cause, current.since);
+        } catch {
+          // reporting is best effort
+        }
+      }
     },
     markUsable(userId) {
       if (state.delete(userId)) notify(userId, false, undefined);
@@ -100,6 +121,10 @@ export function createReachabilityWiring(deps: {
       }
       deps.emit({ type: 'google.status', userId, unreachable });
     },
+    onStill: (userId, cause, since) => deps.log.warn(
+      { userId, since: new Date(since).toISOString(), ...(cause != null ? { cause: describeError(cause) } : {}) },
+      'Google Calendar still cannot be used: still planning without it',
+    ),
   });
   return {
     reachability,

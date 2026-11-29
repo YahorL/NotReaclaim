@@ -63,3 +63,15 @@ describe('isGoogleNoAnswer / isGoogleUnusable', () => {
     for (const [, err] of [...usable, ...unusable.slice(2)]) expect(isGoogleNoAnswer(err)).toBe(false);
   });
 });
+
+describe('only a real network failure is wrapped (Review A, 2026-11-29)', () => {
+  const client = createGoogleClient({ clientId: 'cid', clientSecret: 'secret', requestTimeoutMs: 1000 });
+  it('a fetch-time programming error (an invalid header value, a bad URL) is rethrown as it is: a bug stays loud', async () => {
+    const header = new TypeError('Headers.append: "a\\nb" is an invalid header value.');
+    vi.stubGlobal('fetch', vi.fn(async () => { throw header; }));
+    await expect(client.deleteEvent('tok', 'cal', 'evt')).rejects.toBe(header);
+    const url = new TypeError('Failed to parse URL from x', { cause: Object.assign(new TypeError('Invalid URL'), { code: 'ERR_INVALID_URL' }) });
+    vi.stubGlobal('fetch', vi.fn(async () => { throw url; }));
+    await expect(client.deleteEvent('tok', 'cal', 'evt')).rejects.toBe(url);
+  });
+});

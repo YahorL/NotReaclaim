@@ -57,3 +57,24 @@ describe('allowRetry and forget (Review B, 2026-11-29)', () => {
     expect(r.unreachableSince('u2')).toBeNull();
   });
 });
+
+describe('a lasting outage is reported again at a low rate (Review A, 2026-11-29)', () => {
+  it('while the state lasts, at most one "still" report per hour, carrying the cause; never a transition', () => {
+    const onChange = vi.fn();
+    const onStill = vi.fn();
+    const r = createGoogleReachability({ onChange, onStill });
+    const HOUR = 60 * 60_000;
+    const cause = new Error('401');
+    r.markUnusable('u1', 0, cause);
+    r.markUnusable('u1', HOUR - 1, cause);
+    expect(onStill).not.toHaveBeenCalled();
+    r.markUnusable('u1', HOUR, cause);
+    expect(onStill).toHaveBeenCalledWith('u1', cause, 0);
+    r.markUnusable('u1', HOUR + 1000, cause);
+    r.markUnusable('u1', 2 * HOUR - 1, cause);
+    expect(onStill).toHaveBeenCalledTimes(1);
+    r.markUnusable('u1', 2 * HOUR, cause);
+    expect(onStill).toHaveBeenCalledTimes(2);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+});

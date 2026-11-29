@@ -125,8 +125,13 @@ async function calendarFetch(
     body = await res.text();
   } catch (error) {
     if (signal.aborted) throw new GoogleTimeoutError(timeoutMs);
-    // fetch rejects only when no response came (network, DNS, reset): Google gave no answer.
-    throw new GoogleNetworkError(error);
+    // Node's fetch (undici) rejects a request that never got a response — refused or reset
+    // connection, DNS, TLS — with exactly TypeError("fetch failed") (the network error as its
+    // cause). Anything else it throws before sending (an invalid header value, a URL it cannot
+    // parse: other messages) is a bug of ours and is rethrown as it is, so it stays loud instead of
+    // reading as "Google unreachable" (Review A, 2026-11-29).
+    if (error instanceof TypeError && error.message === 'fetch failed') throw new GoogleNetworkError(error);
+    throw error;
   }
   if (!res.ok && !handled.includes(res.status)) {
     const { reason, domain } = googleErrorDetail(body);

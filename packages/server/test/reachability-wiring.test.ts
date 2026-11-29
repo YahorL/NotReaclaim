@@ -126,3 +126,20 @@ describe('the sync hooks', () => {
     expect(emit).toHaveBeenCalledWith({ type: 'google.status', userId: 'u1', unreachable: true });
   });
 });
+
+describe('the "still cannot be used" line', () => {
+  it('is a warn with the error class and status, at most hourly, and no status event', () => {
+    const log = { warn: vi.fn(), info: vi.fn(), error: vi.fn() };
+    const emit = vi.fn();
+    const w = createReachabilityWiring({ log, emit });
+    const err = new GoogleApiError(401, 'Invalid Credentials');
+    w.onUnusable('u1', NOW, err);
+    w.onUnusable('u1', NOW + 60 * 60_000, err);
+    expect(log.warn).toHaveBeenCalledTimes(2);
+    expect(log.warn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userId: 'u1', since: new Date(NOW).toISOString(), cause: expect.objectContaining({ name: 'GoogleApiError', status: 401 }) }),
+      expect.stringMatching(/still cannot be used/),
+    );
+    expect(emit).toHaveBeenCalledTimes(1);
+  });
+});
