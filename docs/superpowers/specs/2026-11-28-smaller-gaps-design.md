@@ -1,13 +1,123 @@
 # NotReclaim: fill short gaps with smaller task pieces ("use smaller gaps")
 
-**Status (2026-11-28): BLOCKED ON ONE OWNER QUESTION. Nothing is built.**
-Step 1 (re-validating this spec against the code as it is now, `main` at `b7fc1c2`) found that
-the decided variant C no longer meets its own stability promise under the automatic-tracking
-freeze that has since landed (§0.3). The question is in §0.5. Everything else re-validated and
-the build plan is ready (§0.4).
+**Status (2026-11-28): BUILT on `feat/smaller-gaps`, setting off by default.**
+
+**What was built.** The rest is cut into equal parts (owner decision, 2026-11-28; §0.5).
+§B below describes the result and supersedes the original variant C wherever they differ.
+§0 records the step-1 re-validation that led to the owner question.
 
 The original spec (2026-11-24, updated 2026-11-25) follows unchanged from "Original spec" on.
 Its line numbers and some of its statements about the code are stale; §0.2 lists what changed.
+
+---
+
+## B. As built (2026-11-28)
+
+### B.1 Owner decisions
+
+| Date | Decision |
+|---|---|
+| 2026-11-25 | D1–D5 of the original spec (§4.0): one global setting off by default, now-gap by tracking mode, higher priority wins, splitting across days allowed, habits never shortened. |
+| 2026-11-28 | "Build it, global setting"; "Yes, priority wins"; now-gap: Require Start ON → rule (a), OFF → rule (b) (§0.1). |
+| 2026-11-28 | **"Equal parts":** after a shortened piece, the rest of the task is split evenly, as the engine already does. Nothing changes when a piece begins or Start is pressed. "Round parts that stay" may come later as a separate change. |
+
+### B.2 The rule, in plain words
+
+Off (the default), nothing changes: the engine runs exactly the code it ran before.
+
+On, each task piece is placed earliest-first as today, with one addition. When a free gap
+comes before any gap the piece fits in whole, the piece may be shortened to fit that gap,
+under these conditions:
+- the shortened piece is never below the task's min chunk;
+- its start and its length are on the 5-minute grid;
+- it ends by the gap's end and the task's deadline;
+- it leaves a rest that can still be cut into pieces between min and max.
+
+After a shortened piece:
+- The rest is split evenly, as a fresh task of that size would be. Pieces like 37½ min are
+  possible; the even split already made 43 m 20 s pieces for a 2 h 10 m task.
+- The task's later pieces only go **later in time**.
+
+Other rules:
+- A task that cannot be cut into [min, max] pieces at all is never shortened. That covers
+  "min wins" (e.g. min = max = 60 with 90 left), an unsplit task, and a remainder below min.
+- Higher priority still wins: a higher-priority task may shorten into an earlier gap, taking
+  it from a lower-priority task.
+- Habits are never shortened.
+- **The gap that starts now:** with Require Start on (manual tracking), it takes full pieces
+  only, and the smaller pieces of a re-split rest are not placed there either. With Require
+  Start off (automatic tracking), it is treated like any other gap. A piece placed there starts
+  at the next 5-minute mark, begins within 5 minutes, and is then frozen by automatic tracking.
+
+### B.3 Why "later in time" after a shortening (added while building)
+
+- **Without the rule.** A small piece of the re-split rest could go back into an earlier gap
+  that the first, bigger piece had to skip. In manual mode that is the gap that starts now (the
+  "leak" the original §4.1 accepted). Then the task's pieces no longer ran in key (placement)
+  order.
+- **The cost of that.** Pressing Start on the earliest piece re-cut the rest, which the
+  acceptance test caught (2 updates).
+- **What the rule gives.** Key order equals time order. The rest after the earliest piece is
+  exactly what a fresh plan of that rest gives, so a piece beginning or being Started writes
+  nothing, in both modes. It also makes rule (a) literal: the gap that starts now only ever
+  holds full-size pieces.
+- **Its cost.** A rare small piece does not go back to fill an earlier gap.
+- **Nothing else measurably changed.** The 4,000-day measurement in B.5 gives the same numbers
+  as the prototype without the rule.
+
+### B.4 Keys (no renumbering, no collision)
+
+- **Setting on.** Core no longer uses the `ceil(remaining / max)` range check, because a task
+  can now have up to `floor(remaining / min)` pieces. Instead the engine numbers pieces from
+  `firstChunkIndex` and **skips** every index held by one of the task's Started rows (new
+  `FlexibleTask.skipChunkIndexes`).
+- **Why skipping.** A key is never reissued, whatever the piece count. Pressing Start on a
+  later part also renumbers nothing.
+- **What a wider bound would have cost.** Simulated over 23 early Starts on a later part, a
+  widened bound (`floor(remaining / min)` with the old "number past the highest Started key")
+  renumbered the task 20 times: 41 extra Google deletes + inserts. The skip rule renumbers 0
+  times. The 5 creates or deletes left over all 23 presses are re-cuts of the moved rest (one
+  piece more or fewer).
+- **Setting off.** The old rule is untouched.
+
+### B.5 Measured [ran]
+
+- **Off.** Identical to the baseline engine (`b7fc1c2` build). That is 80,000 runs over
+  20,000 generated inputs with pins, habits, buffers, windows, `firstChunkIndex` and odd
+  clocks, comparing flag absent, false, and with `protectNowGap` only: 0 differ. The same
+  harness flags 10,638 of the 20,000 days as different with the setting on.
+- **On, 4,000-day set (§2), automatic tracking.**
+  - Monday free time used: 55.7 % → 61.6 %.
+  - Tasks with unplaced time: 851 → 706.
+  - Mean planned finish −71 min: 38 % of tasks finish earlier, by 4 h 30 m on average;
+    7 % finish later.
+  - Pieces per task: 2.01 → 2.29.
+- **Zero-churn criterion.**
+  - Engine level: 120 seeded polled days with the freeze emulated, plus core level: 30 seeded
+    polled days through compute + apply with a counting mirror. Both show **0 writes** after
+    the first plan, hand-overs of shortened pieces included.
+  - On-time Start on the next piece, both modes: 0 writes on every seeded day.
+
+### B.6 Known limits
+
+- **Odd lengths.** After a shortened piece the rest has even, not round, lengths, so two
+  back-to-back parts can sit up to a few minutes apart (12:07½ then 12:10).
+- **Start on an off-quarter start.** Start pulls the start to the nearest quarter hour. It can
+  lengthen the block by up to 7½ minutes, and the hold rule then shrinks the later parts at the
+  press. This is pre-existing (`2026-11-28-replan-after-started-design.md` §2), not caused by
+  this setting. It is more visible now because shortened and re-split pieces start on 5-minute
+  marks.
+- **Manual mode.** A gap piece planned earlier is gone at the first replan at or after its
+  start unless it is Started first (§4.1 a). Un-started pieces keep sliding, as without the
+  setting.
+- **Early Start on a later part.** The rest re-flows (updates). It may also be re-cut into one
+  piece more or fewer, which is a single create or delete.
+- **Lower priorities.** A higher-priority task can take a gap a lower-priority one used to get
+  (D3), and can move a habit's sticky slot (H1). Habit miss counts were not measured.
+- **Google.** More, shorter events (2.29 vs 2.01 per task). Mutation-driven replans move more
+  pieces (§2: about +27–40 % updates).
+- **Placement.** The setting is per user, not per task. Per task, "Split up = off" (min = max
+  = duration) already opts a task out.
 
 ---
 
@@ -108,6 +218,9 @@ the rule; not simulated].
 
 ### 0.4 Everything else re-validated, and the build plan (applies to either cut)
 
+*As built, two points differ (§B): keys skip Started indexes instead of using a widened bound
+(§B.4), and pieces after a shortening only go later in time (§B.3).*
+
 - **Engine.**
   - New inputs `ScheduleInput.fillShortGaps?` and `protectNowGap?`, both absent = off.
   - `scheduleTask` branches to a new `placeTaskPieces`. With the flag off, the existing
@@ -165,7 +278,7 @@ the rule; not simulated].
 - **Manual mode, accepted as in §4.1.** A gap piece planned earlier is gone at the first
   replan at or after its start, unless the user Starts it first.
 
-### 0.5 Question for the owner
+### 0.5 Question for the owner — answered 2026-11-28: option 1, "Equal parts"
 
 **When a task gets a shorter piece in a gap, how should the rest of that task be cut?**
 
