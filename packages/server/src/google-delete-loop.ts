@@ -16,43 +16,27 @@ function stopsTheLoop(err: unknown): boolean {
 }
 
 /**
- * Delete each event, best effort: 404/410 = done; an answer about that one event is noted and
- * the loop goes on; an answer that Google cannot take more stops it. One warn line at the end
- * when anything is left, listing every `calendarId/eventId` left behind (ids only — no token,
- * title or address) so the owner can remove them by hand. Never throws.
+ * Delete each event, best effort: 404/410 = done; an answer about that one event is skipped and
+ * the loop goes on; an answer that Google cannot take more stops it. Returns the refs confirmed
+ * gone. Nothing is logged: every ref was recorded as a pending delete first (pending-deletes.ts),
+ * so what is left is retried by reconcile's drain. Never throws.
  */
 export async function deleteEventsBestEffort(
-  app: FastifyInstance,
   deps: Pick<AppDeps, 'google'>,
   accessToken: string,
   refs: readonly EventRef[],
-  warn: { fields: Record<string, unknown>; message: string },
-): Promise<void> {
-  const left: string[] = [];
-  let lastError: unknown;
-  for (const [i, ref] of refs.entries()) {
+): Promise<EventRef[]> {
+  const done: EventRef[] = [];
+  for (const ref of refs) {
     try {
       await deps.google.client.deleteEvent(accessToken, ref.calendarId, ref.eventId);
+      done.push(ref);
     } catch (err) {
-      if (err instanceof GoogleApiError && (err.status === 404 || err.status === 410)) continue;
-      lastError = err;
-      if (stopsTheLoop(err)) {
-        left.push(...refs.slice(i).map((r) => `${r.calendarId}/${r.eventId}`));
-        break;
-      }
-      left.push(`${ref.calendarId}/${ref.eventId}`);
+      if (err instanceof GoogleApiError && (err.status === 404 || err.status === 410)) { done.push(ref); continue; }
+      if (stopsTheLoop(err)) break;
     }
   }
-  if (left.length > 0) logLeft(app, lastError, left, warn);
-}
-
-/** The one warn line for events left behind (also used when no token could be had). */
-export function logLeft(app: FastifyInstance, err: unknown, left: readonly string[], warn: { fields: Record<string, unknown>; message: string }): void {
-  try {
-    app.log.warn({ err, ...warn.fields, left: left.length, remaining: [...left] }, warn.message);
-  } catch {
-    // logging is best effort
-  }
+  return done;
 }
 
 /**

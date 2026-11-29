@@ -111,7 +111,9 @@ export async function mirrorAppEventEdit(
 
 /**
  * Best-effort removal of a row's mirrored Google event. A row without BOTH Google ids (or no
- * row at all) returns at once — it never even looks up an access token.
+ * row at all) returns at once — it never even looks up an access token. Resolves true when there
+ * is nothing left in Google for it (no ids, removed, or 404/410); false → the caller records a
+ * pending delete once its row delete has committed (pending-deletes.ts).
  */
 export async function removeMirroredEvent(
   app: FastifyInstance,
@@ -119,14 +121,24 @@ export async function removeMirroredEvent(
   userId: string,
   row: { googleEventId: string | null; googleCalendarId: string | null } | null | undefined,
   onFailure: { fields: Record<string, unknown>; message: string },
-): Promise<void> {
+): Promise<boolean> {
   const googleEventId = row?.googleEventId;
   const googleCalendarId = row?.googleCalendarId;
-  if (!googleEventId || !googleCalendarId) return;
-  await bestEffortGoogleWrite(
+  if (!googleEventId || !googleCalendarId) return true;
+  return bestEffortGoogleWrite(
     app, deps, userId, onFailure,
-    (accessToken) => deps.google.client.deleteEvent(accessToken, googleCalendarId, googleEventId),
+    (accessToken) => deleteTolerantly(deps, accessToken, googleCalendarId, googleEventId),
   );
+}
+
+/** deleteEvent with 404/410 counted as done (as the real client does). */
+async function deleteTolerantly(deps: Pick<AppDeps, 'google'>, accessToken: string, calendarId: string, eventId: string): Promise<void> {
+  try {
+    await deps.google.client.deleteEvent(accessToken, calendarId, eventId);
+  } catch (err) {
+    if (err instanceof GoogleApiError && (err.status === 404 || err.status === 410)) return;
+    throw err;
+  }
 }
 
 /**
@@ -154,8 +166,9 @@ export function isMirrored(row: { googleEventId: string | null; googleCalendarId
 
 /**
  * removeMirroredEvent with a token fetched beforehand (see PrefetchedToken): safe to call while
- * holding the user lock. Same contract otherwise — a row without both ids returns at once, and
- * any failure, including the earlier token lookup's, is logged as a warning and swallowed.
+ * holding the user lock. Same contract otherwise — a row without both ids returns at once (true),
+ * and any failure, including the earlier token lookup's, is logged as a warning and swallowed
+ * (false: record a pending delete after the row delete).
  */
 export async function removeMirroredEventWithToken(
   app: FastifyInstance,
@@ -163,13 +176,15 @@ export async function removeMirroredEventWithToken(
   token: PrefetchedToken,
   row: { googleEventId: string | null; googleCalendarId: string | null },
   onFailure: { fields: Record<string, unknown>; message: string },
-): Promise<void> {
+): Promise<boolean> {
   const { googleEventId, googleCalendarId } = row;
-  if (!googleEventId || !googleCalendarId) return;
+  if (!googleEventId || !googleCalendarId) return true;
   try {
     if ('error' in token) throw token.error;
-    await deps.google.client.deleteEvent(token.accessToken, googleCalendarId, googleEventId);
+    await deleteTolerantly(deps, token.accessToken, googleCalendarId, googleEventId);
+    return true;
   } catch (err) {
     app.log.warn({ err, ...onFailure.fields }, onFailure.message);
+    return false;
   }
 }

@@ -11,6 +11,7 @@ import {
   createSubtaskRepository,
   createInviteCodeRepository,
   createOAuthRepository,
+  createPendingGoogleDeleteRepository,
 } from '@notreclaim/db';
 import {
   createGoogleClient,
@@ -18,7 +19,7 @@ import {
   reconcile,
   syncPrimaryCalendar,
   loadGoogleConfig,
-  rememberUnadoptedEvents,
+  eventIdFor,
 } from '@notreclaim/google';
 import { planDeferred, planLocally, type Exclusive } from '@notreclaim/core';
 import { buildApp } from './app.js';
@@ -32,6 +33,7 @@ import { createUserLock } from './user-lock.js';
 import { isGoogleConnected } from './auth/google-connection.js';
 import { createTimezoneFallbackWarner } from './timezone-warning.js';
 import { createReachabilityWiring } from './google-reachability.js';
+import { logPendingDropped, recordPendingDeletes } from './pending-deletes.js';
 
 async function main(): Promise<void> {
   const serverConfig = loadServerConfig();
@@ -60,6 +62,8 @@ async function main(): Promise<void> {
   const subtasks = createSubtaskRepository(prisma);
   const invites = createInviteCodeRepository(prisma);
   const oauth = createOAuthRepository(prisma);
+  // Google events whose row is gone but whose delete is unconfirmed: durable (pending-deletes.ts).
+  const pendingGoogleDeletes = createPendingGoogleDeleteRepository(prisma);
 
   const schedulingRepos = { settings, calendarEvents, tasks, habits, scheduledBlocks, categories };
 
@@ -79,9 +83,6 @@ async function main(): Promise<void> {
   const createdCalendars = new Map<string, { calendarId: string; at: number }>();
   // Rows Google refused to move for good, per user: planned around for a while (reconcile.ts).
   const stuckRows = new Map<string, Map<string, number>>();
-  // Events an insert may have left for rows removed while Google could not be called, per user:
-  // looked for once Google answers again (reconcile.ts, UNADOPTED_MAX_AGE_MS). In memory.
-  const unadoptedEvents = new Map<string, Map<string, number>>();
 
   // Whether each user's Google can be used (google-reachability.ts, createReachabilityWiring):
   // one warn when it cannot, one info when it answers again, a google.status event each way.
@@ -103,7 +104,9 @@ async function main(): Promise<void> {
       onTimezoneFallback: (zone) => warnTimezoneFallback(userId, zone),
       createdCalendars,
       stuckRows,
-      unadoptedEvents,
+      pendingDeletes: pendingGoogleDeletes,
+      // Called only once a replan has run, i.e. after `app` below exists.
+      onPendingDropped: (info) => logPendingDropped(app.log, userId)(info),
       onUnusable: (cause) => googleState.onUnusable(userId, now, cause),
       // Called only once a replan has run, i.e. after `app` below exists.
       onCalendarLost: (info) => app.log.warn(
@@ -120,7 +123,13 @@ async function main(): Promise<void> {
   const planDeferredBound: ReplanPath = (userId, now, onRowFailure) =>
     planDeferred(schedulingRepos, scheduledBlocks, userId, now, exclusiveFor(userId), onRowFailure,
       (zone) => warnTimezoneFallback(userId, zone),
-      (rowIds) => rememberUnadoptedEvents(unadoptedEvents, userId, rowIds, now));
+      // The derived events of unsent rows this plan removed: recorded for the drain (after the lock).
+      async (rowIds) => {
+        const calendarId = (await users.findById(userId))?.autoScheduledCalendarId;
+        if (!calendarId) return;
+        await recordPendingDeletes(app, { repos: { users, pendingGoogleDeletes } }, userId,
+          rowIds.map((id) => ({ calendarId, eventId: eventIdFor('block', id), speculative: true })), now);
+      });
   const isConnected = async (userId: string): Promise<boolean> => isGoogleConnected(await users.findById(userId));
   // The ONE replan every entry point uses (routes via buildApp AND the poll below): it is
   // serialised per user, so a second instance or a direct reconcileBound call would bypass it.
@@ -146,7 +155,7 @@ async function main(): Promise<void> {
 
   const app = buildApp({
     logger: true,
-    repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites, oauth },
+    repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites, oauth, pendingGoogleDeletes },
     google: { client, tokens },
     replan,
     withUserLock: userLock,

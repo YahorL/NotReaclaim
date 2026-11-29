@@ -9,6 +9,7 @@ import type {
   OAuthRepository, OAuthGrant, OAuthAuthCode, OAuthAccessToken, OAuthRefreshToken, TokenInput,
 } from '@notreclaim/db';
 import type { GoogleIdentity } from '@notreclaim/google';
+import type { PendingDeleteRef, PendingGoogleDelete } from '@notreclaim/db';
 import { buildApp, makeAfterMutation, type AppDeps } from '../src/app.js';
 import { loadMcpConfig, type McpConfig } from '../src/config.js';
 import type { ServiceContext } from '../src/services/context.js';
@@ -451,6 +452,59 @@ export function fakeOAuthRepo(opts: { now?: () => number } = {}) {
 }
 
 /** The public origin every MCP test app uses unless a test overrides it. */
+/**
+ * An in-memory PendingGoogleDeleteRepository with the Postgres one's semantics (unique per user +
+ * calendar + event, the first time kept, oldest first, eviction beyond `maxPerUser`). `onEnqueue`
+ * runs before each enqueue writes (a test can observe the world then, or throw to fail it).
+ */
+export function fakePendingDeleteRepo(opts: { onEnqueue?: (userId: string, refs: readonly PendingDeleteRef[]) => void | Promise<void> } = {}) {
+  let rows: PendingGoogleDelete[] = [];
+  let n = 0;
+  const oldestFirst = () => [...rows].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
+  return {
+    all: () => oldestFirst(),
+    /** `calendarId/eventId` of every entry, oldest first. */
+    ids: () => oldestFirst().map((r) => `${r.googleCalendarId}/${r.googleEventId}${r.speculative ? '?' : ''}`),
+    onEnqueue: opts.onEnqueue,
+    async enqueue(userId: string, refs: readonly PendingDeleteRef[], o: { now?: Date; maxPerUser?: number } = {}) {
+      await this.onEnqueue?.(userId, refs);
+      const createdAt = o.now ?? new Date();
+      for (const r of refs) {
+        if (rows.some((x) => x.userId === userId && x.googleCalendarId === r.calendarId && x.googleEventId === r.eventId)) continue;
+        rows.push({
+          id: `pd-${String(++n).padStart(6, '0')}`, userId, googleCalendarId: r.calendarId, googleEventId: r.eventId,
+          speculative: r.speculative ?? false, attempts: 0, createdAt,
+        });
+      }
+      if (o.maxPerUser === undefined) return { evicted: [] as PendingGoogleDelete[] };
+      const mine = oldestFirst().filter((x) => x.userId === userId);
+      const evicted = mine.slice(0, Math.max(0, mine.length - o.maxPerUser));
+      rows = rows.filter((x) => !evicted.includes(x));
+      return { evicted };
+    },
+    async listOldest(userId: string, limit: number) {
+      return oldestFirst().filter((x) => x.userId === userId).slice(0, limit).map((x) => ({ ...x }));
+    },
+    async remove(userId: string, ids: readonly string[]) {
+      rows = rows.filter((x) => !(x.userId === userId && ids.includes(x.id)));
+    },
+    async removeEvents(userId: string, calendarId: string, eventIds: readonly string[]) {
+      rows = rows.filter((x) => !(x.userId === userId && x.googleCalendarId === calendarId && eventIds.includes(x.googleEventId)));
+    },
+    async recordAttempt(userId: string, ids: readonly string[]) {
+      for (const x of rows) if (x.userId === userId && ids.includes(x.id)) x.attempts += 1;
+    },
+    async takeOlderThan(userId: string, cutoff: Date) {
+      const old = oldestFirst().filter((x) => x.userId === userId && x.createdAt < cutoff);
+      rows = rows.filter((x) => !old.includes(x));
+      return old;
+    },
+    async pendingEventIds(userId: string, calendarId: string, eventIds: readonly string[]) {
+      return new Set(rows.filter((x) => x.userId === userId && x.googleCalendarId === calendarId && eventIds.includes(x.googleEventId)).map((x) => x.googleEventId));
+    },
+  };
+}
+
 export const TEST_MCP_PUBLIC_URL = 'https://nr-mcp.t.ts.net';
 
 export interface TestAppOptions {
@@ -503,6 +557,8 @@ export interface TestAppOptions {
   logStream?: NodeJS.WritableStream;
   onTimezoneFallback?: AppDeps['onTimezoneFallback'];
   googleReachability?: AppDeps['googleReachability'];
+  /** The pending-delete list; defaults to a fresh fakePendingDeleteRepo (returned as `pendingDeletes`). */
+  pendingDeletes?: ReturnType<typeof fakePendingDeleteRepo>;
 }
 
 export function buildTestApp(opts: TestAppOptions = {}) {
@@ -522,6 +578,7 @@ export function buildTestApp(opts: TestAppOptions = {}) {
     createdAt: new Date(0), updatedAt: new Date(0),
   } as User]);
   const invites = fakeInviteRepo({ valid: new Set(opts.validInvites ?? []) });
+  const pendingDeletes = opts.pendingDeletes ?? fakePendingDeleteRepo();
   const reconcileCalls: Array<{ userId: string; now: number }> = [];
   const withUserLock = opts.withUserLock ?? createUserLock();
   // Read at exchange time, not captured at build: a helper holding only the built app can sign in as another user.
@@ -543,7 +600,7 @@ export function buildTestApp(opts: TestAppOptions = {}) {
   events.subscribe((e) => emitted.push(e));
 
   const deps: AppDeps = {
-    repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites, oauth },
+    repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites, oauth, pendingGoogleDeletes: pendingDeletes },
     google: {
       client: {
         getConsentUrl: () => 'https://consent.example/auth',
@@ -587,7 +644,7 @@ export function buildTestApp(opts: TestAppOptions = {}) {
 
   return {
     app, deps, settings, tasks, habits, scheduledBlocks, calendarEvents, categories, users, invites, reconcileCalls, emitted, events, withUserLock,
-    identityCalls, setIdentity, FIXED_NOW, oauth,
+    identityCalls, setIdentity, FIXED_NOW, oauth, pendingDeletes,
   };
 }
 

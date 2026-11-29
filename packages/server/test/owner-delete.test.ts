@@ -9,8 +9,10 @@ import { buildTestApp, tokenFor, type TestAppOptions } from './fakes.js';
  * decision 2026-11-27 "Remove upcoming, keep past"): past events stay as a record. The rows are
  * read and the task/habit deleted (cascading to its rows) under the per-user lock, so no replan
  * can mirror a new block of it in between; the Google deletions run after the lock is released.
- * Best effort: 404/410 = already gone; the first other failure stops the loop with one warn line
- * saying how many were left behind; the route answers 204 either way.
+ * Best effort: every event is first recorded as a pending delete (after the delete committed);
+ * 404/410 = already gone; each confirmed one is forgotten, the first failure that says Google
+ * cannot take more stops the loop and the rest stay recorded for reconcile's drain (spec
+ * 2026-11-30, pending Google deletes — no "left behind" warn line any more); 204 either way.
  */
 
 const T = (iso: string) => new Date(iso);
@@ -126,6 +128,7 @@ describe('DELETE /tasks/:id removes the Google events of its upcoming and in-pro
     ]);
     expect(await h.rowIds()).toEqual(['other']);
     expect(warn).not.toHaveBeenCalled();
+    expect(h.pendingDeletes.ids()).toEqual([]); // recorded, then forgotten once Google confirmed
     expect(h.emitted).toContainEqual({ type: 'task.changed', userId: 'u1', taskId: 't1', action: 'deleted' });
     expect(h.reconcileCalls).toHaveLength(1);
   });
@@ -164,23 +167,21 @@ describe('DELETE /tasks/:id removes the Google events of its upcoming and in-pro
     ['a 429', new GoogleApiError(429, 'rate limited')],
     ['a 403 usage limit', new GoogleApiError(403, 'rate limited', 'userRateLimitExceeded', 'usageLimits')],
     ['no answer at all', new TypeError('fetch failed')],
-  ])('%s stops the loop: one warn line listing every event left (ids only), the task is still deleted, 204', async (_name, failure) => {
+  ])('%s stops the loop: every event left stays recorded as a pending delete (no warn line), the task is still deleted, 204', async (_name, failure) => {
     const h = harness({ tasks: [task()], blocks: seededBlocks(), onDelete: (id) => { if (id === 'g-up') throw failure; } });
     const warn = await captureWarn(h);
     const res = await h.send('DELETE', '/tasks/t1');
     expect(res.statusCode).toBe(204);
     expect(h.trace.filter((t) => t.startsWith('google'))).toEqual(['google.deleteEvent cal-auto/g-up | lockHeld=0']); // g-running skipped
-    expect(warn.mock.calls).toEqual([[
-      { err: failure, userId: 'u1', taskId: 't1', left: 2, remaining: ['cal-auto/g-up', 'cal-auto/g-running'] },
-      'google write-back failed: events of a deleted task or habit not removed remotely',
-    ]]);
+    expect(warn).not.toHaveBeenCalled();
+    expect(h.pendingDeletes.ids()).toEqual(['cal-auto/g-up', 'cal-auto/g-running']);
     expect(await h.rowIds()).toEqual(['other']);
   });
 
   it.each([
     ['a 403 about that event', new GoogleApiError(403, 'forbidden', 'forbiddenForNonOrganizer', 'calendar')],
     ['a 400', new GoogleApiError(400, 'bad request')],
-  ])('%s is about that one event: the loop goes on; the warn line lists only it', async (_name, failure) => {
+  ])('%s is about that one event: the loop goes on; only it stays recorded (the drain drops it with one line)', async (_name, failure) => {
     const h = harness({ tasks: [task()], blocks: seededBlocks(), onDelete: (id) => { if (id === 'g-up') throw failure; } });
     const warn = await captureWarn(h);
     expect((await h.send('DELETE', '/tasks/t1')).statusCode).toBe(204);
@@ -188,10 +189,8 @@ describe('DELETE /tasks/:id removes the Google events of its upcoming and in-pro
       'google.deleteEvent cal-auto/g-up | lockHeld=0',
       'google.deleteEvent cal-auto/g-running | lockHeld=0',
     ]);
-    expect(warn.mock.calls).toEqual([[
-      { err: failure, userId: 'u1', taskId: 't1', left: 1, remaining: ['cal-auto/g-up'] },
-      'google write-back failed: events of a deleted task or habit not removed remotely',
-    ]]);
+    expect(warn).not.toHaveBeenCalled();
+    expect(h.pendingDeletes.ids()).toEqual(['cal-auto/g-up']);
   });
 
   it('the reply does not wait for Google: 204 while the deletes are still pending; the loop then runs to completion', async () => {
@@ -212,17 +211,15 @@ describe('DELETE /tasks/:id removes the Google events of its upcoming and in-pro
     ]);
   });
 
-  it('a failed token lookup (even "not connected": the rows carry Google ids) is one warn line with the count left', async () => {
+  it('a failed token lookup (even "not connected": the rows carry Google ids) leaves both recorded, no Google call, no warn line', async () => {
     const notConnected = new GoogleNotConnectedError('u1');
     const h = harness({ tasks: [task()], blocks: seededBlocks(), getAccessToken: async () => { throw notConnected; } });
     const warn = await captureWarn(h);
     const res = await h.send('DELETE', '/tasks/t1');
     expect(res.statusCode).toBe(204);
     expect(h.trace).toEqual(['tasks.delete t1']);
-    expect(warn.mock.calls).toEqual([[
-      { err: notConnected, userId: 'u1', taskId: 't1', left: 2, remaining: ['cal-auto/g-up', 'cal-auto/g-running'] },
-      'google write-back failed: events of a deleted task or habit not removed remotely',
-    ]]);
+    expect(warn).not.toHaveBeenCalled();
+    expect(h.pendingDeletes.ids()).toEqual(['cal-auto/g-up', 'cal-auto/g-running']);
   });
 
   it('waits for a replan holding the lock, and includes the block that replan mirrored meanwhile', async () => {
@@ -293,15 +290,13 @@ describe('DELETE /habits/:id removes the Google events of its upcoming and in-pr
     expect(h.reconcileCalls).toHaveLength(1);
   });
 
-  it('a Google failure warns with the habit id and the count left; 204', async () => {
+  it('a Google failure leaves the events recorded as pending deletes; 204', async () => {
     const failure = new GoogleApiError(500, 'backend error');
     const h = harness({ habits: [habit()], blocks: seededBlocks({ taskId: null, habitId: 'h1' }), onDelete: () => { throw failure; } });
     const warn = await captureWarn(h);
     expect((await h.send('DELETE', '/habits/h1')).statusCode).toBe(204);
-    expect(warn.mock.calls).toEqual([[
-      { err: failure, userId: 'u1', habitId: 'h1', left: 2, remaining: ['cal-auto/g-up', 'cal-auto/g-running'] },
-      'google write-back failed: events of a deleted task or habit not removed remotely',
-    ]]);
+    expect(warn).not.toHaveBeenCalled();
+    expect(h.pendingDeletes.ids()).toEqual(['cal-auto/g-up', 'cal-auto/g-running']);
   });
 });
 

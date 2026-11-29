@@ -569,6 +569,30 @@ describe('rows with no event id removed while Google could not be called are rep
     expect(r.unadoptedLeft).toEqual(['N']);
   });
 
+  it('planDeferred tells onUnadoptedLeft AFTER the lock is released (the delete committed) and awaits it; a failed delete tells nothing', async () => {
+    const w = world({ rows: [unsent('N', 'n')], tasks: [task('n', 3, 60, { status: 'completed' })] });
+    w.s.clock.now = at('08:10');
+    let locked = false;
+    const exclusive = async <T>(fn: () => Promise<T>) => { locked = true; try { return await fn(); } finally { locked = false; } };
+    const told: Array<{ ids: string[]; locked: boolean; rowGone: boolean }> = [];
+    let settled = false;
+    await planDeferred(w.repos, w.s, 'u1', at('08:10'), exclusive, undefined, undefined, async (ids) => {
+      told.push({ ids, locked, rowGone: !w.s.rows().some((r) => r.id === 'N') });
+      await Promise.resolve();
+      settled = true;
+    });
+    expect(told).toEqual([{ ids: ['N'], locked: false, rowGone: true }]);
+    expect(settled).toBe(true);
+
+    // The row delete fails (a crash between the two steps): nothing is told.
+    const w2 = world({ rows: [unsent('N', 'n')], tasks: [task('n', 3, 60, { status: 'completed' })] });
+    w2.s.clock.now = at('08:10');
+    w2.s.delete = async () => { throw new Error('crash'); };
+    const told2: string[][] = [];
+    await expect(planDeferred(w2.repos, w2.s, 'u1', at('08:10'), undefined, undefined, undefined, (ids) => { told2.push(ids); })).rejects.toThrow('crash');
+    expect(told2).toEqual([]);
+  });
+
   it('online with Google answering: the derived event is looked for at once (deleteUnmirrored), nothing reported', async () => {
     const w = world({ rows: [unsent('N', 'n')], tasks: [task('n', 3, 60, { status: 'completed' })] });
     const g = google();

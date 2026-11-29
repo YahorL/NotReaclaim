@@ -9,9 +9,10 @@ import { buildTestApp, tokenFor, type TestAppOptions } from './fakes.js';
  * removed before that — by DELETE /schedule/:id, an unpin that removes it, the short-piece removal
  * of Start next or of completing its task, or deleting its task or habit — nothing references the
  * event any more and it stays in Google, so the block shows twice once it is planned again. Every
- * such server path now asks Google, after the lock, to delete the derived id of each removed row
- * that held no id and had not ended: best effort, 404/410 = nothing there, no call at all for a
- * user without Google or without a NotReclaim calendar yet.
+ * such server path now records, after the lock, the derived id of each removed row that held no id
+ * and had not ended as a speculative pending delete (spec 2026-11-30), then asks Google once: 404/410
+ * = nothing there (forgotten); anything else stays recorded for reconcile's drain. Nothing at all
+ * for a user without Google or without a NotReclaim calendar yet.
  */
 
 const T = (iso: string) => new Date(iso);
@@ -67,11 +68,15 @@ function harness(opts: TestAppOptions = {}) {
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('removing a block row that holds no Google id also removes its row-derived event', () => {
-  it('DELETE /schedule/:id of a future row with no id: the derived event is deleted in the NotReclaim calendar', async () => {
+  it('DELETE /schedule/:id of a future row with no id: the derived event is deleted in the NotReclaim calendar (recorded, then forgotten)', async () => {
+    const recorded: string[] = [];
     const h = harness({ blocks: [block()] });
+    h.pendingDeletes.onEnqueue = (_u, refs) => { recorded.push(...refs.map((r) => `${r.calendarId}/${r.eventId}${r.speculative ? '?' : ''}`)); };
     expect((await h.send('DELETE', '/schedule/b1')).statusCode).toBe(204);
     expect(h.deleted).toEqual([['cal-auto', eventIdFor('block', 'b1')]]);
     expect(await h.scheduledBlocks.findById('u1', 'b1')).toBeNull();
+    expect(recorded).toEqual([`cal-auto/${eventIdFor('block', 'b1')}?`]);
+    expect(h.pendingDeletes.ids()).toEqual([]);
   });
 
   it('a user without Google (even one who still has a calendar id from an earlier link): no token lookup, no call, no warn line', async () => {
@@ -82,6 +87,7 @@ describe('removing a block row that holds no Google id also removes its row-deri
     expect(h.tokenLookups()).toBe(0);
     expect(h.deleted).toEqual([]);
     expect(warn).not.toHaveBeenCalled();
+    expect(h.pendingDeletes.ids()).toEqual([]); // nothing recorded: nothing could ever drain it
   });
 
   it('a connected user with no NotReclaim calendar yet (nothing can have been inserted): no call', async () => {
@@ -106,21 +112,15 @@ describe('removing a block row that holds no Google id also removes its row-deri
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it('a token lookup that says "not connected" is silent; any other failure is one warn line', async () => {
-    const quiet = harness({ blocks: [block()], getAccessToken: async () => { throw new GoogleNotConnectedError('u1'); } });
-    await quiet.app.ready();
-    const quietWarn = vi.spyOn(quiet.app.log, 'warn');
-    await quiet.send('DELETE', '/schedule/b1');
-    expect(quietWarn).not.toHaveBeenCalled();
-
-    const down = new Error('token endpoint down');
-    const loud = harness({ blocks: [block()], getAccessToken: async () => { throw down; } });
-    await loud.app.ready();
-    const loudWarn = vi.spyOn(loud.app.log, 'warn');
-    expect((await loud.send('DELETE', '/schedule/b1')).statusCode).toBe(204);
-    expect(loudWarn.mock.calls).toEqual([[
-      { err: down, userId: 'u1', left: 1, remaining: [`cal-auto/${eventIdFor('block', 'b1')}`] }, 'google write-back failed: possible event of a removed unmirrored block not removed remotely',
-    ]]);
+  it('a failed token lookup ("not connected" or any other) is silent: the derived id stays recorded for the drain', async () => {
+    for (const failure of [new GoogleNotConnectedError('u1'), new Error('token endpoint down')]) {
+      const h = harness({ blocks: [block()], getAccessToken: async () => { throw failure; } });
+      await h.app.ready();
+      const warn = vi.spyOn(h.app.log, 'warn');
+      expect((await h.send('DELETE', '/schedule/b1')).statusCode).toBe(204);
+      expect(warn).not.toHaveBeenCalled();
+      expect(h.pendingDeletes.ids()).toEqual([`cal-auto/${eventIdFor('block', 'b1')}?`]);
+    }
   });
 
   it('a mirrored row is unchanged: its stored event is deleted, no derived call', async () => {
@@ -166,7 +166,7 @@ describe('removing a block row that holds no Google id also removes its row-deri
     expect(finished).toBe(1); // the clean-up still ran to the end
   });
 
-  it('a broken Google connection (flagged) is silent: no token lookup, no call, no warn line', async () => {
+  it('a broken Google connection (flagged): no token lookup, no call, no warn line — recorded for after the reconnect', async () => {
     const h = harness({ blocks: [block()], users: [connected({ googleAuthBrokenAt: new Date(0) })] });
     await h.app.ready();
     const warn = vi.spyOn(h.app.log, 'warn');
@@ -174,21 +174,18 @@ describe('removing a block row that holds no Google id also removes its row-deri
     expect(h.tokenLookups()).toBe(0);
     expect(h.deleted).toEqual([]);
     expect(warn).not.toHaveBeenCalled();
+    expect(h.pendingDeletes.ids()).toEqual([`cal-auto/${eventIdFor('block', 'b1')}?`]);
   });
 
-  it('a token lookup that finds the grant revoked is silent; another auth failure stays loud', async () => {
-    const quiet = harness({ blocks: [block()], getAccessToken: async () => { throw new GoogleGrantRevokedError(); } });
-    await quiet.app.ready();
-    const quietWarn = vi.spyOn(quiet.app.log, 'warn');
-    await quiet.send('DELETE', '/schedule/b1');
-    expect(quietWarn).not.toHaveBeenCalled();
-
-    const outage = new GoogleAuthError('token endpoint down');
-    const loud = harness({ blocks: [block()], getAccessToken: async () => { throw outage; } });
-    await loud.app.ready();
-    const loudWarn = vi.spyOn(loud.app.log, 'warn');
-    await loud.send('DELETE', '/schedule/b1');
-    expect(loudWarn).toHaveBeenCalledTimes(1);
+  it('a token lookup that finds the grant revoked, or another auth failure: silent, recorded', async () => {
+    for (const failure of [new GoogleGrantRevokedError(), new GoogleAuthError('token endpoint down')]) {
+      const h = harness({ blocks: [block()], getAccessToken: async () => { throw failure; } });
+      await h.app.ready();
+      const warn = vi.spyOn(h.app.log, 'warn');
+      await h.send('DELETE', '/schedule/b1');
+      expect(warn).not.toHaveBeenCalled();
+      expect(h.pendingDeletes.ids()).toEqual([`cal-auto/${eventIdFor('block', 'b1')}?`]);
+    }
   });
 
   it('PATCH unpin that removes a hand-placed, not begun block with no id: the derived event goes too', async () => {

@@ -2,7 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { QUARTER_HOUR_MS, stopBlockEndMs } from '@notreclaim/core';
 import { NotFoundError, type ScheduledBlock } from '@notreclaim/db';
 import type { AppDeps } from './app.js';
-import { isMirrored, removeMirroredEventWithToken, type PrefetchedToken } from './google-writeback.js';
+import { isMirrored, type PrefetchedToken } from './google-writeback.js';
+import { removeBlockAndEvent } from './block-removal.js';
 
 /**
  * A running piece ended less than half a quarter hour after its start is DELETED instead of
@@ -140,16 +141,11 @@ export async function endRunningPieces(
       }
       continue;
     }
-    if (token) {
-      await removeMirroredEventWithToken(app, deps, token, b, {
-        fields: { blockId: b.id }, message: 'google write-back failed: ended piece event not removed remotely',
-      });
-    }
-    try {
-      await deps.repos.scheduledBlocks.delete(userId, b.id);
-    } catch (err) {
-      if (!(err instanceof NotFoundError)) throw err; // gone meanwhile (a cascade or drift): already done
-    }
+    // Gone meanwhile (a cascade or drift) counts as done; an event not confirmed removed is
+    // recorded as a pending delete after the row delete (block-removal.ts).
+    await removeBlockAndEvent(app, deps, userId, b, token, {
+      fields: { blockId: b.id }, message: 'google write-back failed: ended piece event not removed remotely',
+    });
     removed?.push(b);
   }
   return plan.length;

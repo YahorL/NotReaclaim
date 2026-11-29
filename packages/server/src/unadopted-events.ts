@@ -1,14 +1,17 @@
 import type { FastifyInstance } from 'fastify';
-import type { ScheduledBlock } from '@notreclaim/db';
-import { GoogleGrantRevokedError, GoogleNotConnectedError, eventIdFor } from '@notreclaim/google';
+import type { PendingDeleteRef, ScheduledBlock } from '@notreclaim/db';
+import { eventIdFor } from '@notreclaim/google';
 import type { AppDeps } from './app.js';
 import { isGoogleConnected } from './auth/google-connection.js';
-import { isMirrored, prefetchAccessToken } from './google-writeback.js';
-import { deleteEventsBestEffort, logLeft, runDetached } from './google-delete-loop.js';
+import { isMirrored } from './google-writeback.js';
+import { runDetached } from './google-delete-loop.js';
+import { deleteRecordedEvents, recordPendingDeletes } from './pending-deletes.js';
+
+type Deps = Pick<AppDeps, 'google' | 'now'> & { repos: Pick<AppDeps['repos'], 'users' | 'pendingGoogleDeletes'> };
 
 /**
- * After block rows were removed (call it AFTER the user lock is released): delete the event a
- * lost insert may have left for each removed row that held NO Google id and had not ended.
+ * The events a lost insert may have left for removed rows that held NO Google id and had not
+ * ended, as speculative pending deletes on the user's NotReclaim calendar.
  *
  * Every block insert carries the id derived from its row (eventIdFor). When the insert landed but
  * its reply or the id write was lost, the row holds no id until a later cycle adopts the event
@@ -16,37 +19,36 @@ import { deleteEventsBestEffort, logLeft, runDetached } from './google-delete-lo
  * (drift and apply only walk rows) — and the block shows twice once it is planned again.
  *
  * - Only the removed row itself could ever have used that id (ids are per row; a row only inserts
- *   its own), so no live row's event is ever deleted here.
+ *   its own), so no live row's event is ever deleted for it.
  * - Bound: rows that end after `now`. Past rows are history; the manual-mode sweep removes only
- *   ended rows, so it never makes this call. Normally a connected user's rows hold their id, so
- *   this is one call per removed row at most, and Google usually answers 404 (= done).
- * - No call at all for a user without Google or without a NotReclaim calendar yet (nothing can
- *   have been inserted), or whose connection is already flagged broken; a "not connected" or
- *   "grant revoked" token answer is silent too — the event is usually not there, and the broken
- *   connection is already surfaced. Any other failure stays loud.
- * - Best effort (google-delete-loop.ts): 404/410 = done, an answer about one event goes on, one
- *   that Google cannot take more stops; one warn line lists the ids left.
+ *   ended rows.
+ * - None for a user without Google or without a NotReclaim calendar yet (nothing can have been
+ *   inserted). A broken grant still gets them: they are drained after reconnecting.
  */
-export async function removeUnadoptedEvents(
-  app: FastifyInstance,
-  deps: Pick<AppDeps, 'google' | 'now'> & { repos: Pick<AppDeps['repos'], 'users'> },
-  userId: string,
-  removed: readonly ScheduledBlock[],
-  now: number,
-): Promise<void> {
+export async function unadoptedRefs(
+  deps: { repos: Pick<AppDeps['repos'], 'users'> }, userId: string, removed: readonly ScheduledBlock[], now: number,
+): Promise<PendingDeleteRef[]> {
   const rows = removed.filter((b) => !isMirrored(b) && b.endsAt.getTime() > now);
-  if (rows.length === 0) return;
+  if (rows.length === 0) return [];
   const user = await deps.repos.users.findById(userId);
   const calendarId = user?.autoScheduledCalendarId;
-  if (!isGoogleConnected(user) || !calendarId || user?.googleAuthBrokenAt != null) return;
-  const warn = { fields: { userId }, message: 'google write-back failed: possible event of a removed unmirrored block not removed remotely' };
-  const refs = rows.map((row) => ({ calendarId, eventId: eventIdFor('block', row.id) }));
-  const token = await prefetchAccessToken(deps, userId);
-  if ('error' in token) {
-    if (!(token.error instanceof GoogleNotConnectedError) && !(token.error instanceof GoogleGrantRevokedError)) logLeft(app, token.error, refs.map((r) => `${r.calendarId}/${r.eventId}`), warn);
-    return;
-  }
-  await deleteEventsBestEffort(app, deps, token.accessToken, refs, warn);
+  if (!isGoogleConnected(user) || !calendarId) return [];
+  return rows.map((row) => ({ calendarId, eventId: eventIdFor('block', row.id), speculative: true }));
+}
+
+/**
+ * After block rows were removed (call it AFTER the user lock is released, the rows' delete
+ * committed): record the events a lost insert may have left (unadoptedRefs), then try them once
+ * (pending-deletes.ts deleteRecordedEvents: usually 404 = done). What is left waits for
+ * reconcile's drain; nothing is logged per call.
+ */
+export async function removeUnadoptedEvents(
+  app: FastifyInstance, deps: Deps, userId: string, removed: readonly ScheduledBlock[], now: number,
+): Promise<void> {
+  const refs = await unadoptedRefs(deps, userId, removed, now);
+  if (refs.length === 0) return;
+  await recordPendingDeletes(app, deps, userId, refs, deps.now());
+  await deleteRecordedEvents(deps, userId, refs);
 }
 
 /**
@@ -57,7 +59,7 @@ export async function removeUnadoptedEvents(
  */
 export function removeUnadoptedEventsDetached(
   app: FastifyInstance,
-  deps: Pick<AppDeps, 'google' | 'now'> & { repos: Pick<AppDeps['repos'], 'users'> },
+  deps: Deps,
   userId: string,
   removed: readonly ScheduledBlock[],
   now: number,

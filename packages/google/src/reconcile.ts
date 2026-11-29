@@ -19,6 +19,7 @@ import { toGoogleEventWrite } from './writeback.js';
 import { GoogleApiError, GoogleGrantRevokedError, GoogleTimeoutError, SyncTokenExpiredError, isGoogleNoAnswer, isGoogleUnusable, isGoogleUsageLimit } from './errors.js';
 import { eventIdFor } from './event-ids.js';
 import { insertOrAdopt } from './insert-or-adopt.js';
+import { drainPendingDeletes, recordPendingDeletes, type OnPendingDropped, type PendingDeleteStore } from './pending-deletes.js';
 
 /**
  * A Google error that belongs to the one event being written, so apply may skip that row and
@@ -81,8 +82,14 @@ export interface ReconcileDeps {
    * range and back on every cycle. In memory (server.ts passes one map); absent → no memory.
    */
   stuckRows?: Map<string, Map<string, number>>;
-  /** See UNADOPTED_MAX_AGE_MS: per user, row id → when it was recorded. In memory; absent → not tracked. */
-  unadoptedEvents?: Map<string, Map<string, number>>;
+  /**
+   * The durable pending Google deletes (pending-deletes.ts): drained on every healthy cycle
+   * (outside the lock), and given the derived ids of rows with no event id that a replan removed
+   * while Google could not be called. Absent → neither.
+   */
+  pendingDeletes?: PendingDeleteStore;
+  /** Told when pending deletes are dropped unconfirmed (age, bound or a definite refusal), ids only. */
+  onPendingDropped?: OnPendingDropped;
   /**
    * Told when Google could not be used for this replan (see isGoogleUnusable) and the plan was
    * made without it, with the cause. Never for a broken connection (revoked grant): that result
@@ -92,29 +99,20 @@ export interface ReconcileDeps {
 }
 
 /**
- * The derived event ids (by row) of rows with NO stored event id that a replan removed while Google
- * could not be called: an insert under that id may have landed (its answer lost) before the
- * outage, and nothing else would ever remove it. Removed on the next healthy cycle (404/410 = done);
- * an entry older than UNADOPTED_MAX_AGE_MS is dropped; at most UNADOPTED_MAX_PER_USER per user
- * (oldest dropped first). In memory: a restart forgets them.
+ * The derived event ids of rows with NO stored event id that a replan removed while Google could
+ * not be called (ApplyOutcome.unadoptedLeft): an insert under that id may have landed (its answer
+ * lost) before the outage, and nothing else would ever remove it. Recorded as speculative pending
+ * deletes on the user's NotReclaim calendar — after apply returned, i.e. after the rows' delete
+ * committed. No calendar → nothing can have been inserted.
  */
-export const UNADOPTED_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
-export const UNADOPTED_MAX_PER_USER = 500;
-/** At most this many of those deletes per healthy cycle (oldest first): nearly all answer 404. */
-export const UNADOPTED_FLUSH_PER_CYCLE = 25;
-
-/** Record rows whose derived events must be looked for (see above), bounded per user. */
-export function rememberUnadoptedEvents(
-  store: Map<string, Map<string, number>> | undefined, userId: string, rowIds: string[], now: number,
-): void {
-  if (!store || rowIds.length === 0) return;
-  const memory = store.get(userId) ?? new Map<string, number>();
-  for (const id of rowIds) if (!memory.has(id)) memory.set(id, now);
-  while (memory.size > UNADOPTED_MAX_PER_USER) memory.delete(memory.keys().next().value as string);
-  store.set(userId, memory);
+async function recordUnadopted(deps: ReconcileDeps, userId: string, rowIds: string[], calendarId: string | null | undefined, now: number) {
+  if (!deps.pendingDeletes || !calendarId || rowIds.length === 0) return;
+  await recordPendingDeletes(
+    deps.pendingDeletes, userId,
+    rowIds.map((id) => ({ calendarId, eventId: eventIdFor('block', id), speculative: true })),
+    now, deps.onPendingDropped,
+  );
 }
-const rememberUnadopted = (deps: ReconcileDeps, userId: string, rowIds: string[], now: number) =>
-  rememberUnadoptedEvents(deps.unadoptedEvents, userId, rowIds, now);
 
 /** How long a row whose move Google refused for good is held in place before it is tried again. */
 export const STUCK_HOLD_MS = 30 * 60_000;
@@ -186,7 +184,7 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
   const exclusive = deps.exclusive ?? ((fn) => fn());
   // `cause` null: the connection is broken (revoked grant) — not an outage, so never reported
   // as one (onUnusable); flagged googleBroken instead.
-  const deferred = async (cause: unknown): Promise<ReconcileResult> => {
+  const deferred = async (cause: unknown, calendarId: string | null | undefined): Promise<ReconcileResult> => {
     if (cause != null) {
       try {
         deps.onUnusable?.(cause);
@@ -202,13 +200,14 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
         apply: { onRowFailure: deps.onRowFailure }, onTimezoneFallback: deps.onTimezoneFallback, deferred: true,
       });
     });
-    rememberUnadopted(deps, userId, result.unadoptedLeft, now);
+    await recordUnadopted(deps, userId, result.unadoptedLeft, calendarId, now);
     const counts = result.counts;
     return { ...counts, pinned: 0, removed: 0, googleDeferred: true, ...(cause == null ? { googleBroken: true as const } : {}) };
   };
 
   // A broken connection (revoked grant) waits for the user to reconnect: no refresh attempt.
-  if ((await deps.users.findById(userId))?.googleAuthBrokenAt != null) return deferred(null);
+  const user = await deps.users.findById(userId);
+  if (user?.googleAuthBrokenAt != null) return deferred(null, user.autoScheduledCalendarId);
 
   let online: Awaited<ReturnType<typeof prepare>>;
   try {
@@ -216,7 +215,9 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
   } catch (err) {
     if (!isGoogleUnusable(err)) throw err;
     // A revoked grant (the token service has just flagged the connection broken) is no outage.
-    return deferred(err instanceof GoogleGrantRevokedError ? null : err);
+    // The calendar as stored now (a recovery inside prepare may have cleared it: then nothing).
+    const calendarId = (await deps.users.findById(userId))?.autoScheduledCalendarId;
+    return deferred(err instanceof GoogleGrantRevokedError ? null : err, calendarId);
   }
   return applyOnline(deps, userId, now, exclusive, online);
 }
@@ -302,26 +303,11 @@ async function applyOnline(
   // between them and be overwritten, swept, or pushed stale to Google. They also share ONE
   // settings read taken inside it: the tracking mode decides which rows are frozen, and a
   // PUT /settings landing during drift or the lock wait must not give them different modes.
-  // Events an insert may have left for rows removed while Google could not be called (see
-  // UNADOPTED_MAX_AGE_MS): Google answers now, so look for them. Best effort, outside the lock (their
-  // rows are gone: nothing else references those ids). Google unusable again → keep the rest.
-  const pending = deps.unadoptedEvents?.get(userId);
-  if (pending) {
-    let calls = 0;
-    for (const [rowId, at] of [...pending]) {
-      if (now - at > UNADOPTED_MAX_AGE_MS) { pending.delete(rowId); continue; }
-      if (calls >= UNADOPTED_FLUSH_PER_CYCLE) break; // the rest next cycle (Map order: oldest first)
-      calls += 1;
-      try {
-        await deps.client.deleteEvent(accessToken, calendarId, eventIdFor('block', rowId)); // 404/410 = done
-        pending.delete(rowId);
-      } catch (err) {
-        if (isGoogleUnusable(err)) break;
-        // Any other definite answer (a 4xx refusal) will not change: drop it rather than retry for days.
-        if (err instanceof GoogleApiError && err.status >= 400 && err.status < 500) pending.delete(rowId);
-      }
-    }
-    if (pending.size === 0) deps.unadoptedEvents!.delete(userId);
+  // Google answers now: delete the events whose rows were removed while it could not be called
+  // (pending-deletes.ts; bounded per cycle, oldest first, Google unusable again → keep the rest).
+  // Outside the lock: their rows are gone, and nothing else references those ids.
+  if (deps.pendingDeletes) {
+    await drainPendingDeletes({ client: deps.client, pendingDeletes: deps.pendingDeletes, onPendingDropped: deps.onPendingDropped }, userId, accessToken, now);
   }
 
   // Rows Google refused for good in an earlier replan, still held (see ReconcileDeps.stuckRows).
@@ -342,7 +328,7 @@ async function applyOnline(
       ...(remembered && remembered.size > 0 ? { holdFirst: new Set(remembered.keys()) } : {}),
     });
   });
-  rememberUnadopted(deps, userId, result.unadoptedLeft, now);
+  await recordUnadopted(deps, userId, result.unadoptedLeft, calendarId, now);
   if (deps.stuckRows && result.refusedDefinitely.size > 0) {
     const memory = deps.stuckRows.get(userId) ?? new Map<string, number>();
     for (const id of result.refusedDefinitely) if (!memory.has(id)) memory.set(id, now + STUCK_HOLD_MS);

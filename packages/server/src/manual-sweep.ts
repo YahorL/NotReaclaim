@@ -3,6 +3,7 @@ import { isDiscardableUnstarted } from '@notreclaim/core';
 import { NotFoundError } from '@notreclaim/db';
 import type { AppDeps } from './app.js';
 import { isMirrored, prefetchAccessToken, removeMirroredEventWithToken, type PrefetchedToken } from './google-writeback.js';
+import { recordPendingDeletes } from './pending-deletes.js';
 
 /**
  * Manual mode: delete the user's past task blocks that were never started — except history kept
@@ -51,9 +52,12 @@ export async function discardUnstartedPastBlocks(
       // and per row, same as DELETE /schedule/:id — a Google failure never fails the GET.
       // (No token here means no row of this sweep is mirrored: checked above.)
       if (token) {
-        await removeMirroredEventWithToken(app, deps, token, b, {
+        const gone = await removeMirroredEventWithToken(app, deps, token, b, {
           fields: { blockId: b.id }, message: 'google write-back failed: discarded block event not removed remotely',
         });
+        // Not confirmed removed: recorded for reconcile's drain (pending-deletes.ts) — the row
+        // delete above has committed.
+        if (!gone) await recordPendingDeletes(app, deps, userId, [{ calendarId: b.googleCalendarId!, eventId: b.googleEventId! }], deps.now());
       }
     }
     return discarded;

@@ -1,10 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import type { Habit, ScheduledBlock, Task } from '@notreclaim/db';
 import type { SchedulingRepositories } from '@notreclaim/core';
-import { reconcile, rememberUnadoptedEvents, STUCK_HOLD_MS, UNADOPTED_FLUSH_PER_CYCLE, UNADOPTED_MAX_AGE_MS, UNADOPTED_MAX_PER_USER, type ReconcileDeps } from '../src/reconcile.js';
+import { reconcile, STUCK_HOLD_MS, type ReconcileDeps } from '../src/reconcile.js';
+import { PENDING_DELETE_DRAIN_PER_CYCLE, PENDING_DELETE_MAX_AGE_MS } from '../src/pending-deletes.js';
 import { eventIdFor } from '../src/event-ids.js';
 import { GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleNetworkError, GoogleTimeoutError } from '../src/errors.js';
-import { FakeGoogleClient, fakeScheduledBlockStore, fakeUserRepo, makeSettings, makeTask, makeUser } from './fakes.js';
+import { FakeGoogleClient, fakePendingDeleteRepo, fakeScheduledBlockStore, fakeUserRepo, makeSettings, makeTask, makeUser } from './fakes.js';
 
 /**
  * Google unreachable (owner decisions 2026-11-28): "blocks already in Google stay put and new
@@ -45,11 +46,15 @@ function world(opts: { tasks?: Task[]; habits?: Habit[]; requireStartToTrack?: b
   let tokenError: Error | null = null;
   const tokenCalls: number[] = [];
   const unusable: unknown[] = [];
+  const pending = fakePendingDeleteRepo();
+  const dropped: Array<{ reason: string; events: string[] }> = [];
   const deps: ReconcileDeps = {
     client, users, scheduledBlocks: blocks, schedulingRepos: repos,
     tokens: { getAccessToken: async (_u, now) => { tokenCalls.push(now); if (tokenError) throw tokenError; return 'tok'; } },
     stuckRows: new Map(),
     onUnusable: (cause) => unusable.push(cause),
+    pendingDeletes: pending,
+    onPendingDropped: (info) => dropped.push(info),
   };
   const writes = () => ({ insert: client.insertedEvents.length, update: client.updatedEvents.length, delete: client.deletedEvents.length });
   const cycle = async (hm: string, day = '05') => {
@@ -58,7 +63,7 @@ function world(opts: { tasks?: Task[]; habits?: Habit[]; requireStartToTrack?: b
   };
   const row = (taskId: string) => blocks.all().find((b) => b.taskId === taskId);
   return {
-    clock, blocks, client, tasks, habits, users, deps, writes, cycle, row, unusable, tokenCalls,
+    clock, blocks, client, tasks, habits, users, deps, writes, cycle, row, unusable, tokenCalls, pending, dropped,
     setTokenError: (e: Error | null) => { tokenError = e; },
   };
 }
@@ -321,9 +326,8 @@ describe('a habit under the hold, through reconcile', () => {
 });
 
 describe('a landed insert whose row is removed during the outage (Review A, 2026-11-29)', () => {
-  it('its derived event is removed on the first healthy cycle; no orphan; the memory empties', async () => {
+  it('its derived event is removed on the first healthy cycle; no orphan; the pending list empties', async () => {
     const w = world({ tasks: [task('a', 3, 60)] });
-    w.deps.unadoptedEvents = new Map();
     // The insert lands but its answer is lost; then Google goes away.
     const insert = w.client.insertEvent.bind(w.client);
     w.client.insertEvent = async (...args) => {
@@ -338,29 +342,25 @@ describe('a landed insert whose row is removed during the outage (Review A, 2026
     w.tasks.find((t) => t.id === 'a')!.status = 'completed';
     await w.cycle('08:10'); // deferred: the row goes, its event cannot be looked for
     expect(w.row('a')).toBeUndefined();
-    expect(w.deps.unadoptedEvents.get('u1')?.size).toBe(1);
+    expect(w.pending.all().map((e) => [e.googleCalendarId, e.speculative])).toEqual([['cal-auto', true]]);
     w.client.unreachable = null;
     await w.cycle('08:20');
     expect(w.client.liveEvents('cal-auto')).toEqual([]);
-    expect(w.deps.unadoptedEvents.has('u1')).toBe(false);
+    expect(w.pending.all()).toEqual([]);
     expect(converged(w)).toEqual([]);
   });
 });
 
-describe('the unadopted-event memory is bounded', () => {
-  it('per user at most UNADOPTED_MAX_PER_USER (oldest dropped); entries older than UNADOPTED_MAX_AGE_MS are dropped without a call', async () => {
-    const store = new Map<string, Map<string, number>>();
-    rememberUnadoptedEvents(store, 'u1', Array.from({ length: UNADOPTED_MAX_PER_USER + 2 }, (_, i) => `r${i}`), 1);
-    expect(store.get('u1')!.size).toBe(UNADOPTED_MAX_PER_USER);
-    expect(store.get('u1')!.has('r0')).toBe(false);
-
+describe('pending deletes are bounded in time', () => {
+  it('an entry older than PENDING_DELETE_MAX_AGE_MS is dropped without a call, with one report', async () => {
     const w = world({ tasks: [task('a', 3, 60)] });
     await w.cycle('08:00');
-    w.deps.unadoptedEvents = new Map([['u1', new Map([['old-row', at('08:00') - UNADOPTED_MAX_AGE_MS - 1]])]]);
+    await w.pending.enqueue('u1', [{ calendarId: 'cal-auto', eventId: 'old-event', speculative: true }], { now: new Date(at('08:10') - PENDING_DELETE_MAX_AGE_MS - 1) });
     const deletes = w.client.deletedEvents.length;
     await w.cycle('08:10');
     expect(w.client.deletedEvents).toHaveLength(deletes);
-    expect(w.deps.unadoptedEvents.has('u1')).toBe(false);
+    expect(w.pending.all()).toEqual([]);
+    expect(w.dropped).toEqual([{ reason: 'age', events: ['cal-auto/old-event (speculative)'] }]);
   });
 });
 
@@ -482,7 +482,6 @@ describe('with Fill short gaps on (rebase onto a66c281, 2026-11-29)', () => {
 
   it('(e) a re-cut during the outage that removes a piece whose insert landed: its derived event is removed on recovery', async () => {
     const w = world({ fillShortGaps: true, meetings, tasks: [task('a', 3, 180, pieces(180))] });
-    w.deps.unadoptedEvents = new Map();
     const insert = w.client.insertEvent.bind(w.client);
     let calls = 0;
     w.client.insertEvent = async (...args) => {
@@ -498,39 +497,41 @@ describe('with Fill short gaps on (rebase onto a66c281, 2026-11-29)', () => {
     w.tasks.find((t) => t.id === 'a')!.durationMs = 60 * M; // the re-cut drops the later pieces
     await w.cycle('08:10');
     for (const r of lost) expect(w.blocks.all().some((x) => x.id === r.id)).toBe(false);
-    expect(w.deps.unadoptedEvents.get('u1')?.size).toBeGreaterThan(0);
+    expect(w.pending.all().length).toBeGreaterThan(0);
     w.client.unreachable = null;
     await w.cycle('08:20');
     expect(converged(w)).toEqual([]); // no orphan event left
-    expect(w.deps.unadoptedEvents.has('u1')).toBe(false);
+    expect(w.pending.all()).toEqual([]);
   });
 });
 
-describe('the unadopted-event flush is gentle (re-review, 2026-11-29)', () => {
-  it('at most UNADOPTED_FLUSH_PER_CYCLE deletes per healthy cycle, oldest first; the rest next cycle', async () => {
+describe('the pending-delete drain is gentle (re-review, 2026-11-29)', () => {
+  it('at most PENDING_DELETE_DRAIN_PER_CYCLE deletes per healthy cycle, oldest first; the rest next cycle', async () => {
     const w = world({ tasks: [task('a', 3, 60)] });
     await w.cycle('08:00');
-    const ids = Array.from({ length: UNADOPTED_FLUSH_PER_CYCLE + 5 }, (_, i) => `row-${i}`);
-    w.deps.unadoptedEvents = new Map([['u1', new Map(ids.map((id, i) => [id, at('08:00') + i]))]]);
+    const ids = Array.from({ length: PENDING_DELETE_DRAIN_PER_CYCLE + 5 }, (_, i) => `ev-${i}`);
+    for (const [i, id] of ids.entries()) await w.pending.enqueue('u1', [{ calendarId: 'cal-auto', eventId: id }], { now: new Date(at('08:00') + i) });
     const deletes = w.client.deletedEvents.length;
     await w.cycle('08:10');
-    expect(w.client.deletedEvents.length - deletes).toBe(UNADOPTED_FLUSH_PER_CYCLE);
-    expect([...w.deps.unadoptedEvents.get('u1')!.keys()]).toEqual(ids.slice(UNADOPTED_FLUSH_PER_CYCLE));
+    expect(w.client.deletedEvents.length - deletes).toBe(PENDING_DELETE_DRAIN_PER_CYCLE);
+    expect(w.pending.all().map((e) => e.googleEventId)).toEqual(ids.slice(PENDING_DELETE_DRAIN_PER_CYCLE));
     await w.cycle('08:20');
-    expect(w.deps.unadoptedEvents.has('u1')).toBe(false);
+    expect(w.pending.all()).toEqual([]);
   });
 
   it('an entry Google refuses with a definite 4xx (not a usage limit) is dropped, not retried for days; a usage limit keeps it', async () => {
     const w = world({ tasks: [task('a', 3, 60)] });
     await w.cycle('08:00');
-    w.deps.unadoptedEvents = new Map([['u1', new Map([['refused', at('08:00')], ['later', at('08:00') + 1]])]]);
+    await w.pending.enqueue('u1', [{ calendarId: 'cal-auto', eventId: 'refused' }], { now: new Date(at('08:00')) });
+    await w.pending.enqueue('u1', [{ calendarId: 'cal-auto', eventId: 'later' }, { calendarId: 'cal-auto', eventId: 'untried' }], { now: new Date(at('08:00') + 1) });
     const del = w.client.deleteEvent.bind(w.client);
     w.client.deleteEvent = async (token, cal, id) => {
-      if (id === eventIdFor('block', 'refused')) throw new GoogleApiError(403, 'forbidden', 'forbidden', 'global');
-      if (id === eventIdFor('block', 'later')) throw new GoogleApiError(403, 'limit', 'rateLimitExceeded', 'usageLimits');
+      if (id === 'refused') throw new GoogleApiError(403, 'forbidden', 'forbidden', 'global');
+      if (id === 'later') throw new GoogleApiError(403, 'limit', 'rateLimitExceeded', 'usageLimits');
       return del(token, cal, id);
     };
     await w.cycle('08:10');
-    expect([...w.deps.unadoptedEvents.get('u1')!.keys()]).toEqual(['later']);
+    expect(w.pending.all().map((e) => [e.googleEventId, e.attempts])).toEqual([['later', 1], ['untried', 0]]);
+    expect(w.dropped).toEqual([{ reason: 'refused', events: ['cal-auto/refused'] }]);
   });
 });

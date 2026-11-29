@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { NotFoundError } from '@notreclaim/db';
 import type { AppDeps, AfterMutation } from './app.js';
 import { mirrorAppEventEdit, mirrorNewAppEvent, removeMirroredEvent } from './google-writeback.js';
+import { recordPendingDeletes } from './pending-deletes.js';
 import { resolveRange } from './range.js';
 import { rangeQuerySchema, createCalendarEventSchema, updateCalendarEventSchema, idParamSchema } from './schemas.js';
 import { dataChanged } from './events.js';
@@ -79,11 +80,16 @@ export function registerCalendarRoutes(app: FastifyInstance, deps: AppDeps, afte
     const event = await deps.repos.calendarEvents.findById(request.userId, id);
     if (!event) throw new NotFoundError(`Event ${id} not found`);
     // Best-effort Google removal for events previously written back to the primary calendar.
-    // The local delete still proceeds on failure, so the Google copy may be orphaned: log it.
-    await removeMirroredEvent(app, deps, request.userId, event, {
+    // The local delete still proceeds on failure; the event is then recorded as a pending delete
+    // AFTER the row delete committed (pending-deletes.ts): reconcile's drain removes it, and the
+    // inbound sync does not import it back meanwhile.
+    const gone = await removeMirroredEvent(app, deps, request.userId, event, {
       fields: { eventId: id }, message: 'google write-back failed: event not removed remotely',
     });
     await deps.repos.calendarEvents.delete(request.userId, id);
+    if (!gone) {
+      await recordPendingDeletes(app, deps, request.userId, [{ calendarId: event.googleCalendarId!, eventId: event.googleEventId! }], deps.now());
+    }
     announce(request.userId);
     afterMutation(request.userId);
     return reply.code(204).send();

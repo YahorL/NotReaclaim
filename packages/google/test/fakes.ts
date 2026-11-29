@@ -8,6 +8,8 @@ import type {
   CalendarSyncState,
   UpsertSyncStateInput,
   UpsertCalendarEventInput,
+  PendingGoogleDelete,
+  PendingDeleteRef,
 } from '@notreclaim/db';
 import type { SchedulingRepositories } from '@notreclaim/core';
 import type {
@@ -557,5 +559,54 @@ export function fakeSchedulingRepos(opts: {
     habits: { listByUser: async () => [] },
     scheduledBlocks: { listByUserInRange: async () => opts.blockStore.all() },
     categories: { listByUser: async () => [] },
+  };
+}
+
+/**
+ * An in-memory PendingGoogleDeleteRepository with the Postgres one's semantics (unique per user +
+ * calendar + event, the first time kept, oldest first with insertion order breaking ties,
+ * eviction beyond `maxPerUser`). Survives a "restart": hand the same instance to new deps.
+ */
+export function fakePendingDeleteRepo() {
+  let rows: PendingGoogleDelete[] = [];
+  let n = 0;
+  const oldestFirst = () => [...rows].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
+  return {
+    all: () => oldestFirst(),
+    async enqueue(userId: string, refs: readonly PendingDeleteRef[], opts: { now?: Date; maxPerUser?: number } = {}) {
+      const createdAt = opts.now ?? new Date();
+      for (const r of refs) {
+        if (rows.some((x) => x.userId === userId && x.googleCalendarId === r.calendarId && x.googleEventId === r.eventId)) continue;
+        rows.push({
+          id: `pd-${String(++n).padStart(6, '0')}`, userId, googleCalendarId: r.calendarId, googleEventId: r.eventId,
+          speculative: r.speculative ?? false, attempts: 0, createdAt,
+        });
+      }
+      if (opts.maxPerUser === undefined) return { evicted: [] as PendingGoogleDelete[] };
+      const mine = oldestFirst().filter((x) => x.userId === userId);
+      const evicted = mine.slice(0, Math.max(0, mine.length - opts.maxPerUser));
+      rows = rows.filter((x) => !evicted.includes(x));
+      return { evicted };
+    },
+    async listOldest(userId: string, limit: number) {
+      return oldestFirst().filter((x) => x.userId === userId).slice(0, limit).map((x) => ({ ...x }));
+    },
+    async remove(userId: string, ids: readonly string[]) {
+      rows = rows.filter((x) => !(x.userId === userId && ids.includes(x.id)));
+    },
+    async removeEvents(userId: string, calendarId: string, eventIds: readonly string[]) {
+      rows = rows.filter((x) => !(x.userId === userId && x.googleCalendarId === calendarId && eventIds.includes(x.googleEventId)));
+    },
+    async recordAttempt(userId: string, ids: readonly string[]) {
+      for (const x of rows) if (x.userId === userId && ids.includes(x.id)) x.attempts += 1;
+    },
+    async takeOlderThan(userId: string, cutoff: Date) {
+      const old = oldestFirst().filter((x) => x.userId === userId && x.createdAt < cutoff);
+      rows = rows.filter((x) => !old.includes(x));
+      return old;
+    },
+    async pendingEventIds(userId: string, calendarId: string, eventIds: readonly string[]) {
+      return new Set(rows.filter((x) => x.userId === userId && x.googleCalendarId === calendarId && eventIds.includes(x.googleEventId)).map((x) => x.googleEventId));
+    },
   };
 }

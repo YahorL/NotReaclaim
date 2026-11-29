@@ -180,17 +180,19 @@ export async function planDeferred(
   exclusive: Exclusive = (fn) => fn(),
   onRowFailure?: (failure: RowFailure) => void,
   onTimezoneFallback?: ComputeHooks['onTimezoneFallback'],
-  /** Told the rows with no event id this plan removed (their derived events are looked for later). */
-  onUnadoptedLeft?: (rowIds: string[]) => void,
+  /**
+   * Told the rows with no event id this plan removed (their derived events are looked for later),
+   * after the lock is released — the rows' delete has committed by then. Awaited.
+   */
+  onUnadoptedLeft?: (rowIds: string[]) => void | Promise<void>,
 ): Promise<ReplanCounts> {
-  const counts = await exclusive(async () => {
+  const { counts, unadoptedLeft } = await exclusive(async () => {
     const settings = await repos.settings.getByUserId(userId);
     if (!settings) throw new SettingsRequiredError(userId);
-    const result = await planAndApply({
+    return planAndApply({
       repos, scheduledBlocks, userId, now, settings, apply: { onRowFailure }, onTimezoneFallback, deferred: true,
     });
-    if (result.unadoptedLeft.length > 0) onUnadoptedLeft?.(result.unadoptedLeft);
-    return result.counts;
   });
+  if (unadoptedLeft.length > 0) await onUnadoptedLeft?.(unadoptedLeft);
   return { ...counts, pinned: 0, removed: 0, googleDeferred: true };
 }

@@ -11,6 +11,7 @@ import type {
   UserRepository,
   InviteCodeRepository,
   OAuthRepository,
+  PendingGoogleDeleteRepository,
 } from '@notreclaim/db';
 import type { McpConfig, RegistrationMode } from './config.js';
 import type { GoogleClient, TokenService, ReconcileResult } from '@notreclaim/google';
@@ -57,6 +58,8 @@ export interface AppDeps {
     invites: Pick<InviteCodeRepository, 'tryConsume'>;
     /** Always present (Settings → Connected apps works with the MCP flag off). */
     oauth: OAuthRepository;
+    /** Google events whose row is gone but whose delete is unconfirmed (pending-deletes.ts). */
+    pendingGoogleDeletes: Pick<PendingGoogleDeleteRepository, 'enqueue' | 'removeEvents'>;
   };
   google: {
     client: Pick<

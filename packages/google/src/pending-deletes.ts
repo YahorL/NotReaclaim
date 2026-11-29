@@ -1,0 +1,94 @@
+import type { PendingDeleteRef, PendingGoogleDelete, PendingGoogleDeleteRepository } from '@notreclaim/db';
+import type { GoogleClient } from './client.js';
+import { GoogleApiError, isGoogleUnusable } from './errors.js';
+
+/**
+ * Durable pending Google deletes (spec 2026-11-30-pending-google-deletes-design.md): an event
+ * whose app row is already gone but whose Google delete has not been confirmed — Google was
+ * unreachable, backed off, refused for now, or the grant is broken. Recorded only AFTER the
+ * row's own delete committed (a crash in between leaves an orphan event, never a pending delete
+ * for a live row's event). Drained by reconcile's healthy path, outside the user lock.
+ */
+
+/** Entries older than this are dropped (owner decision 2026-11-30: keep retrying for 30 days). */
+export const PENDING_DELETE_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
+/** At most this many entries per user; beyond it the oldest are dropped. */
+export const PENDING_DELETE_MAX_PER_USER = 1000;
+/** At most this many deletes per healthy cycle, oldest first (most answer 404: nothing there). */
+export const PENDING_DELETE_DRAIN_PER_CYCLE = 25;
+
+/** Why entries were dropped without being confirmed: too old, over the bound, or refused for good. */
+export type PendingDropReason = 'age' | 'bound' | 'refused';
+/** Told once per drop, with `calendarId/eventId` only (no title, no token). */
+export type OnPendingDropped = (info: { reason: PendingDropReason; events: string[] }) => void;
+
+export type PendingDeleteStore = Pick<PendingGoogleDeleteRepository, 'enqueue' | 'listOldest' | 'remove' | 'recordAttempt' | 'takeOlderThan'>;
+
+const labels = (rows: readonly PendingGoogleDelete[]) =>
+  rows.map((r) => `${r.googleCalendarId}/${r.googleEventId}${r.speculative ? ' (speculative)' : ''}`);
+
+function report(onDropped: OnPendingDropped | undefined, reason: PendingDropReason, rows: readonly PendingGoogleDelete[]): void {
+  if (rows.length === 0) return;
+  try {
+    onDropped?.({ reason, events: labels(rows) });
+  } catch {
+    // reporting is best effort
+  }
+}
+
+/**
+ * Record refs (call it AFTER the rows' delete committed), keeping at most
+ * PENDING_DELETE_MAX_PER_USER per user — the oldest beyond it are dropped and reported.
+ */
+export async function recordPendingDeletes(
+  store: Pick<PendingGoogleDeleteRepository, 'enqueue'>,
+  userId: string,
+  refs: readonly PendingDeleteRef[],
+  now: number,
+  onDropped?: OnPendingDropped,
+): Promise<void> {
+  if (refs.length === 0) return;
+  const { evicted } = await store.enqueue(userId, refs, { now: new Date(now), maxPerUser: PENDING_DELETE_MAX_PER_USER });
+  report(onDropped, 'bound', evicted);
+}
+
+/**
+ * One healthy cycle's drain: drop (and report) entries past PENDING_DELETE_MAX_AGE_MS, then try
+ * at most PENDING_DELETE_DRAIN_PER_CYCLE of the rest, oldest first.
+ * - success, 404 or 410 → done (removed);
+ * - an answer that Google cannot take more (isGoogleUnusable: no answer, 401, 429, a usage
+ *   limit, 5xx) → stop and keep it and the rest for the next healthy cycle;
+ * - any other 4xx is a definite refusal about that one event → dropped and reported;
+ * - anything else (not a Google answer) → stop and keep.
+ * Only the entries' own ids are ever deleted: their rows are gone, and row ids are never reused.
+ */
+export async function drainPendingDeletes(
+  deps: { client: Pick<GoogleClient, 'deleteEvent'>; pendingDeletes: PendingDeleteStore; onPendingDropped?: OnPendingDropped },
+  userId: string,
+  accessToken: string,
+  now: number,
+): Promise<void> {
+  const store = deps.pendingDeletes;
+  report(deps.onPendingDropped, 'age', await store.takeOlderThan(userId, new Date(now - PENDING_DELETE_MAX_AGE_MS)));
+  const batch = await store.listOldest(userId, PENDING_DELETE_DRAIN_PER_CYCLE);
+  const done: string[] = [];
+  const refused: PendingGoogleDelete[] = [];
+  let stoppedAt: string | null = null;
+  for (const entry of batch) {
+    try {
+      await deps.client.deleteEvent(accessToken, entry.googleCalendarId, entry.googleEventId);
+      done.push(entry.id);
+    } catch (err) {
+      if (err instanceof GoogleApiError && (err.status === 404 || err.status === 410)) { done.push(entry.id); continue; }
+      if (!isGoogleUnusable(err) && err instanceof GoogleApiError && err.status >= 400 && err.status < 500) {
+        refused.push(entry);
+        continue;
+      }
+      stoppedAt = entry.id;
+      break;
+    }
+  }
+  await store.remove(userId, [...done, ...refused.map((r) => r.id)]);
+  if (stoppedAt) await store.recordAttempt(userId, [stoppedAt]);
+  report(deps.onPendingDropped, 'refused', refused);
+}

@@ -1,28 +1,35 @@
 import type { FastifyInstance } from 'fastify';
 import { NotFoundError, type ScheduledBlock } from '@notreclaim/db';
 import type { AppDeps } from './app.js';
-import { removeMirroredEventWithToken, type PrefetchedToken } from './google-writeback.js';
+import { isMirrored, removeMirroredEventWithToken, type PrefetchedToken } from './google-writeback.js';
+import { recordPendingDeletes } from './pending-deletes.js';
 
 /**
  * Remove a block row together with its mirrored Google event. Call it while holding the user
  * lock, with a token fetched BEFORE taking it (see PrefetchedToken), so a replan can never run
  * between the two deletes (it would PUT to the event just removed). The Google delete is best
  * effort (logged with `onFailure`, the row still goes); with no token there is no Google call.
- * A row that drift (which runs outside the lock) removed meanwhile counts as deleted.
+ * An event not confirmed removed is recorded as a pending delete AFTER the row delete committed
+ * (pending-deletes.ts), for reconcile's drain. A row that drift (which runs outside the lock)
+ * removed meanwhile counts as deleted, and records nothing: its remover owns it.
  */
 export async function removeBlockAndEvent(
   app: FastifyInstance,
-  deps: Pick<AppDeps, 'repos' | 'google'>,
+  deps: Pick<AppDeps, 'repos' | 'google' | 'now'>,
   userId: string,
   row: ScheduledBlock,
   token: PrefetchedToken | null,
   onFailure: { fields: Record<string, unknown>; message: string },
 ): Promise<void> {
-  if (token) await removeMirroredEventWithToken(app, deps, token, row, onFailure);
+  const gone = token ? await removeMirroredEventWithToken(app, deps, token, row, onFailure) : !isMirrored(row);
   try {
     await deps.repos.scheduledBlocks.delete(userId, row.id);
   } catch (err) {
     if (!(err instanceof NotFoundError)) throw err;
+    return;
+  }
+  if (!gone) {
+    await recordPendingDeletes(app, deps, userId, [{ calendarId: row.googleCalendarId!, eventId: row.googleEventId! }], deps.now());
   }
 }
 
