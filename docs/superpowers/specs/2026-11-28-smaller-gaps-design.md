@@ -44,10 +44,14 @@ Other rules:
 - Higher priority still wins: a higher-priority task may shorten into an earlier gap, taking
   it from a lower-priority task.
 - Habits are never shortened.
-- **The gap that starts now:** with Require Start on (manual tracking), it takes full pieces
-  only, and the smaller pieces of a re-split rest are not placed there either. With Require
-  Start off (automatic tracking), it is treated like any other gap. A piece placed there starts
-  at the next 5-minute mark, begins within 5 minutes, and is then frozen by automatic tracking.
+- **The gap that starts now:**
+  - With Require Start on (manual tracking), it takes full pieces only. The smaller pieces of a
+    re-split rest are not placed there either.
+  - Since the review fix of 2026-11-29 (B.7), the same applies to every gap that starts right
+    behind something that slides along with now.
+  - With Require Start off (automatic tracking), it is treated like any other gap. A piece placed
+    there starts at the next 5-minute mark, begins within 5 minutes, and is then frozen by
+    automatic tracking.
 
 ### B.3 Why "later in time" after a shortening (added while building)
 
@@ -70,7 +74,8 @@ Other rules:
 - **Setting on.** Core no longer uses the `ceil(remaining / max)` range check, because a task
   can now have up to `floor(remaining / min)` pieces. Instead the engine numbers pieces from
   `firstChunkIndex` and **skips** every index held by one of the task's Started rows (new
-  `FlexibleTask.skipChunkIndexes`).
+  `FlexibleTask.skipChunkIndexes`). Since 2026-11-29 it also skips the indexes of the task's
+  **pinned** never-Started rows, i.e. dragged pieces (B.7).
 - **Why skipping.** A key is never reissued, whatever the piece count. Pressing Start on a
   later part also renumbers nothing.
 - **What a wider bound would have cost.** Simulated over 23 early Starts on a later part, a
@@ -92,23 +97,34 @@ Other rules:
   - Mean planned finish −71 min: 38 % of tasks finish earlier, by 4 h 30 m on average;
     7 % finish later.
   - Pieces per task: 2.01 → 2.29.
-- **Zero-churn criterion.**
-  - Engine level: 120 seeded polled days with the freeze emulated, plus core level: 30 seeded
-    polled days through compute + apply with a counting mirror. Both show **0 writes** after
-    the first plan, hand-overs of shortened pieces included.
+- **Zero-churn criterion, as actually achieved.**
+  - **Automatic tracking:** idle polls and a piece beginning write nothing.
+    - 120 seeded polled days at engine level, with the freeze emulated.
+    - 30 seeded polled days at core level, through compute + apply with a counting mirror.
+    - Both show **0 writes** after the first plan, hand-overs of shortened pieces included.
+    - **With a habit and a 10-minute task buffer:** 0 task-row writes too, but only since the
+      habit-buffer fix (B.7). Before it there were 36 updates over 30 days with the setting off,
+      and 2 inserts + 51 updates with it on.
+    - The remaining habit-row writes are 24 updates over those 30 days, the same with the
+      setting on or off and before or after the fix. They are pre-existing.
   - On-time Start on the next piece, both modes: 0 writes on every seeded day, for pieces that
     start on the quarter hour.
   - Start on a piece that does NOT start on the quarter hour writes about as often with the
     setting off as on. It is a Start effect, not caused by this setting. Over 45 seeded days:
     - automatic: 18 writes / 31 presses off, 22 / 34 on;
     - manual: 26 / 31 off, 24 / 27 on.
-  - **Manual tracking, idle polls (not zero, as without the setting).** Un-started pieces slide
-    with every poll, and with the setting on there are more of them. Over 30 seeded days polled
-    every 5 minutes, Google writes were:
-    - off: 2,024 updates;
-    - on: 3,036 updates, 62 inserts and 60 deletes, from the piece count changing as the free
-      time ahead of a sliding piece shrinks.
-    - That is about +50 % manual-mode poll writes; automatic tracking stays at 0.
+  - **Manual tracking, idle polls: not zero, as without the setting.** Un-started pieces slide
+    with every poll, and with the setting on there are more of them. Google writes over 30 seeded
+    days polled every 5 minutes (inserts / updates / deletes):
+
+    | Workload | Setting off | On, before the fix (B.7) | On, after |
+    |---|---|---|---|
+    | 1–2 tasks | 0 / 2,024 / 0 | 62 / 3,036 / 60 | 33 / 2,275 / 31 |
+    | 2–4 tasks | 0 / 2,831 / 0 | 112 / 4,402 / 122 | 66 / 3,393 / 76 |
+
+    - With the fix, manual mode writes about 12–20 % more than with the setting off. The
+      independent review measured 21 / 4,719 / 89 off against 222 / 8,685 / 368 on before the fix.
+    - Automatic tracking stays at 0.
   - **Switching the setting on, then off, with a Started part:**
     - off: 4 updates and 1 delete;
     - on again: 4 updates and 1 insert;
@@ -116,6 +132,20 @@ Other rules:
 
 ### B.6 Known limits
 
+- **Equal parts can strand time the plain split would have placed.**
+  - Example: a 135-min task at 30/60 with a 10-minute buffer.
+  - Off, it is cut 45 + 45 + 45 and every part is placed.
+  - On, 45 is placed, then 35 is shortened into a gap, and the 55-minute rest fits no later
+    gap, so 55 min stay unplaced.
+  - The independent review found this in 11 of 20,000 generated inputs.
+- **Habits pushed out of their preferred window.**
+  - A higher-priority task's shortened piece can take a slot that moves a habit out of its
+    preferred window.
+  - With the setting on (independent review): 505 of 20,677 preferred-window habit-days (2.4 %)
+    are displaced and 89 gained. 293 of the 505 land outside working hours. **Zero** occurrences
+    are missed.
+- **Writes per changed poll.** With more pieces, a replan after a real change (a moved meeting,
+  an edit) writes about 40–60 % more (independent review).
 - **Odd lengths.** After a shortened piece the rest has even, not round, lengths, so two
   back-to-back parts can sit up to a few minutes apart (12:07½ then 12:10).
 - **Start on an off-quarter start.** Start pulls the start to the nearest quarter hour. It can
@@ -127,7 +157,11 @@ Other rules:
   - A gap piece planned earlier is gone at the first replan at or after its start unless it is
     Started first (§4.1 a).
   - Un-started pieces keep sliding, as without the setting, and since there are more of them,
-    idle polls write about 50 % more to Google (B.5).
+    idle polls write about 12–20 % more to Google (B.5; it was about 50 % before B.7).
+  - A gap behind a piece pinned right at now (in practice, a piece just Started) also takes full
+    pieces only. That piece does not slide, but before the press it did, so this keeps pressing
+    Start write-free. The cost is that a short gap behind a running Started piece stays unfilled
+    until it ends.
   - The pieces may also be re-cut while they slide (occasional inserts and deletes).
 - **Early Start on a later part.** The rest re-flows (updates). It may also be re-cut into one
   piece more or fewer, which is a single create or delete.
@@ -137,6 +171,52 @@ Other rules:
   pieces (§2: about +27–40 % updates).
 - **Placement.** The setting is per user, not per task. Per task, "Split up = off" (min = max
   = duration) already opts a task out.
+
+### B.7 Review fixes (2026-11-29, after the independent review)
+
+- **Manual tracking: no shortened piece behind a sliding piece.** `placement.ts`
+  `slidingFrontier`, `placeTaskPieces`; `schedule.ts`.
+  - The problem: rule (a) protected only the free slot that starts exactly at now. An un-started
+    piece in that slot slides every poll, and so does the gap behind it. A shortened piece in
+    that gap shrank every poll, its task's rest was re-cut each time, and it was finally deleted.
+  - Now the protected region follows the sliding chain. A placement that starts at or before
+    the frontier (on the 5-minute grid) pushes the frontier to its end plus the buffer.
+  - What extends the frontier:
+    - an un-started task piece;
+    - a habit, but only when it sits behind something already sliding (one placed at now does
+      not slide: it is sticky, then frozen once begun);
+    - a pinned block at the frontier, a Started piece in practice, so that pressing Start does
+      not re-plan what is behind it (the chain is the same before and after the press).
+  - Items are placed in priority order, so only items placed after a sliding piece extend the
+    chain. A higher-priority item placed earlier is not pushed by it: the sliding piece jumps
+    instead.
+  - Automatic tracking is unchanged.
+  - Reviewer's layout: manual tracking, buffer 0, now 09:00. A is priority 1, 60 min at 30/60;
+    B is priority 2, 120 min at 15/60; a meeting runs 10:40–17:00.
+    - Before: B's gap piece went 10:00–10:40, 10:05–10:40, … 10:25–10:40, then was deleted at 09:30.
+    - Now: B is planned on Tuesday, and polling writes exactly what it writes with the setting off.
+- **A begun habit keeps its task buffer.** `assemble.ts`, `habit-running:` / `habit-tail:`.
+  - This fixes behaviour **with the setting off too**.
+  - Before: a running habit went to the engine as raw busy time, and an ended one as nothing. So
+    the ±task buffer the engine had reserved around it was freed at its start and at its end, and
+    the task piece behind it moved up by one buffer. With the setting on, the task's whole rest
+    was re-cut.
+  - Now, in both tracking modes, mirroring `task-tail:`:
+    - a running un-pinned occurrence is busy with ± the task buffer;
+    - an occurrence that ended (pinned or not) keeps `[end, end + buffer)` busy, also when it
+      ended exactly at now.
+  - The meeting buffer never pads a habit.
+  - A habit's own row is not touched. Its occurrences are one per day, so the padding never
+    reaches its next occurrence.
+- **Dragged pieces keep their key.** With the setting on, the keys of a task's pinned
+  never-Started rows are skipped like Started ones. Google writes on the replan after a drag,
+  over 60 seeded days (inserts / updates / deletes):
+  - off: 35 / 115 / 35;
+  - on, before: 46 / 177 / 49;
+  - on, after: 14 / 226 / 17.
+  - Fewer inserts and deletes, more in-place updates: 257 writes in all against 272.
+- **Help text** reworded to say what the user will notice. It no longer says "shorter than max",
+  and it no longer claims work finishes earlier (7 % of tasks finish later).
 
 ---
 
