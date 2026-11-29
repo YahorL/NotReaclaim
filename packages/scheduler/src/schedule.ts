@@ -9,6 +9,7 @@ import type {
 } from './types.js';
 import { intersectIntervals, mergeIntervals, subtractIntervals } from './intervals.js';
 import { scheduleHabit, scheduleTask } from './items.js';
+import { slidingFrontier } from './placement.js';
 
 type WorkItem =
   | { kind: 'task'; priority: number; order: number; claim: number; slack: number; tie: number; id: string; task: FlexibleTask }
@@ -166,11 +167,19 @@ export function schedule(input: ScheduleInput): ScheduleResult {
 
   const blocks: ScheduledBlock[] = [...input.pinnedBlocks];
   const unscheduled: UnscheduledItem[] = [];
-  // Fill short gaps (tasks only; habits are never shortened). The gap that starts at "now" is the
-  // free slot beginning at the horizon start: protected, it takes full pieces only.
-  const taskOptions = input.fillShortGaps
-    ? { fillShortGaps: true, protectUntil: input.protectNowGap ? input.horizon?.start : undefined }
-    : {};
+  // Fill short gaps (tasks only; habits are never shortened). Protected (manual tracking), the gap
+  // that starts at "now" takes full pieces only — and so does every gap behind the chain of items
+  // that slide with an un-started piece there (`slidingFrontier`). Items are placed in priority
+  // order, so only the ones placed AFTER a sliding piece can be pushed by it: a higher-priority
+  // item placed earlier keeps its slot and the sliding piece jumps instead.
+  const protect = input.fillShortGaps && input.protectNowGap && input.horizon ? input.horizon.start : undefined;
+  let frontier = protect;
+  // A pinned block at the frontier (in practice: a piece just Started at "now") does not slide,
+  // but it joins the chain anyway: before the press that piece was an un-started one sliding at
+  // the frontier, so treating it the same keeps pressing Start from re-planning what is behind it.
+  if (frontier !== undefined) {
+    for (const b of [...input.pinnedBlocks].sort((x, y) => x.start - y.start)) frontier = slidingFrontier(frontier, b, gapMs);
+  }
 
   // One pass, one buffer rule (R25): every item — task chunk, habit occurrence, kept
   // sticky slot — takes `[start − gap, end + gap]` out of the shared free timeline as
@@ -181,7 +190,7 @@ export function schedule(input: ScheduleInput): ScheduleResult {
   for (const item of work) {
     const res =
       item.kind === 'task'
-        ? scheduleTask(free, confineTask(item.task, taskBound), gapMs, taskOptions)
+        ? scheduleTask(free, confineTask(item.task, taskBound), gapMs, input.fillShortGaps ? { fillShortGaps: true, protectUntil: frontier } : {})
         // Habits may leave the working windows, but only as a fallback: they are
         // offered as the middle tier so a habit whose preference is booked out
         // lands in the user's day rather than at midnight.
@@ -189,6 +198,14 @@ export function schedule(input: ScheduleInput): ScheduleResult {
     blocks.push(...res.blocks);
     unscheduled.push(...res.unscheduled);
     free = res.free;
+    if (frontier !== undefined) {
+      for (const b of [...res.blocks].sort((x, y) => x.start - y.start)) {
+        // An un-started task piece at the frontier slides. A habit there slides only when it sits
+        // behind something sliding: one placed at "now" itself begins within 5 minutes and is then
+        // frozen, and before that its sticky slot keeps it in place.
+        if (b.sourceType === 'task' || frontier > protect!) frontier = slidingFrontier(frontier, b, gapMs);
+      }
+    }
   }
 
   blocks.sort((a, b) => a.start - b.start || a.id.localeCompare(b.id));

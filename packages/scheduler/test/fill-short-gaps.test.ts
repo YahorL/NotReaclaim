@@ -187,6 +187,83 @@ describe('fill short gaps: the gap that starts now (protectNowGap = Require Star
     expect(layout(schedule({ ...on(i), protectNowGap: false }).blocks, 'T')).toEqual(['Mon 10:05–10:45', 'Mon 11:30–12:10', 'Tue 09:00–09:40']);
   });
 
+  it('protected: a gap whose start depends on an un-started piece in the now-gap is protected too (it slides with it)', () => {
+    // Manual tracking, now 09:00. A (P1) takes 09:00–10:00 and slides with every poll, so the gap
+    // behind it (10:00–10:40, before a meeting) starts wherever A ends: a shortened piece of B
+    // there would shrink every poll (10:00–10:40, 10:05–10:40, …) and finally be deleted.
+    const n9 = t('09:00');
+    const slide = input({
+      workingWindows: [hours(MON), hours(TUE)],
+      horizon: { start: n9, end: t('23:59', TUE) },
+      fixedEvents: meetings(['10:40', '17:00']),
+      tasks: [task('A', 60, { priority: 1 }), task('B', 120, { priority: 2, minChunkMs: 15 * M })],
+    });
+    const manual = schedule({ ...on(slide), protectNowGap: true });
+    expect(layout(manual.blocks, 'A')).toEqual(['Mon 09:00–10:00']);
+    expect(layout(manual.blocks, 'B')).toEqual(['Tue 09:00–10:00', 'Tue 10:00–11:00']);
+    // Automatic tracking is unchanged: A begins within 5 minutes and is then frozen, so the gap is stable.
+    expect(layout(schedule({ ...on(slide), protectNowGap: false }).blocks, 'B')).toEqual(['Mon 10:00–10:40', 'Tue 09:00–09:40', 'Tue 09:40–10:20']);
+    // A gap after a FIXED item (here a meeting ending at 10:00) is not behind anything sliding.
+    const fixed = { ...slide, fixedEvents: meetings(['09:00', '10:00'], ['10:40', '17:00']), tasks: [task('B', 120, { minChunkMs: 15 * M })] };
+    expect(layout(schedule({ ...on(fixed), protectNowGap: true }).blocks, 'B')).toEqual(['Mon 10:00–10:40', 'Tue 09:00–09:40', 'Tue 09:40–10:20']);
+  });
+
+  it('protected: the same holds behind the task\'s OWN sliding piece', () => {
+    const n9 = t('09:00');
+    const i = input({
+      workingWindows: [hours(MON), hours(TUE)],
+      horizon: { start: n9, end: t('23:59', TUE) },
+      fixedEvents: meetings(['10:40', '17:00']),
+      tasks: [task('B', 120, { minChunkMs: 15 * M })],
+    });
+    expect(layout(schedule({ ...on(i), protectNowGap: true }).blocks, 'B')).toEqual(['Mon 09:00–10:00', 'Tue 09:00–10:00']);
+    expect(layout(schedule({ ...on(i), protectNowGap: false }).blocks, 'B')).toEqual(['Mon 09:00–10:00', 'Mon 10:00–10:40', 'Tue 09:00–09:20']);
+  });
+
+  it('protected: a habit right behind a sliding piece slides too, so the gap behind the habit is protected', () => {
+    const n9 = t('09:00');
+    const habit: Habit = {
+      id: 'H', title: 'H', priority: 2, chunkMs: 30 * M, perPeriod: 1,
+      periods: [{ start: n9, end: t('23:59') }], allowedWindows: [{ start: t('00:00'), end: t('23:59') }],
+      preferredWindows: [{ start: t('10:00'), end: t('10:30') }],
+    };
+    const i = input({
+      workingWindows: [hours(MON), hours(TUE)],
+      horizon: { start: n9, end: t('23:59', TUE) },
+      fixedEvents: meetings(['11:10', '17:00']),
+      habits: [habit],
+      tasks: [task('A', 60, { priority: 1 }), task('B', 120, { priority: 3, minChunkMs: 15 * M })],
+    });
+    // A (P1) takes 09:00–10:00 and slides; the habit (P2) goes right behind it, 10:00–10:30, and is
+    // pushed along when A slides — so 10:30–11:10 (before the meeting) is behind a sliding chain.
+    const r = schedule({ ...on(i), protectNowGap: true });
+    expect(layout(r.blocks, 'A')).toEqual(['Mon 09:00–10:00']);
+    expect(layout(r.blocks, 'H')).toEqual(['Mon 10:00–10:30']);
+    expect(layout(r.blocks, 'B').some((x) => x.startsWith('Mon'))).toBe(false);
+    // Unprotected (automatic), B's shortened piece takes it.
+    expect(layout(schedule({ ...on(i), protectNowGap: false }).blocks, 'B')[0]).toBe('Mon 10:30–11:10');
+  });
+
+  it('protected: a higher-priority item placed BEFORE the sliding piece is not pushed by it, so the gap behind it stays usable', () => {
+    // The habit (P1, preferred) claims 10:00–10:30 first; A (P1 task, placed after it) takes
+    // 09:00–10:00. Next poll A no longer fits before the habit and jumps — the habit stays, and
+    // so does the gap behind it (10:30–11:10).
+    const n9 = t('09:00');
+    const habit: Habit = {
+      id: 'H', title: 'H', priority: 1, chunkMs: 30 * M, perPeriod: 1,
+      periods: [{ start: n9, end: t('23:59') }], allowedWindows: [{ start: t('00:00'), end: t('23:59') }],
+      preferredWindows: [{ start: t('10:00'), end: t('10:30') }],
+    };
+    const i = input({
+      workingWindows: [hours(MON), hours(TUE)],
+      horizon: { start: n9, end: t('23:59', TUE) },
+      fixedEvents: meetings(['11:10', '17:00']),
+      habits: [habit],
+      tasks: [task('A', 60, { priority: 1 }), task('B', 120, { priority: 2, minChunkMs: 15 * M })],
+    });
+    expect(layout(schedule({ ...on(i), protectNowGap: true }).blocks, 'B')[0]).toBe('Mon 10:30–11:10');
+  });
+
   it('protectNowGap without fillShortGaps changes nothing', () => {
     expect(schedule({ ...i, protectNowGap: true })).toEqual(schedule(i));
   });

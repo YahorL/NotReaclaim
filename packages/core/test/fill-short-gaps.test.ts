@@ -5,121 +5,19 @@
  * neither an idle poll, nor a piece beginning, nor an on-time Start makes any calendar write.
  * Spec: docs/superpowers/specs/2026-11-28-smaller-gaps-design.md.
  *
- * The harness is the one of replan-after-started.test.ts (planLocally's compute + apply through a
- * counting mirror, over a block store that enforces the unique (userId, engineKey) key — loudly).
+ * The harness is replan-world.ts (planLocally's compute + apply through a counting mirror, over a
+ * block store that enforces the unique (userId, engineKey) key — loudly).
  */
 import { describe, it, expect } from 'vitest';
-import type {
-  ScheduledBlock as DbScheduledBlock, CreateScheduledBlockInput, UpdateScheduledBlockInput, Settings, Task, CalendarEvent,
-} from '@notreclaim/db';
+import type { Settings, Task, CalendarEvent } from '@notreclaim/db';
 import { assembleScheduleInput } from '../src/assemble.js';
-import { computeDesiredSchedule } from '../src/compute.js';
-import { applyDesiredSchedule, type ApplyCounts, type ScheduleMirror } from '../src/apply.js';
-import { horizonEndMs } from '../src/time-windows.js';
-import { computeSpentMs } from '../src/spent.js';
-import { startBlockPatch } from '../src/block-timer.js';
-import { fakeRepos, makeSettings, makeTask, makeBlock, makeEvent } from './fakes.js';
+import { fakeRepos, makeTask, makeBlock, makeEvent } from './fakes.js';
+import { MON, TUE, at, M, weekdaySettings, world, noWrites, rng } from './replan-world.js';
 
-const MON = '2026-01-05';
-const TUE = '2026-01-06';
-const at = (hhmm: string, day = MON) => Date.parse(`${day}T${hhmm}:00.000Z`); // Monday 5 Jan 2026, UTC
-const H = 3_600_000;
-const M = 60_000;
-
-function weekdaySettings(over: Partial<Settings> = {}): Settings {
-  return makeSettings({
-    workingHours: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, startMinute: 540, endMinute: 1020 })) as never,
-    horizonDays: 7,
-    ...over,
-  });
-}
 const task = (id: string, minutes: number, over: Partial<Task> = {}) =>
   makeTask({ id, title: id, durationMs: minutes * M, minChunkMs: 30 * M, maxChunkMs: 60 * M, ...over });
 const ev = (id: string, a: string, b: string, day = MON) =>
   makeEvent({ id, startsAt: new Date(at(a, day)), endsAt: new Date(at(b, day)) });
-
-function blockStore() {
-  let rows: DbScheduledBlock[] = [];
-  let n = 0;
-  const assertKeyFree = (key: string | null | undefined, selfId: string | null) => {
-    if (key != null && rows.some((r) => r.engineKey === key && r.id !== selfId)) {
-      throw new Error(`unique (userId, engineKey) violated: ${key}`);
-    }
-  };
-  return {
-    rows: () => rows,
-    listByUserInRange: async (_u: string, s: Date, e: Date) => rows.filter((b) => b.startsAt < e && b.endsAt > s),
-    create: async (userId: string, data: CreateScheduledBlockInput) => {
-      assertKeyFree(data.engineKey, null);
-      const row = makeBlock({ id: `r${++n}`, userId, taskId: null, ...data });
-      rows.push(row);
-      return row;
-    },
-    update: async (_u: string, id: string, data: UpdateScheduledBlockInput) => {
-      const row = rows.find((r) => r.id === id);
-      if (!row) throw Object.assign(new Error(`ScheduledBlock ${id} not found`), { name: 'NotFoundError' });
-      if ('engineKey' in data) assertKeyFree(data.engineKey, id);
-      Object.assign(row, data);
-      return row;
-    },
-    delete: async (_u: string, id: string) => { rows = rows.filter((r) => r.id !== id); },
-  };
-}
-
-function countingMirror() {
-  const calls = { create: 0, update: 0, delete: 0 };
-  let n = 0;
-  const mirror: ScheduleMirror = {
-    create: async () => { calls.create++; return { googleEventId: `g${++n}`, googleCalendarId: 'auto' }; },
-    update: async () => { calls.update++; return undefined; },
-    delete: async () => { calls.delete++; },
-  };
-  return { calls, mirror };
-}
-
-type Replanned = ApplyCounts & { google: { create: number; update: number; delete: number } };
-
-function world(tasks: Task[], over: Partial<Settings> = {}, events: CalendarEvent[] = []) {
-  const settings = weekdaySettings(over);
-  const store = blockStore();
-  const google = countingMirror();
-  const repos = () => ({
-    ...fakeRepos({ settings, tasks, events }),
-    scheduledBlocks: { listByUserInRange: store.listByUserInRange },
-  });
-  const replan = async (now: number): Promise<Replanned> => {
-    const before = { ...google.calls };
-    const desired = await computeDesiredSchedule(repos(), 'u1', now);
-    const counts = await applyDesiredSchedule(store, 'u1', desired, {
-      now, horizonEnd: horizonEndMs(now, settings.horizonDays), mirror: google.mirror,
-      requireStartToTrack: settings.requireStartToTrack, requireStartSince: settings.requireStartSince,
-    });
-    expect(counts).not.toHaveProperty('createFailed');
-    expect(counts).not.toHaveProperty('updateFailed');
-    expect(counts).not.toHaveProperty('deleteFailed');
-    return {
-      ...counts,
-      google: { create: google.calls.create - before.create, update: google.calls.update - before.update, delete: google.calls.delete - before.delete },
-    };
-  };
-  const preview = (now: number) => computeDesiredSchedule(repos(), 'u1', now);
-  const rowsOf = (taskId?: string) => store.rows()
-    .filter((r) => r.taskId != null && (taskId == null || r.taskId === taskId))
-    .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
-  /** "HH:MM–HH:MM" per row ("Tue " prefix off Monday, * for a Started one), sorted by start. */
-  const times = (taskId?: string) => rowsOf(taskId).map((r) => {
-    const hm = (d: Date) => d.toISOString().slice(11, 16) + (d.getTime() % M ? '½' : '');
-    const day = r.startsAt.toISOString().slice(0, 10) === MON ? '' : `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][r.startsAt.getUTCDay()]} `;
-    return `${day}${hm(r.startsAt)}–${hm(r.endsAt)}${r.startedAt ? '*' : ''}`;
-  });
-  const spentMin = (taskId: string, now: number) => computeSpentMs(taskId, store.rows(), settings.requireStartToTrack, now) / M;
-  /** POST /schedule/:id/start's own write on that row. */
-  const start = (r: DbScheduledBlock, now: number) => Object.assign(r, startBlockPatch(r.startsAt.getTime(), r.endsAt.getTime(), now));
-  const snapshot = () => store.rows().map((r) => `${r.id}:${r.startsAt.getTime()}-${r.endsAt.getTime()}:${r.engineKey}`).sort();
-  return { settings, store, replan, preview, rowsOf, times, spentMin, start, snapshot };
-}
-
-const noWrites = { created: 0, updated: 0, deleted: 0, google: { create: 0, update: 0, delete: 0 } };
 
 describe('assemble passes the setting to the engine', () => {
   const now = at('08:00');
@@ -211,15 +109,31 @@ describe('the gap that starts now', () => {
   });
 });
 
+describe('manual tracking: no shortened piece behind a sliding un-started piece', () => {
+  // now 09:00; A (P1, 60 min) sits 09:00–10:00 and slides with every poll. Before this was
+  // protected, B's shortened piece in the gap behind A (10:00–10:40, before a meeting) shrank every
+  // poll — 10:00–10:40, 10:05–10:40, … 10:25–10:40 — re-cutting B's rest each time, and was
+  // deleted at 09:30.
+  const tasks = [task('A', 60, { priority: 1, dueBy: null }), task('B', 120, { priority: 2, minChunkMs: 15 * M, dueBy: null })];
+  const events = [ev('m', '10:40', '17:00')];
+
+  it('B is planned past the meeting, and polling 09:00–09:35 writes exactly what it writes with the setting off (A sliding)', async () => {
+    const on = world(tasks, { requireStartToTrack: true, fillShortGaps: true }, events);
+    const off = world(tasks, { requireStartToTrack: true }, events);
+    await on.replan(at('09:00'));
+    await off.replan(at('09:00'));
+    expect(on.times('B')).toEqual(['Tue 09:00–10:00', 'Tue 10:00–11:00']);
+    for (let now = at('09:05'); now <= at('09:35'); now += 5 * M) {
+      const a = await on.replan(now);
+      const b = await off.replan(now);
+      expect(a.google, new Date(now).toISOString()).toEqual(b.google);
+    }
+    expect(on.times('B')).toEqual(['Tue 09:00–10:00', 'Tue 10:00–11:00']);
+  });
+});
+
 // ---------------------------------------------------------------------------------------------
 // Seeded random days (a fixed LCG: deterministic, no clock).
-
-function rng(seed: number) {
-  let s = seed;
-  const next = () => (s = (s * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
-  const pick = <T,>(a: readonly T[]): T => a[Math.floor(next() * a.length)]!;
-  return { next, pick };
-}
 
 /** Meetings on Monday and Tuesday that leave short gaps, 1–2 tasks, a buffer. */
 function randomDay(seed: number) {

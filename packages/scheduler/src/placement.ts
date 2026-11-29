@@ -126,6 +126,18 @@ function shortenedPieceMs(
 }
 
 /**
+ * Manual tracking: an un-started piece placed in the gap that starts at "now" slides forward with
+ * every replan, and so does whatever is placed right behind it — the start of the gap after it
+ * moves with it. `frontier` is the end of that sliding chain (initially now): a placement that
+ * starts at or before it (on the 5-minute grid) joins the chain and pushes it to its own end plus
+ * the buffer. Slots starting at or before the frontier take full pieces only, so no shortened
+ * piece sits in a gap that would shrink with every replan.
+ */
+export function slidingFrontier(frontier: number, placement: Placement, gapMs: number): number {
+  return placement.start <= Math.ceil(frontier / GRID_MS) * GRID_MS ? Math.max(frontier, placement.end + gapMs) : frontier;
+}
+
+/**
  * "Fill short gaps" placement for one task's remaining `durationMs`.
  *
  * Pieces are today's even split (`splitDuration`) placed earliest-first with `placeItem`'s exact
@@ -139,7 +151,7 @@ function shortenedPieceMs(
  *
  * A task that cannot be cut into [min, max] pieces at all ("min wins", or less than min in total)
  * is never shortened. Slots starting at or before `protectUntil` (the gap that starts at "now",
- * manual tracking) take full pieces only. The buffer is reserved around each piece exactly as in
+ * manual tracking, extended over the sliding chain — `slidingFrontier`) take full pieces only. The buffer is reserved around each piece exactly as in
  * `placeItem`; the fit never consults it.
  */
 export function placeTaskPieces(
@@ -168,6 +180,9 @@ export function placeTaskPieces(
   // the smaller pieces of a re-split rest (protected, it takes full pieces only).
   let latestEnd = -Infinity;
   let anyShortened = false;
+  // The protected (sliding) region: a piece of this task placed in it slides too, so the gap
+  // behind that piece is protected as well (see `slidingFrontier`).
+  let frontier = protectUntil;
 
   while (queue.length > 0) {
     const target = queue[0]!;
@@ -188,7 +203,7 @@ export function placeTaskPieces(
         placement = { start, end: start + target };
         break;
       }
-      if (!afterLatest || (protectUntil !== undefined && s.start <= protectUntil)) continue;
+      if (!afterLatest || (frontier !== undefined && s.start <= frontier)) continue;
       const p = shortenedPieceMs(s, target, rest, minChunkMs, maxChunkMs, deadline);
       if (p > 0) {
         const start = Math.ceil(s.start / GRID_MS) * GRID_MS;
@@ -206,6 +221,7 @@ export function placeTaskPieces(
 
     placements.push(placement);
     latestEnd = Math.max(latestEnd, placement.end);
+    if (frontier !== undefined) frontier = slidingFrontier(frontier, placement, gapMs);
     if (shortened > 0) anyShortened = true;
     remainingFree = subtractIntervals(remainingFree, [
       { start: placement.start - gapMs, end: placement.end + gapMs },
