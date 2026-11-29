@@ -77,6 +77,19 @@ How it is built:
 - Without the option, it still aborts: unknown errors stay fatal.
 - 401 and auth errors in the middle of an apply still abort.
 
+### 4b. Mirrored moves in dependency order (`apply.ts`, Review A, 2026-11-29)
+
+- **The sweep runs first.** A stale row only vacates a range. One whose removal fails or is skipped holds its range.
+- **Mirrored moves go in dependency order.** A mirrored row is moved only into a range no other mirrored row still occupies in Google: the row vacating a range goes before the row entering it.
+- **A blocked move is not sent.** A move whose target overlaps a range still held (a move or removal refused, skipped or unanswered this pass, or a move deferred here) is deferred (`updateDeferred`). It holds its own range, and so on transitively.
+- **Why:** one refused or unanswered move could otherwise leave two blocks Google shows on the same time — and once both begin, the same time counted twice. The reviewer's case: A's move accepted onto B's range, B's move unanswered, Google gone for the outage.
+- **Healthy case:** only the order of the writes changes. There are no extra writes, and the steady state is still zero writes.
+- **Cycles** (two rows swapping places, a ring) cannot be ordered.
+  - While the pass has met no failure, a cycle is sent in plan order.
+  - After a failure, it is deferred whole.
+  - Residual: a failure in the middle of a cycle (e.g. the second half of a swap refused) overlaps the two rows until the next cycle re-plans them (tested and documented).
+- **Unified with the interim `held` list:** deferred moves join it, so neither creates nor never-mirrored moves land on them.
+
 ### 5. Re-planning around stuck blocks (`planAndApply`, online)
 
 This replaces the "proper fix next" of the B2c interim rule. The online path runs:
@@ -207,15 +220,26 @@ This replaces the "proper fix next" of the B2c interim rule. The online path run
 - **Plan quality while deferred.** Blocks Google shows do not make room: an urgent task takes the next free slot and reshuffles at recovery. A completed task's held blocks stay until Google is back. With a broken grant this lasts until the user reconnects.
 - **Deletes made by routes while Google is unreachable leave their Google entries behind.** That covers `DELETE /schedule/:id`, task/habit delete, the manual-mode sweep, Start's short-piece removal, and app-event delete. This is owner decision 4; it needs step 2. App-event edits that never reached Google stay local (a later full resync can undo them, as before).
 - **A write that timed out but landed** is pinned by the next drift at Google's time (unchanged).
-- **Two mirrored rows overlapping.** The repair passes run online, so a third refusal in a row can still leave two mirrored rows overlapping until the next cycle. The DB-only last pass cannot move a mirrored row.
-- **Churn around refused rows:**
-  - transient refusals are not remembered, so a block a 5xx keeps refusing for many cycles may move its neighbours and back once per cycle;
-  - definite refusals are bounded by `STUCK_HOLD_MS`.
+- **Two mirrored rows overlapping.** Since the dependency order (rule 4b), a move is never sent onto a range another mirrored row still holds. One residual remains: a CYCLE of moves (a swap, a ring) sent while Google was healthy, whose later half fails. The two rows overlap until the next cycle re-plans them; if both begin before that, their time is counted twice.
+- **A row a transient 5xx keeps refusing** costs about three calls per cycle (its move in each online pass), is not remembered, and may move its neighbours and back once per cycle while it lasts.
+- **A row Google refused for good** is held for `STUCK_HOLD_MS` (30 min). That also delays its retry once Google would accept it again (by up to 30 minutes).
 - **Held rows beyond the horizon** are outside assemble's view: their key is not reserved, so a reissue is not created (`createDeferred`) and the plan is short one piece while deferred.
 - **A mirrored past row** matched by a reissued key (manual tracking) is not moved while deferred: its piece is missing until recovery.
 - **A Started, un-pinned, mirrored row** is not held; the apply's refusal path keeps it.
-- **In memory only.** The back-off, `stuckRows` and the "unreachable since" state live in one process; a restart forgets them (harmless: the first replan re-learns).
+- **In memory only.** The back-off, `stuckRows`, the "unreachable since" state and the unadopted-event memory live in one process. A restart forgets them. That is harmless for the first three (the first replan re-learns). For the last one, an event a lost insert left for a row removed during the outage is then never removed (as before this batch); each entry is also dropped after 7 days, and at most 500 are kept per user.
+- **A lasting failure that is not an outage** (a persistent 401, an OAuth client Google rejects) is planned around like an outage. It is announced once, then a reminder "still cannot be used" with the error class/status at most once per hour while it lasts (`STILL_UNUSABLE_REPORT_MS`).
+- **Network vs bug at the client boundary.** Only `TypeError("fetch failed")` — Node's fetch's network failure — becomes a `GoogleNetworkError`. A fetch-time programming error (an invalid header value, a URL it cannot parse) is rethrown as it is and stays fatal. What cannot be told apart: a `fetch failed` caused by something local (e.g. a proxy misconfiguration) reads as "unreachable".
 - **The first replan of an outage** waits up to ~30 s outside the lock.
+
+### Rows removed during an outage whose insert may have landed (Review A, 2026-11-29)
+
+- **The case:** a row with no stored event id may still have an event in Google — its insert under the derived id landed, the answer was lost. If a deferred, circuit-open or unanswered pass removes such a row, the event cannot be looked for. Before this batch the next healthy sweep removed it.
+- **The fix:**
+  - the apply reports such rows (`ApplyOutcome.unadoptedLeft`, `planAndApply` result, `planDeferred`'s callback);
+  - reconcile remembers them per user (`ReconcileDeps.unadoptedEvents`, `rememberUnadoptedEvents`, bounded);
+  - on the next healthy cycle reconcile deletes `eventIdFor('block', rowId)`, best effort (404/410 = done), stopping when Google is unusable again.
+- **Never for a row that had a stored event id:** removing those during an outage is owner decision 4 (step 2).
+- **Server deletes too:** server-side removals of such rows during an outage (DELETE /schedule, task/habit delete) still go through `unadopted-events.ts`, best effort and logged on failure, as before.
 
 ## Step 2 (not built)
 
