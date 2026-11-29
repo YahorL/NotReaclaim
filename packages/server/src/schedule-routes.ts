@@ -4,7 +4,7 @@ import { NotFoundError, type ScheduledBlock, type UpdateScheduledBlockInput } fr
 import type { AppDeps, AfterMutation } from './app.js';
 import { isMirrored, prefetchAccessToken, type PrefetchedToken } from './google-writeback.js';
 import { removeBlockAndEvent } from './block-removal.js';
-import { removeUnadoptedEvents } from './unadopted-events.js';
+import { removeUnadoptedEventsDetached } from './unadopted-events.js';
 import { discardUnstartedPastBlocks } from './manual-sweep.js';
 import { deletedOnStart, endRunningPieces, runningTargets, SHORT_PIECE_MS } from './running-pieces.js';
 import { resolveRange } from './range.js';
@@ -176,7 +176,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     if (block === 'needs-token') block = await attempt(await prefetchAccessToken(deps, userId));
     if (block === 'needs-token') throw new Error('unreachable: a token was passed');
     // A deleted piece with no id: the event a lost insert may have left (unadopted-events.ts).
-    await removeUnadoptedEvents(app, deps, userId, removedPieces, now);
+    removeUnadoptedEventsDetached(app, deps, userId, removedPieces, now);
     if (!block) return reply.code(400).send({ code: 'bad_request', message: 'Only task blocks can be started' });
     announceBlockWrite(userId);
     afterMutation(userId);
@@ -230,7 +230,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     const first = await deleteUnderLock(isMirrored(peek) ? await prefetchAccessToken(deps, userId) : null);
     if (first === 'needs-token') await deleteUnderLock(await prefetchAccessToken(deps, userId));
     // A row with no id: the event a lost insert may have left under its derived id (unadopted-events.ts).
-    if (deleted.row) await removeUnadoptedEvents(app, deps, userId, [deleted.row], deps.now());
+    if (deleted.row) removeUnadoptedEventsDetached(app, deps, userId, [deleted.row], deps.now());
     // Tell the other tabs; no replan (there are no replan counts to report) unless a Started
     // block went, see above.
     announceBlockWrite(userId);

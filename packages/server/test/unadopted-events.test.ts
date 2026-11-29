@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { ScheduledBlock, Settings, Task, User } from '@notreclaim/db';
-import { GoogleApiError, GoogleNotConnectedError, eventIdFor, reconcile } from '@notreclaim/google';
+import { GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleNotConnectedError, eventIdFor, reconcile } from '@notreclaim/google';
 import { buildTestApp, tokenFor, type TestAppOptions } from './fakes.js';
 
 /**
@@ -52,9 +52,16 @@ function harness(opts: TestAppOptions = {}) {
     deleteEvent: async (_t, calendarId, googleEventId) => { deleted.push([calendarId, googleEventId]); },
     ...opts,
   });
-  const send = async (method: 'DELETE' | 'PATCH' | 'POST', url: string, payload?: Record<string, unknown>) =>
+  /** The reply only: the clean-up runs detached (re-review B). */
+  const sendRaw = async (method: 'DELETE' | 'PATCH' | 'POST', url: string, payload?: Record<string, unknown>) =>
     ctx.app.inject({ method, url, headers: { authorization: `Bearer ${await tokenFor(ctx.app)}` }, ...(payload ? { payload } : {}) });
-  return { ...ctx, deleted, send, tokenLookups: () => tokenLookups };
+  /** The reply, then the detached clean-up settled. */
+  const send = async (method: 'DELETE' | 'PATCH' | 'POST', url: string, payload?: Record<string, unknown>) => {
+    const res = await sendRaw(method, url, payload);
+    for (let i = 0; i < 60; i++) await new Promise<void>((r) => setImmediate(r));
+    return res;
+  };
+  return { ...ctx, deleted, send, sendRaw, tokenLookups: () => tokenLookups };
 }
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -120,6 +127,47 @@ describe('removing a block row that holds no Google id also removes its row-deri
     const h = harness({ blocks: [block({ googleEventId: 'g-b1', googleCalendarId: 'cal-auto' })] });
     await h.send('DELETE', '/schedule/b1');
     expect(h.deleted).toEqual([['cal-auto', 'g-b1']]);
+  });
+
+  it.each([
+    ['DELETE /schedule/:id', 'DELETE', '/schedule/b1', undefined],
+    ['PATCH unpin that removes the block', 'PATCH', '/schedule/b1', { pinned: false }],
+  ] as const)('%s answers without waiting for the clean-up; it still runs to the end', async (_name, method, url, payload) => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let started = 0;
+    const h = harness({ blocks: [block()], deleteEvent: async () => { started += 1; await gate; } });
+    const res = await h.sendRaw(method, url, payload);
+    expect([200, 204]).toContain(res.statusCode);
+    for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r));
+    expect(started).toBe(1); // the Google call is pending, the reply is out
+    release();
+    for (let i = 0; i < 20; i++) await new Promise<void>((r) => setImmediate(r));
+  });
+
+  it('a broken Google connection (flagged) is silent: no token lookup, no call, no warn line', async () => {
+    const h = harness({ blocks: [block()], users: [connected({ googleAuthBrokenAt: new Date(0) })] });
+    await h.app.ready();
+    const warn = vi.spyOn(h.app.log, 'warn');
+    expect((await h.send('DELETE', '/schedule/b1')).statusCode).toBe(204);
+    expect(h.tokenLookups()).toBe(0);
+    expect(h.deleted).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('a token lookup that finds the grant revoked is silent; another auth failure stays loud', async () => {
+    const quiet = harness({ blocks: [block()], getAccessToken: async () => { throw new GoogleGrantRevokedError(); } });
+    await quiet.app.ready();
+    const quietWarn = vi.spyOn(quiet.app.log, 'warn');
+    await quiet.send('DELETE', '/schedule/b1');
+    expect(quietWarn).not.toHaveBeenCalled();
+
+    const outage = new GoogleAuthError('token endpoint down');
+    const loud = harness({ blocks: [block()], getAccessToken: async () => { throw outage; } });
+    await loud.app.ready();
+    const loudWarn = vi.spyOn(loud.app.log, 'warn');
+    await loud.send('DELETE', '/schedule/b1');
+    expect(loudWarn).toHaveBeenCalledTimes(1);
   });
 
   it('PATCH unpin that removes a hand-placed, not begun block with no id: the derived event goes too', async () => {

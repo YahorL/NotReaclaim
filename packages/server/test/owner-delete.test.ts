@@ -243,6 +243,20 @@ describe('DELETE /tasks/:id removes the Google events of its upcoming and in-pro
     expect(h.trace).toEqual(['tasks.delete t1', 'token', 'google.deleteEvent cal-auto/g-new | lockHeld=0']);
   });
 
+  it('the clock is read inside the lock: a block that ended while the delete waited is past — its event is kept', async () => {
+    let clock = Date.parse('2026-01-05T00:00:00.000Z');
+    const h = harness({ tasks: [task()], blocks: seededBlocks(), now: () => clock });
+    let release!: () => void;
+    const held = h.withUserLock('u1', () => new Promise<void>((resolve) => { release = resolve; }));
+    const pending = h.send('DELETE', '/tasks/t1');
+    await flush();
+    clock = Date.parse('2026-01-05T00:20:00.000Z'); // 'running' (to 00:15) ended while the delete waited
+    release();
+    await held;
+    expect((await pending).statusCode).toBe(204);
+    expect(h.trace.filter((t) => t.startsWith('google'))).toEqual(['google.deleteEvent cal-auto/g-up | lockHeld=0']);
+  });
+
   it('only the deleted task\'s rows count: another row vanishing meanwhile (drift, outside the lock) is not touched on Google', async () => {
     const h = harness({ tasks: [task(), task({ id: 't2' })], blocks: seededBlocks() });
     const del = h.tasks.delete;

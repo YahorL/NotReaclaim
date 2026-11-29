@@ -1,7 +1,7 @@
 import { NotFoundError, type ScheduledBlock, type TaskWithSubtasks } from '@notreclaim/db';
 import type { AppDeps } from '../app.js';
 import { isOrphanOnUnpin, removeBlockAndEvent } from '../block-removal.js';
-import { removeUnadoptedEvents } from '../unadopted-events.js';
+import { removeUnadoptedEventsDetached } from '../unadopted-events.js';
 import { dataChanged } from '../events.js';
 import { isMirrored, prefetchAccessToken, type PrefetchedToken } from '../google-writeback.js';
 import type { ServiceContext } from './context.js';
@@ -124,7 +124,7 @@ export async function updateBlock(
   if (result === 'needs-token') result = await attempt(await prefetchAccessToken(deps, userId));
   if (result === 'needs-token') throw new Error('unreachable: a token was passed');
   // A removed row with no id: the event a lost insert may have left (unadopted-events.ts).
-  if (removedRow.row) await removeUnadoptedEvents(app, deps, userId, [removedRow.row], now);
+  if (removedRow.row) removeUnadoptedEventsDetached(app, deps, userId, [removedRow.row], now);
   announceBlockWrite(deps, userId);
   const replan = ctx.afterMutation(userId);
   return { result, replan };

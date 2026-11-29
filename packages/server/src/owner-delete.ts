@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { ScheduledBlock } from '@notreclaim/db';
 import type { AppDeps } from './app.js';
 import { isMirrored, prefetchAccessToken } from './google-writeback.js';
-import { deleteEventsBestEffort, logLeft } from './google-delete-loop.js';
+import { deleteEventsBestEffort, logLeft, runDetached } from './google-delete-loop.js';
 import { removeUnadoptedEvents } from './unadopted-events.js';
 
 /** Upper bound for "every row from now on": a plain ISO year the database stores as is. */
@@ -38,17 +38,19 @@ export async function deleteWithMirroredEvents<T>(
   deleteOwners: () => Promise<T>,
   logFields: Record<string, unknown>,
 ): Promise<T> {
-  const from = new Date(deps.now());
-  const { result, events, unmirrored } = await deps.withUserLock(userId, async () => {
-    // Rows overlapping [now, ∞): exactly the blocks that end after now. One `now` for both
-    // reads, so a row that merely ends meanwhile is never taken for a deleted one.
+  const { result, events, unmirrored, from } = await deps.withUserLock(userId, async () => {
+    // Rows overlapping [now, ∞): exactly the blocks that end after now. The clock is read HERE,
+    // under the lock: a delete queued behind a long apply must not take a block that ended while
+    // it waited for an upcoming one ("keep past"). One `now` for both reads, so a row that merely
+    // ends meanwhile is never taken for a deleted one.
+    const from = new Date(deps.now());
     const upcoming = () => deps.repos.scheduledBlocks.listByUserInRange(userId, from, END_OF_TIME);
     const captured = (await upcoming()).filter(owns);
     const result = await deleteOwners();
-    if (captured.length === 0) return { result, events: [], unmirrored: [] };
+    if (captured.length === 0) return { result, events: [], unmirrored: [], from };
     const remaining = new Set((await upcoming()).map((b) => b.id));
     const gone = captured.filter((b) => !remaining.has(b.id));
-    return { result, events: gone.filter(isMirrored), unmirrored: gone.filter((b) => !isMirrored(b)) };
+    return { result, events: gone.filter(isMirrored), unmirrored: gone.filter((b) => !isMirrored(b)), from };
   });
   // The Google side runs DETACHED (Review B): the request answers as soon as the database
   // delete has committed and the lock is free, instead of waiting for every event (N × up to the
@@ -56,9 +58,10 @@ export async function deleteWithMirroredEvents<T>(
   // apply only walk rows — so the follow-up replan cannot meet or re-create them. A process cut
   // off mid-loop (shutdown) leaves the rest, exactly like a failure. Never rejects.
   if (events.length > 0 || unmirrored.length > 0) {
-    void removeOwnerEvents(app, deps, userId, events, unmirrored, from.getTime(), logFields).catch((err) => {
-      try { app.log.warn({ err, userId, ...logFields }, 'google write-back failed: events of a deleted task or habit not removed remotely'); } catch { /* best effort */ }
-    });
+    runDetached(
+      app, { fields: { userId, ...logFields }, message: 'google write-back failed: events of a deleted task or habit not removed remotely' },
+      () => removeOwnerEvents(app, deps, userId, events, unmirrored, from.getTime(), logFields),
+    );
   }
   return result;
 }

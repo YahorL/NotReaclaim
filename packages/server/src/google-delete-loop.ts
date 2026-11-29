@@ -54,3 +54,20 @@ export function logLeft(app: FastifyInstance, err: unknown, left: readonly strin
     // logging is best effort
   }
 }
+
+/**
+ * Run a Google clean-up DETACHED from the request: the caller answers, announces and replans
+ * without waiting (each Google call can take up to the 15 s timeout). Call it only after the
+ * user lock is released and the database writes it follows have committed. Never rejects: an
+ * error is caught and logged at warn; a process cut off mid-way (shutdown) leaves the rest, the
+ * same as a failure.
+ */
+export function runDetached(app: FastifyInstance, onError: { fields: Record<string, unknown>; message: string }, work: () => Promise<void>): void {
+  void (async () => {
+    try {
+      await work();
+    } catch (err) {
+      try { app.log.warn({ err, ...onError.fields }, onError.message); } catch { /* best effort */ }
+    }
+  })();
+}

@@ -6,7 +6,7 @@ import { NotFoundError, type CategoryRepository, type ScheduledBlock, type Setti
 import { prefetchAccessToken, type PrefetchedToken } from '../google-writeback.js';
 import { endRunningPiecesUnderLock } from '../running-pieces.js';
 import { deleteWithMirroredEvents } from '../owner-delete.js';
-import { removeUnadoptedEvents } from '../unadopted-events.js';
+import { removeUnadoptedEventsDetached } from '../unadopted-events.js';
 import type { AppDeps } from '../app.js';
 import { dataChanged } from '../events.js';
 import { CHUNK_ORDER, type createTaskSchema, type updateTaskSchema } from '../schemas.js';
@@ -53,7 +53,7 @@ async function endTaskRunningPieces(
   // A piece to delete got a Google event while this waited: come back once with a token.
   if (changed === 'needs-token') changed = await attempt(await prefetchAccessToken(deps, userId));
   // A deleted piece with no id: the event a lost insert may have left (unadopted-events.ts).
-  await removeUnadoptedEvents(app, deps, userId, removed, now);
+  removeUnadoptedEventsDetached(app, deps, userId, removed, now);
   return changed === 'needs-token' ? 0 : changed; // unreachable: a token was passed
 }
 
