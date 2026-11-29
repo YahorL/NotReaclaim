@@ -1,0 +1,79 @@
+# Started tiles: Unpin, Delete, Start — part 1 as built
+
+- **Status:** part 1 is implemented on `fix/started-tiles`, based on `1650929`.
+- **Part 2** ("not here" for future tiles and habit occurrences) is the next batch; it is outlined in §5.
+- **Design and options:** `~/.claude/projects/-home-nyx-ai-Projects-NotReclaim/notes/design-started-tiles.md`.
+
+## 1. Owner decisions (2026-11-30)
+
+1. **Unpin is not offered on a Started block.**
+   - A Started block is always treated as pinned in planning and apply.
+   - The API refuses unpinning one (400), and so does MCP.
+   - Rows already un-pinned and Started are protected without a data migration.
+2. **A block that is running right now has no ×, only Stop.** Stop keeps the time worked. The delete route refuses a running Started block.
+3. **× on a past task block (Started or not) means "Remove from record".** The web asks for confirmation first. The record is removed and that time is planned again at once.
+   - Future tiles and habit occurrences keep today's behaviour until part 2.
+4. **Start and "Start next":**
+   - Automatic tracking: Start on a piece that is already running keeps its start and minutes.
+   - Manual tracking: Start ends a running Started block at the hand-over, so there is no 15-minute overlap.
+   - "Start next" skips the running task's own next part.
+   - The `unpin_block` MCP text says to use the app's Stop.
+
+## 2. Rules as built
+
+### Core
+- `spent.ts` `isPinnedRow(b) = b.pinned || b.startedAt != null`. It is used in:
+  - `assemble.ts`: `pinnedBlocks`, i.e. busy time and coverage while the block runs or lies ahead;
+  - `assemble.ts`: beyond-horizon Started coverage;
+  - `apply.ts`: the first loop's pinned branch, so the row is never matched, moved, swept or replaced, and its echo is skipped.
+- Started keys are never issued by assemble, so the pinned branch never releases one in practice. A plan that names one anyway gets the pinned holder's treatment: the key is released and the block created anew; the Started row's times are untouched.
+- The pinned pass (`mirrorPinnedBlocks`) still keys on the flag. An un-pinned Started row cannot move (a drag pins it again), so a steady state writes nothing to Google. This is tested through `reconcile`, poll after poll, in both modes.
+- Deferred planning (`hold.ts` `isHeldMirrored`) still excludes Started rows: they keep their own (now pinned) rules.
+- The trailing task buffer is unchanged: an ended un-pinned Started row is already frozen in automatic tracking.
+
+### Server
+- **PATCH `{pinned:false}` on a Started row** (`services/blocks.ts` `updateBlock`, under the lock) answers 400 with `STARTED_UNPIN_MESSAGE`. Nothing is written or announced and there is no replan. A drag (times + `pinned: true`) is still allowed.
+- **DELETE `/schedule/:id`** (`schedule-routes.ts`):
+  - A Started row with `endsAt > now` is refused with 400 `RUNNING_DELETE_MESSAGE`. This covers a running block and one still ahead (the web's "running" rule).
+  - The decision uses the row read under the lock, never the unlocked peek.
+  - Any **past task block** (`endsAt <= now`) is removed together with its Google event and any unadopted derived event, announced, and **re-planned at once**.
+  - A future block is deleted with no replan, as before.
+- **Start:**
+  - Automatic tracking:
+    - A block that has begun keeps its times (`startBlockPatch(..., keepBegun)`: stamp and pin only).
+    - A Started block still running is left exactly as it is (`{pinned: true}`; `startedAt` kept); other running blocks are not touched.
+  - Manual tracking: a running **Started** block ends at the hand-over through `endRunningPieces`, with the same rules as automatic tracking: begun under 7.5 minutes ago it is removed. Un-started blocks are never touched.
+- **MCP `unpin_block`:** the text says "a started block cannot be unpinned: it is tracked work and stays where it is — to end it, use Stop in the app." It already refused Started blocks.
+
+### Web
+- `WeekGrid`: no Unpin on a Started tile, and no × on a running tile (`runningKeys`).
+- `BlockDetailCard`: Stop for a running block; Unpin only for a pinned block that was never Started; Delete is labelled "Remove from record" for a past task block (`detail.past`).
+- `Planner`: × or Delete on a past task block opens `ConfirmDialog` ("Remove from record?"); confirming deletes the block, using the existing optimistic delete with rollback. A future block is deleted at once.
+- `currentOrNext`: `startNext` skips blocks of the running task.
+
+## 3. Before deploy: count the protected rows (read-only)
+
+Run on the production host from `/opt/notreclaim`. Credentials come from the `db` container's own environment, and the session is read-only:
+
+```sh
+cd /opt/notreclaim && docker compose exec -T db sh -c 'PGOPTIONS="-c default_transaction_read_only=on" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' <<'SQL'
+SELECT count(*) FROM "ScheduledBlock" WHERE "startedAt" IS NOT NULL AND pinned = false AND "endsAt" > now();
+SQL
+```
+
+The count is the number of un-pinned Started blocks still running or ahead. The next replan used to sweep them; after this change they stay as they are.
+
+## 4. Known limits
+
+- **Buffer 0 in automatic tracking** (replan-after-Started spec, unchanged): a Stop that ends the block at `now` puts the rest straight back.
+- **The wake-up timer is lost on a restart.** Boot re-arms Started blocks still running or ahead.
+- **A Started block dragged into the future** is "running" by the web's rule. It cannot be deleted until it has ended; Stop on it gives start + 15 minutes.
+- **A running never-Started piece (automatic tracking):** the API still deletes it; only the web hides its ×.
+- **Pause after an explicit Stop:** not built. It needs a stop marker.
+- **The legacy un-pinned flag stays on old rows.** It is harmless, since planning ignores it for Started rows.
+
+## 5. Part 2 (next batch, not built): "not here"
+
+- **Future planned tiles:** × removes the tile and its Google event, and the app remembers the slot. The block is kept as an invisible marker until its end, using one new nullable column.
+- **Effect:** the task's time is planned elsewhere, never back in that slot. A habit occurrence skips that day (the day counts as used). An Undo toast clears the marker.
+- **Code touched:** assemble (exclude the marker range from that item's windows; consume a habit's day); apply (markers are never matched or swept, and are purged after their end); every reader skips markers (GET /schedule, stats, drift, the manual sweep).

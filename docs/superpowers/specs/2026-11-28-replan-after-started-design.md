@@ -105,18 +105,9 @@ Even an on-time Start on a 2-hour, two-part task swept the second part at the pr
 
 - **Buffer 0 in automatic tracking.** A Stop that ends the block at `now` puts the rest straight back. It starts counting at once, and the top bar shows it running again. The same is already true for Stop on a never-Started piece. Accepted (Q3); a pause needs a stop marker.
 - **Restarts.** Timers do not survive a restart, so boot re-arms every Started block still running or ahead. A Started block that ends WHILE the server is down is not armed (it has already ended): its task's rest is planned at the user's next replan (the next poll for Google users, the next edit or Re-plan otherwise).
-- **Unpin on a Started tile** (pre-existing; this change leaves it **the same**, pinned by a test):
-  - In manual tracking, an un-pinned Started block that is still running is swept by the next replan.
-  - In automatic tracking, one still ahead is swept the same way.
-  - The new key rule fixes the related worse case only: an un-pinned **ended** Started row is never moved.
-  - Follow-up: treat Started rows like pinned ones in apply and assemble, or hide Unpin on Started tiles.
-- **Un-pinned, keyed Started block ahead** (follows from the Unpin limit above).
-  - A Started block holds its task anywhere ahead when it is pinned, or un-pinned without an engine key.
-  - An un-pinned Started block that still holds an engine key is swept by the next replan.
-  - Its task's time then appears only at the FOLLOWING replan: with no Started row left, the wake-up is cancelled, not armed.
-  - Follow-up: treat Started rows like pinned ones in apply, or hide Unpin on Started tiles.
+- ~~**Unpin on a Started tile**~~ and ~~**Un-pinned, keyed Started block ahead**~~ — **fixed 2026-11-30** (`2026-11-30-started-tiles-design.md`): a Started block counts as pinned in planning and apply whatever its flag (rows already un-pinned are protected with no migration), Unpin is no longer offered on it, and the API refuses it.
 - **Arming is best effort.** After a transient DB error on the latest arming read, there may be no timer until the user's next replan (logged).
-- **Open product question: what should deleting a block mean?** Today a deleted Started block's task is planned again at once, usually from now (§3), and the minutes worked on it are dropped. Deleting any other block plans nothing until the next replan.
+- **What deleting a block means** — decided 2026-11-30 (`2026-11-30-started-tiles-design.md`): a running Started block cannot be deleted (Stop it); a PAST task block is removed from the record and its time planned again at once; a future block keeps today's behaviour until "not here" (part 2).
 - **Hand-placed never-Started blocks beyond the horizon** (pre-existing, not changed here): such a block is not read by assemble, so it does not cover its length, and that time can be planned again inside the horizon. Started blocks there are handled (§2).
 - **Early Start moves pieces.** Early Start moves the block onto earlier time. The task's own later parts and other tasks re-flow like on any replan (updates, no create or delete). A Start that lengthens the block (§2) shrinks the later parts at the press instead.
 - **Start on an off-grid planned start** (10:10 → 10:15) drops 5 minutes. This is the pre-existing `round15` behaviour.
