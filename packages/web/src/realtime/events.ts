@@ -9,6 +9,7 @@ export type ServerEvent =
   | { type: 'sync.completed'; userId: string; sync: unknown; counts: unknown }
   | { type: 'task.changed'; userId: string; taskId: string; action: 'created' | 'updated' | 'deleted' }
   | { type: 'google.status'; userId: string; broken: boolean }
+  | { type: 'google.status'; userId: string; unreachable: boolean }
   | { type: 'data.changed'; userId: string; resources: DataResource[] };
 
 /** Each announced resource → the one query root it refreshes (1:1, by name). */

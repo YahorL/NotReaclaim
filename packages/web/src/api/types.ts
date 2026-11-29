@@ -175,6 +175,8 @@ export interface ReconcileResult {
   attached?: number;
   /** Engine blocks whose Google insert failed this cycle (retried next cycle); absent from older responses. */
   attachFailed?: number;
+  /** The plan was made without Google (it could not be reached): changes sync when it is back. */
+  googleDeferred?: boolean;
 }
 
 export interface CreateTaskInput {
@@ -226,7 +228,12 @@ export interface UpdateCalendarEventInput { title?: string; startsAt?: string; e
 export interface CreateScheduledBlockInput { taskId: string; startsAt: string; endsAt: string; }
 
 /** Health of the Google Calendar link. `brokenAt` is set once a token refresh was rejected. */
-export interface GoogleStatus { connected: boolean; brokenAt: string | null; }
+export interface GoogleStatus {
+  connected: boolean;
+  brokenAt: string | null;
+  /** Since when Google Calendar could not be used (plans are made without it; changes wait); absent from older servers. */
+  unreachableSince?: string | null;
+}
 
 /** An OAuth grant (e.g. Claude) in Settings → Connected apps. `clientHost` is the client id's host, or a static client's raw id. */
 export interface ConnectedApp {

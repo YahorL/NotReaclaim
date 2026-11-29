@@ -31,6 +31,7 @@ import { BlockDetailCard, type BlockDetail } from '../planner/BlockDetailCard';
 import { classifyBlock } from '../planner/weekModel';
 import { usePlannerFilters, isFilteredOut, ALL_SHOWN } from '../planner/usePlannerFilters';
 import { newBlockIds, dropInDelays, dropInDuration } from '../planner/replanDiff';
+import { GoogleUnreachableLine } from '../shell/GoogleUnreachableNote';
 import { usePrefersReducedMotion } from '../../theme/usePrefersReducedMotion';
 import { useDelayedKeys } from '../lib/useDelayed';
 import { pendingTileKeys, dropPlaceholdersFrom } from '../planner/pendingWrites';
@@ -417,6 +418,8 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
         {!compact && <NextUpCard now={now} className={`w-[330px] shrink-0 ${rise(1)}`} />}
       </div>
       {replan.isError && <p className="-mt-2 shrink-0 px-1 text-[13px] text-danger">Re-plan failed. Try again.</p>}
+      {/* Planned without Google (it could not be reached): the plan is saved here; say so calmly. */}
+      {replan.isSuccess && replan.data?.googleDeferred && <GoogleUnreachableLine testId="replan-google-deferred" className="-mt-2 px-1" />}
     <div className={`flex min-h-0 flex-1 ${compact ? 'gap-2' : 'gap-5'}`}>
       <div ref={gridRef} data-testid="planner-grid-pane" className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${rise(2)}`}>
         {/* Panel hidden: the card floats over the grid instead of taking a column — narrowing the

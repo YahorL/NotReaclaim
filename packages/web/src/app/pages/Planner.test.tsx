@@ -62,6 +62,28 @@ describe('Planner', () => {
     await waitFor(() => expect(replan).toHaveBeenCalledTimes(1));
   });
 
+  it('a Re-plan made without Google (unreachable) succeeds and says so calmly — not "Re-plan failed"', async () => {
+    const replan = vi.fn(async () => ({ created: 1, updated: 0, deleted: 0, pinned: 0, removed: 0, googleDeferred: true }));
+    const api = makeApi({ replan });
+    renderWithProviders(<Planner now={() => NOW} />, { api });
+    await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
+    fireEvent.click(within(screen.getByTestId('unscheduled-warning')).getByRole('button', { name: /re-plan/i }));
+    const note = await screen.findByTestId('replan-google-deferred');
+    expect(note).toHaveAttribute('role', 'status');
+    expect(note).toHaveTextContent("Google Calendar can't be reached — changes will sync when it's back");
+    expect(screen.queryByText(/re-plan failed/i)).toBeNull();
+  });
+
+  it('a Re-plan that used Google shows no such note', async () => {
+    const replan = vi.fn(async () => ({ created: 0, updated: 0, deleted: 0, pinned: 0, removed: 0 }));
+    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ replan }) });
+    await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
+    fireEvent.click(within(screen.getByTestId('unscheduled-warning')).getByRole('button', { name: /re-plan/i }));
+    await waitFor(() => expect(replan).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId('replan-google-deferred')).toBeNull();
+  });
+
   it('navigating to the next week refetches with a new range', async () => {
     // NOW = 2026-01-07T12:00:00Z (Wednesday); TZ=UTC. useElementWidth starts at -1 and jsdom has
     // no ResizeObserver, so it stays -1 → daysThatFit(-1) = 7 (full week window).

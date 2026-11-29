@@ -6,6 +6,7 @@ import { useAuth } from '../auth/AuthContext';
 import { useWebSocket } from '../realtime/useWebSocket';
 import { NewTaskModal } from './shell/NewTaskModal';
 import { GoogleBrokenBanner } from './shell/GoogleBrokenBanner';
+import { GoogleUnreachableNote } from './shell/GoogleUnreachableNote';
 import { MobileTopBar } from './shell/MobileTopBar';
 import { MobileTabBar } from './shell/MobileTabBar';
 import { TaskSearchPalette, useTaskSearchShortcut } from './shell/TaskSearchPalette';
@@ -102,6 +103,7 @@ export function AppShell() {
           <TopBar onNewTask={openNewTask} onSearch={openSearch} sidebarHidden={sidebarHidden} onToggleSidebar={toggleSidebar} />
           <MobileTopBar onNewTask={openNewTask} />
           <GoogleBrokenBanner />
+          <GoogleUnreachableNote />
           {/* The tab bar is `fixed`, so the scroll area reserves its height (56px) plus the
               home-indicator inset below md. Tailwind turns the `_` into a space in calc().
               At md+ the scroller bleeds 20px into the frame's side/bottom padding and pads it back
