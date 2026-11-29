@@ -122,22 +122,41 @@ async function calendarFetch(
       ...(hasBody ? { body: JSON.stringify(init.json) } : {}),
       signal,
     });
-    body = await res.text();
   } catch (error) {
     if (signal.aborted) throw new GoogleTimeoutError(timeoutMs);
     // Node's fetch (undici) rejects a request that never got a response — refused or reset
-    // connection, DNS, TLS — with exactly TypeError("fetch failed") (the network error as its
-    // cause). Anything else it throws before sending (an invalid header value, a URL it cannot
-    // parse: other messages) is a bug of ours and is rethrown as it is, so it stays loud instead of
-    // reading as "Google unreachable" (Review A, 2026-11-29).
-    if (error instanceof TypeError && error.message === 'fetch failed') throw new GoogleNetworkError(error);
+    // connection, closed before the response, a malformed response, DNS, TLS — with
+    // TypeError("fetch failed") (the network error as its cause); a reset can also surface under
+    // another message with a network code on its cause. Anything else it throws before sending (an
+    // invalid header value, a URL it cannot parse) is a bug of ours and is rethrown as it is, so it
+    // stays loud instead of reading as "Google unreachable" (Review A and re-review, 2026-11-29).
+    if (isNetworkFailure(error)) throw new GoogleNetworkError(error);
     throw error;
+  }
+  try {
+    body = await res.text();
+  } catch (error) {
+    if (signal.aborted) throw new GoogleTimeoutError(timeoutMs);
+    // The headers arrived and the body was cut while it was read (undici: TypeError("terminated"),
+    // cause UND_ERR_SOCKET): the connection failed, and a write may have landed — no answer.
+    throw new GoogleNetworkError(error);
   }
   if (!res.ok && !handled.includes(res.status)) {
     const { reason, domain } = googleErrorDetail(body);
     throw new GoogleApiError(res.status, body, reason, domain);
   }
   return { status: res.status, json: <T>() => JSON.parse(body) as T };
+}
+
+/** Network error codes undici and Node put on a failed request's cause. */
+const NETWORK_CODE = /^(UND_ERR_|E(CONN(RESET|REFUSED|ABORTED)|PIPE|TIMEDOUT|NOTFOUND|AI_AGAIN|HOSTUNREACH|NETUNREACH|NETDOWN|PROTO)|HPE_|ERR_SSL_|CERT_|UNABLE_TO_|DEPTH_ZERO_|SELF_SIGNED_)/;
+
+/** fetch's own network failure ("fetch failed"), or a TypeError whose cause carries a network code. */
+function isNetworkFailure(error: unknown): boolean {
+  if (!(error instanceof TypeError)) return false;
+  if (error.message === 'fetch failed') return true;
+  const code = (error.cause as { code?: unknown } | undefined)?.code;
+  return typeof code === 'string' && NETWORK_CODE.test(code);
 }
 
 /**

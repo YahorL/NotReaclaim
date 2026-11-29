@@ -75,3 +75,37 @@ describe('only a real network failure is wrapped (Review A, 2026-11-29)', () => 
     await expect(client.deleteEvent('tok', 'cal', 'evt')).rejects.toBe(url);
   });
 });
+
+describe('the client boundary, row by row (re-review, 2026-11-29)', () => {
+  const client = createGoogleClient({ clientId: 'cid', clientSecret: 'secret', requestTimeoutMs: 1000 });
+  const failed = (code: string) => new TypeError('fetch failed', { cause: Object.assign(new Error(code), { code }) });
+  it.each([
+    ['connection refused', failed('ECONNREFUSED')],
+    ['connection closed before the response', failed('UND_ERR_SOCKET')],
+    ['malformed response', failed('HPE_INVALID_CONSTANT')],
+    ['DNS failure', failed('ENOTFOUND')],
+    ['a reset reported under another message, with a network code', new TypeError('terminated', { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) })],
+  ])('%s → GoogleNetworkError', async (_n, err) => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw err; }));
+    await expect(client.deleteEvent('tok', 'cal', 'evt')).rejects.toBeInstanceOf(GoogleNetworkError);
+  });
+
+  it('a body cut mid-read (headers arrived) → GoogleNetworkError', async () => {
+    const cut = new TypeError('terminated', { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"items": ['));
+        controller.error(cut);
+      },
+    }), { status: 200 })));
+    const err = await client.listEvents({ accessToken: 'tok', calendarId: 'cal' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GoogleNetworkError);
+    expect((err as GoogleNetworkError).cause).toBe(cut);
+  });
+
+  it('a TypeError with no network cause (an invalid header value) stays loud', async () => {
+    const header = new TypeError('Headers.append: "a\\nb" is an invalid header value.');
+    vi.stubGlobal('fetch', vi.fn(async () => { throw header; }));
+    await expect(client.deleteEvent('tok', 'cal', 'evt')).rejects.toBe(header);
+  });
+});
