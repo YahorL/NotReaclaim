@@ -140,7 +140,7 @@ This replaces the "proper fix next" of the B2c interim rule. The online path run
   - `markUnusable` starts or extends the back-off.
   - `markUsable` clears it and declares Google reachable again (a transition). Only a replan that actually used Google calls it.
   - `allowRetry` (Review B, 2026-11-29) only lifts the back-off, silently: the poll's working sync calls it so the following replan tries Google, without declaring Google reachable. Before the fix, a working primary-calendar sync with the NotReclaim calendar still failing flipped the state twice per poll (5 polls → 9 transitions).
-  - `forget` drops the state silently: a broken connection (revoked grant) is no outage. Reconcile flags such a result `googleBroken` (with `googleDeferred`) and never calls `onUnusable` for it, so `unreachableSince` stays null and no "changes will sync" line is logged; the red banner covers it.
+  - `forget` drops the state silently: a broken connection (revoked grant) is no outage. The wiring also forgets on every `google.status { broken }` event — the grant broke, or a re-link healed it (re-review, 2026-11-29). A broken user is no longer polled, so without this a stale "unreachable since" would show the quiet note right after the re-link, and the next replan would log a misleading "answers again". Reconcile flags such a result `googleBroken` (with `googleDeferred`) and never calls `onUnusable` for it, so `unreachableSince` stays null and no "changes will sync" line is logged; the red banner covers it.
   - The wiring (log lines, the `google.status` event, the poll's sync hooks, reconcile's `onUnusable`) is `createReachabilityWiring`, tested in `server/test/reachability-wiring.test.ts`.
   - `onChange` fires on transitions only.
 - **Router** (`replan-router.ts`):
@@ -245,7 +245,9 @@ Each interaction is pinned by a test in `google/test/reconcile-unreachable.test.
 - **Plan quality while deferred.** Blocks Google shows do not make room: an urgent task takes the next free slot and reshuffles at recovery. A completed task's held blocks stay until Google is back. With a broken grant this lasts until the user reconnects.
 - **Deletes made by routes while Google is unreachable leave their Google entries behind.** That covers `DELETE /schedule/:id`, task/habit delete, the manual-mode sweep, Start's short-piece removal, and app-event delete. This is owner decision 4; it needs step 2. App-event edits that never reached Google stay local (a later full resync can undo them, as before).
 - **A write that timed out but landed** is pinned by the next drift at Google's time (unchanged).
-- **Two mirrored rows overlapping.** Since the dependency order (rule 4b), a move is never sent onto a range another mirrored row still holds. One residual remains: a CYCLE of moves (a swap, a ring) sent while Google was healthy, whose later half fails. The two rows overlap until the next cycle re-plans them; if both begin before that, their time is counted twice.
+- **Two mirrored rows overlapping.** Since the dependency order (rule 4b), a move is never sent onto a range another mirrored row still holds. One residual remains: a CYCLE of moves (a swap, a ring) sent while Google was healthy, whose later half fails.
+  - If that half was refused (an answer), the same replan's re-plan pass moves the rows apart.
+  - If it got no answer, the two rows overlap until the next HEALTHY cycle. That can be the whole outage, and if both blocks begin before then, their time is counted twice for good.
 - **A row a transient 5xx keeps refusing** costs about three calls per cycle (its move in each online pass), is not remembered, and may move its neighbours and back once per cycle while it lasts.
 - **A row Google refused for good** is held for `STUCK_HOLD_MS` (30 min). That also delays its retry once Google would accept it again (by up to 30 minutes).
 - **Held rows beyond the horizon** are outside assemble's view: their key is not reserved, so a reissue is not created (`createDeferred`) and the plan is short one piece while deferred.
@@ -253,7 +255,7 @@ Each interaction is pinned by a test in `google/test/reconcile-unreachable.test.
 - **A Started, un-pinned, mirrored row** is not held; the apply's refusal path keeps it.
 - **In memory only.** The back-off, `stuckRows`, the "unreachable since" state and the unadopted-event memory live in one process. A restart forgets them. That is harmless for the first three (the first replan re-learns). For the last one, an event a lost insert left for a row removed during the outage is then never removed (as before this batch); each entry is also dropped after 7 days, and at most 500 are kept per user.
 - **A lasting failure that is not an outage** (a persistent 401, an OAuth client Google rejects) is planned around like an outage. It is announced once, then a reminder "still cannot be used" with the error class/status at most once per hour while it lasts (`STILL_UNUSABLE_REPORT_MS`).
-- **Network vs bug at the client boundary.** Only `TypeError("fetch failed")` — Node's fetch's network failure — becomes a `GoogleNetworkError`. A fetch-time programming error (an invalid header value, a URL it cannot parse) is rethrown as it is and stays fatal. What cannot be told apart: a `fetch failed` caused by something local (e.g. a proxy misconfiguration) reads as "unreachable".
+- **Network vs bug at the client boundary.** Only `TypeError("fetch failed")` — Node's fetch's network failure — becomes a `GoogleNetworkError`. A fetch-time programming error (an invalid header value, a URL it cannot parse) is rethrown as it is and stays fatal. A `TypeError` whose cause carries a network code (`UND_ERR_*`, `ECONNRESET`, `EPIPE`, `ETIMEDOUT`, `ENOTFOUND`, TLS codes, …) is a network failure too. So is any failure while the answer's body is read after its headers arrived: undici's `TypeError("terminated")`, the connection cut mid-answer, where a write may have landed (re-review, 2026-11-29). What cannot be told apart: a `fetch failed` caused by something local (e.g. a proxy misconfiguration) reads as "unreachable".
 - **The first replan of an outage** waits up to ~30 s outside the lock.
 
 ### Rows removed during an outage whose insert may have landed (Review A, 2026-11-29)
@@ -263,6 +265,10 @@ Each interaction is pinned by a test in `google/test/reconcile-unreachable.test.
   - the apply reports such rows (`ApplyOutcome.unadoptedLeft`, `planAndApply` result, `planDeferred`'s callback);
   - reconcile remembers them per user (`ReconcileDeps.unadoptedEvents`, `rememberUnadoptedEvents`, bounded);
   - on the next healthy cycle reconcile deletes `eventIdFor('block', rowId)`, best effort (404/410 = done), stopping when Google is unusable again.
+- **The flush is gentle** (re-review, 2026-11-29):
+  - at most `UNADOPTED_FLUSH_PER_CYCLE` = 25 deletes per healthy cycle, oldest first, the rest next cycle (nearly all answer 404);
+  - an entry Google refuses with a definite 4xx that is not a usage limit is dropped at once instead of being retried for 7 days;
+  - a usage limit or another sign Google is unusable stops the flush and keeps the entries.
 - **Never for a row that had a stored event id:** removing those during an outage is owner decision 4 (step 2).
 - **Server deletes too:** server-side removals of such rows during an outage (DELETE /schedule, task/habit delete) still go through `unadopted-events.ts`, best effort and logged on failure, as before.
 
