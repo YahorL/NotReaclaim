@@ -453,8 +453,9 @@ export async function applyDesiredSchedule(
   // Only errors that belong to the row are isolated (skipIfRowScoped); any other error
   // aborts.
   //
-  // Three phases (owner decision 2026-11-28, "Interim rule now, proper fix next"): (1) the rows
-  // the plan keeps — mirrored ones first, then never-mirrored ones; (2) the sweep; (3) the new
+  // Three phases (owner decision 2026-11-28, "Interim rule now, proper fix next"; order of the
+  // first two swapped 2026-11-29, Review A): (1) the sweep; (2) the rows the plan keeps —
+  // mirrored ones first (moves in dependency order), then never-mirrored ones; (3) the new
   // blocks. A mirrored row whose move or delete failed or was skipped (circuit open) still holds
   // its old range, so a new block over that range is not created this pass (createDeferred: no
   // row, no Google call — as before app first) and a never-mirrored row is not moved into it
@@ -553,15 +554,79 @@ export async function applyDesiredSchedule(
     }
   };
 
-  // Phase 1: the rows the plan keeps. Mirrored ones first, so every refused range is known
+  // Phase 1: stale rows — keyed rows the engine no longer issues, then the unpinned key-less ones
+  // (above). First (Review A, 2026-11-29): a stale row only VACATES a range, so removing it before
+  // any move lets a block move into its range in the same pass; one whose removal fails or is
+  // skipped holds its range (refuse), and no mirrored move is sent onto it (phase 2).
+  for (const block of desiredNew) seenKeys.add(block.id);
+  const stale = [...existingByKey.values()].filter((b) => !seenKeys.has(b.engineKey!)).concat(unpinnedKeyless);
+  for (const block of stale) {
+    if (block.endsAt.getTime() <= now) continue; // ended in the past: history, not a stale placement
+    // A habit occurrence that has already STARTED is history too — missed or done, the
+    // app has no habit-completion concept — so it freezes in place instead of vanishing
+    // when the engine stops emitting its (now consumed) day. Task rows that have begun reach
+    // this sweep only in manual tracking (in automatic tracking they are frozen, see above), so
+    // there an in-progress un-started placement superseded by a replan is still removable.
+    if (block.habitId != null && block.startsAt.getTime() <= now) continue;
+    try {
+      // Google first: a failed event delete keeps the row, so the next cycle retries both.
+      await mirror?.delete(block);
+      await removeUnadoptedEvent(block);
+      await scheduledBlocks.delete(userId, block.id);
+      deleted += 1;
+    } catch (err) {
+      skipIfRowScoped(err);
+      deleteFailed += 1;
+      report('delete', block, block.engineKey, err);
+      refuse(block, err);
+    }
+  }
+
+  // Phase 2: the rows the plan keeps. Mirrored ones first, so every refused range is known
   // before a never-mirrored row is moved (in the DB alone) into one.
   const neverMirrored: Array<[EngineScheduledBlock, DbScheduledBlock]> = [];
+  const mirroredMoves: Array<[EngineScheduledBlock, DbScheduledBlock]> = [];
   for (const block of desiredNew) {
-    seenKeys.add(block.id);
     const match = existingByKey.get(block.id);
     if (!match) toCreate.push(block);
     else if (mirror && match.googleEventId == null) neverMirrored.push([block, match]);
+    else if (mirror && (match.startsAt.getTime() !== block.start || match.endsAt.getTime() !== block.end)) mirroredMoves.push([block, match]);
     else await applyMatch(block, match);
+  }
+  // The mirrored MOVES, in dependency order (Review A, 2026-11-29): a mirrored row is moved only
+  // into a range no other mirrored row still occupies in Google — the row vacating a range goes
+  // before the row entering it. A move whose target overlaps a range still HELD (a move or removal
+  // refused, skipped or unanswered this pass, or a move deferred here) is NOT sent: deferred
+  // (updateDeferred), it holds its own range, and so on transitively. Otherwise one refused or
+  // unanswered move could leave two blocks Google shows on the same time — and once both begin,
+  // the same time counted twice. In the healthy case only the order of the writes changes.
+  // A cycle (two rows swapping places, or a ring) cannot be ordered: while this pass has met no
+  // failure it is sent in plan order (a failure in the middle of it can then still overlap two
+  // rows: the documented residual); after a failure it is deferred whole.
+  const rangeOf = (row: DbScheduledBlock) => ({ start: row.startsAt.getTime(), end: row.endsAt.getTime() });
+  const overlapsRange = (start: number, end: number, r: { start: number; end: number }) => start < r.end && r.start < end;
+  const failureSeen = () => circuitOpen || outcome.refused.size > 0 || outcome.skipped.size > 0;
+  const deferMove = (match: DbScheduledBlock) => { updateDeferred += 1; hold(match); };
+  let pendingMoves = mirroredMoves;
+  while (pendingMoves.length > 0) {
+    const blockedBy = (block: EngineScheduledBlock, match: DbScheduledBlock) =>
+      overlapsHeld(block.start, block.end)
+      || pendingMoves.some(([, other]) => other !== match && overlapsRange(block.start, block.end, rangeOf(other)));
+    const ready = pendingMoves.filter(([block, match]) => !blockedBy(block, match));
+    if (ready.length > 0) {
+      pendingMoves = pendingMoves.filter((m) => !ready.includes(m));
+      for (const [block, match] of ready) await applyMatch(block, match);
+      continue;
+    }
+    // Nothing can go. Every remaining move waits behind a held range (held ranges exist only after a
+    // failure in this pass) or another remaining move (a cycle). After a failure: all deferred,
+    // each holding its range. Without one this is a pure cycle: sent in plan order.
+    if (failureSeen()) {
+      for (const [, match] of pendingMoves) deferMove(match);
+    } else {
+      for (const [block, match] of pendingMoves) await applyMatch(block, match);
+    }
+    pendingMoves = [];
   }
   // A never-mirrored row whose move would land on a held range is deferred (left where it is this
   // pass; the next cycle plans it again) — and then HOLDS its current range, which may defer
@@ -587,30 +652,6 @@ export async function applyDesiredSchedule(
       continue;
     }
     await applyMatch(block, match);
-  }
-
-  // Phase 2: stale rows — keyed rows the engine no longer issues, then the unpinned key-less ones (above).
-  const stale = [...existingByKey.values()].filter((b) => !seenKeys.has(b.engineKey!)).concat(unpinnedKeyless);
-  for (const block of stale) {
-    if (block.endsAt.getTime() <= now) continue; // ended in the past: history, not a stale placement
-    // A habit occurrence that has already STARTED is history too — missed or done, the
-    // app has no habit-completion concept — so it freezes in place instead of vanishing
-    // when the engine stops emitting its (now consumed) day. Task rows that have begun reach
-    // this sweep only in manual tracking (in automatic tracking they are frozen, see above), so
-    // there an in-progress un-started placement superseded by a replan is still removable.
-    if (block.habitId != null && block.startsAt.getTime() <= now) continue;
-    try {
-      // Google first: a failed event delete keeps the row, so the next cycle retries both.
-      await mirror?.delete(block);
-      await removeUnadoptedEvent(block);
-      await scheduledBlocks.delete(userId, block.id);
-      deleted += 1;
-    } catch (err) {
-      skipIfRowScoped(err);
-      deleteFailed += 1;
-      report('delete', block, block.engineKey, err);
-      refuse(block, err);
-    }
   }
 
   // Phase 3: the new blocks, app first — except over a range a refused or deferred row still holds.

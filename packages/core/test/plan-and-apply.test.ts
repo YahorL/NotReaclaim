@@ -64,11 +64,11 @@ function mirrored(id: string, taskId: string, from: number, to: number, over: Pa
 /** Google, as the apply sees it: which rows' writes are refused (403, definite) or get no answer. */
 class Answer extends Error { constructor(readonly status: number) { super(`google ${status}`); } }
 class NoAnswer extends Error {}
-function google(behaviour: { refuse?: Set<string>; refuseAll?: boolean; noAnswer?: boolean; transient?: boolean } = {}) {
+function google(behaviour: { refuse?: Set<string>; refuseAll?: boolean; noAnswer?: boolean; noAnswerFor?: Set<string>; transient?: boolean } = {}) {
   const calls: string[] = [];
   let ev = 0;
   const fail = (rowId: string) => {
-    if (behaviour.noAnswer) throw new NoAnswer('timeout');
+    if (behaviour.noAnswer || behaviour.noAnswerFor?.has(rowId)) throw new NoAnswer('timeout');
     if (behaviour.refuseAll || behaviour.refuse?.has(rowId)) throw new Answer(behaviour.transient ? 503 : 403);
   };
   const mirror: ScheduleMirror = {
@@ -421,5 +421,136 @@ describe('shapes the hold must respect', () => {
     const before = JSON.stringify(w.s.rows()[0]);
     await deferredCycle(w, at('08:10'));
     expect(JSON.stringify(w.s.rows().find((r) => r.id === 'F'))).toBe(before);
+  });
+});
+
+describe('mirrored moves go in dependency order (Review A, 2026-11-29)', () => {
+  const union = (s: Store, upTo: number) => {
+    const iv = s.rows().filter((r) => r.taskId).map((r) => [r.startsAt.getTime(), Math.min(r.endsAt.getTime(), upTo)] as const)
+      .filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+    let total = 0; let curEnd = -Infinity;
+    for (const [a, b] of iv) { if (b <= curEnd) continue; total += b - Math.max(a, curEnd); curEnd = b; }
+    return total;
+  };
+  const spentSum = (s: Store, tasks: string[], now: number) =>
+    tasks.reduce((sum, t) => sum + s.rows().filter((r) => r.taskId === t && r.endsAt.getTime() <= now).reduce((x, r) => x + r.endsAt.getTime() - r.startsAt.getTime(), 0), 0);
+  const abc = () => world({
+    rows: [mirrored('A', 'a', at('09:00'), at('10:00')), mirrored('B', 'b', at('10:00'), at('11:00')), mirrored('C', 'c', at('11:00'), at('12:00'))],
+    tasks: [task('u', 1, 60), task('a', 3, 60), task('b', 4, 60), task('c', 5, 60)],
+  });
+
+  it('the reviewer\'s case: B\'s move gets no answer and Google stays away — A is never sent onto B; no overlap during or after the outage; tracked time = union', async () => {
+    const w = abc();
+    const g = google({ noAnswerFor: new Set(['B']) });
+    await onlineCycle(w, at('08:10'), g);
+    expect(g.calls.filter((c) => c.startsWith('update'))).toEqual(['update c', 'update b']); // C vacates first; A never sent
+    expect(overlaps(w.s, at('08:10'))).toEqual([]);
+    for (const t of ['08:30', '09:30', '10:30', '11:30']) {
+      await deferredCycle(w, at(t));
+      expect(overlaps(w.s, at(t)), t).toEqual([]);
+    }
+    await onlineCycle(w, at('12:30'), google());
+    const now = at('13:30');
+    await onlineCycle(w, now, google());
+    expect(spentSum(w.s, ['u', 'a', 'b', 'c'], now)).toBe(union(w.s, now));
+  });
+
+  it('a single refusal: the entering move is not sent; the re-plan places it around the refused row', async () => {
+    const w = abc();
+    const g = google({ refuse: new Set(['B']) });
+    await onlineCycle(w, at('08:10'), g);
+    expect(overlaps(w.s, at('08:10'))).toEqual([]);
+    expect(show(w.s).find((x) => x.startsWith('b@'))).toBe('b@05 10:00-11:00');
+  });
+
+  it('a chain of three: the refusal at the far end defers the whole chain (no call for the others)', async () => {
+    const s = store([
+      mirrored('A', 'a', at('09:00'), at('10:00')), mirrored('B', 'b', at('10:00'), at('11:00')),
+      mirrored('C', 'c', at('11:00'), at('12:00')), mirrored('D', 'd', at('12:00'), at('13:00')),
+    ]);
+    const g = google({ refuse: new Set(['D']) });
+    const desired: ScheduleResult = { blocks: ['a', 'b', 'c', 'd'].map((t, i) => ({
+      id: `task:${t}:0`, sourceType: 'task' as const, sourceId: t, title: t.toUpperCase(), start: at(`${10 + i}:00`), end: at(`${11 + i}:00`),
+    })), unscheduled: [] };
+    const counts = await applyDesiredSchedule(s, 'u1', desired, { now: at('08:00'), horizonEnd: at('23:00'), requireStartToTrack: false, requireStartSince: null, mirror: g.mirror, ...apply });
+    expect(g.calls).toEqual(['update d']);
+    expect(counts).toMatchObject({ updated: 0, updateFailed: 1, updateDeferred: 3 });
+    expect(overlaps(s, at('08:00'))).toEqual([]);
+  });
+
+  const swap = (): ScheduleResult => ({ blocks: [
+    { id: 'task:a:0', sourceType: 'task', sourceId: 'a', title: 'A', start: at('10:00'), end: at('11:00') },
+    { id: 'task:b:0', sourceType: 'task', sourceId: 'b', title: 'B', start: at('09:00'), end: at('10:00') },
+  ], unscheduled: [] });
+  const swapStore = (extra: DbScheduledBlock[] = []) => store([mirrored('A', 'a', at('09:00'), at('10:00')), mirrored('B', 'b', at('10:00'), at('11:00')), ...extra]);
+  const swapOpts = (mirror: ScheduleMirror) => ({ now: at('08:00'), horizonEnd: at('23:00'), requireStartToTrack: false, requireStartSince: null, mirror, ...apply });
+
+  it('a swap with Google healthy still happens (a cycle is sent in plan order)', async () => {
+    const s = swapStore();
+    const g = google();
+    expect(await applyDesiredSchedule(s, 'u1', swap(), swapOpts(g.mirror))).toMatchObject({ updated: 2 });
+    expect(show(s)).toEqual(['a@05 10:00-11:00', 'b@05 09:00-10:00']);
+  });
+
+  it('documented residual: a swap whose second move fails in the middle overlaps until the next cycle', async () => {
+    const s = swapStore();
+    const g = google({ refuse: new Set(['B']) });
+    await applyDesiredSchedule(s, 'u1', swap(), swapOpts(g.mirror));
+    expect(overlaps(s, at('08:00'))).toEqual(['a×b']);
+  });
+
+  it('a swap after an earlier failure in the same pass is deferred whole (no call)', async () => {
+    const s = swapStore([mirrored('X', 'x', at('14:00'), at('15:00'))]);
+    const g = google({ refuse: new Set(['X']) });
+    const desired = swap();
+    desired.blocks.push({ id: 'task:x:0', sourceType: 'task', sourceId: 'x', title: 'X', start: at('15:00'), end: at('16:00') });
+    const counts = await applyDesiredSchedule(s, 'u1', desired, swapOpts(g.mirror));
+    expect(g.calls).toEqual(['update x']);
+    expect(counts).toMatchObject({ updateDeferred: 2 });
+    expect(overlaps(s, at('08:00'))).toEqual([]);
+  });
+
+  it('healthy case: the same writes as before, only their order; steady state still zero', async () => {
+    const w = abc();
+    const g = google();
+    const r = await onlineCycle(w, at('08:10'), g);
+    expect(r.counts).toMatchObject({ updated: 3, created: 1 });
+    expect(g.calls.filter((c) => c.startsWith('update'))).toEqual(['update c', 'update b', 'update a']);
+    const g2 = google();
+    const r2 = await onlineCycle(w, at('08:15'), g2);
+    expect(r2.counts).toMatchObject({ created: 0, updated: 0, deleted: 0 });
+    expect(g2.calls).toEqual([]);
+  });
+});
+
+describe('the online pass cap (Review A, 2026-11-29)', () => {
+  it('four successive NEW refusals: three online passes, then one DB-only pass (no Google call); no overlap', async () => {
+    const w = world({
+      rows: ['a', 'b', 'c', 'd', 'e'].map((t, i) => mirrored(t.toUpperCase(), t, at(`${String(9 + i).padStart(2, '0')}:00`), at(`${String(10 + i).padStart(2, '0')}:00`))),
+      tasks: [task('u', 1, 60), task('a', 3, 60), task('b', 4, 60), task('c', 5, 60), task('d', 6, 60), task('e', 7, 60)],
+    });
+    let pass = 0;
+    const listByUser = w.repos.tasks.listByUser;
+    w.repos.tasks.listByUser = async (userId) => { pass += 1; return listByUser(userId); };
+    const refusedInPass = new Map<number, string>();
+    const callsInPass: number[] = [];
+    const mirror: ScheduleMirror = {
+      create: async (_b, row) => { callsInPass.push(pass); void row; return { googleEventId: `g-n-${row.id}`, googleCalendarId: 'cal' }; },
+      update: async (_b, existing) => {
+        callsInPass.push(pass);
+        // Refuse the first move of every pass, for good (a definite answer).
+        if (!refusedInPass.has(pass)) { refusedInPass.set(pass, existing.id); throw new Answer(403); }
+        if ([...refusedInPass.values()].includes(existing.id)) throw new Answer(403);
+        return undefined;
+      },
+      delete: async () => undefined,
+    };
+    w.s.clock.now = at('08:10');
+    const r = await planAndApply({ repos: w.repos, scheduledBlocks: w.s, userId: 'u1', now: at('08:10'), settings: w.settings, apply: { ...apply, mirror } });
+    expect(pass).toBe(MAX_ONLINE_PASSES + 1);
+    expect(refusedInPass.size).toBe(MAX_ONLINE_PASSES);
+    expect(callsInPass.every((p) => p <= MAX_ONLINE_PASSES)).toBe(true); // the last pass calls nothing
+    expect(r.refusedDefinitely.size).toBe(MAX_ONLINE_PASSES);
+    expect(overlaps(w.s, at('08:10'))).toEqual([]);
   });
 });

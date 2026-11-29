@@ -250,3 +250,67 @@ describe('a row Google refused for good is remembered and planned around (no chu
     expect(converged(w)).toEqual([]);
   });
 });
+
+describe('an outage that begins in the middle of an apply (Review A, 2026-11-29)', () => {
+  it('B\'s move gets no answer and Google stays away: A is never sent onto B; no overlap through the outage and after; tracked time = union; steady state zero writes', async () => {
+    const w = world({ tasks: [task('a', 3, 60), task('b', 4, 60), task('c', 5, 60)] });
+    await w.cycle('08:00');
+    expect([hm(w.row('a')), hm(w.row('b')), hm(w.row('c'))]).toEqual(['05 09:00-10:00', '05 10:00-11:00', '05 11:00-12:00']);
+    const bEvent = w.row('b')!.googleEventId!;
+    w.client.onUpdateEvent = (id) => {
+      if (id === bEvent) {
+        w.client.unreachable = new GoogleTimeoutError(15_000); // and Google stays away
+        throw new GoogleTimeoutError(15_000);
+      }
+    };
+    w.tasks.push(task('u', 1, 60));
+    expect(await w.cycle('08:10')).toMatchObject({ googleDeferred: true });
+    expect(converged(w).filter((p) => p.startsWith('overlap'))).toEqual([]);
+    expect(hm(w.row('a'))).toBe('05 09:00-10:00'); // never sent onto B
+    for (const t of ['08:30', '09:30', '10:30', '11:30']) {
+      await w.cycle(t);
+      expect(converged(w).filter((p) => p.startsWith('overlap')), t).toEqual([]);
+    }
+    w.client.onUpdateEvent = null;
+    w.client.unreachable = null;
+    await w.cycle('12:30');
+    const writes = w.writes();
+    await w.cycle('12:35');
+    expect(w.writes()).toEqual(writes);
+    expect(converged(w)).toEqual([]);
+    // Every begun task row counts once: the sum of the tasks' recorded time equals the union.
+    const rows = w.blocks.all().filter((r) => r.endsAt.getTime() <= at('12:35'));
+    const sum = rows.reduce((x, r) => x + r.endsAt.getTime() - r.startsAt.getTime(), 0);
+    const sorted = rows.map((r) => [r.startsAt.getTime(), r.endsAt.getTime()] as const).sort((x, y) => x[0] - y[0]);
+    let union = 0; let end = -Infinity;
+    for (const [a, b] of sorted) { if (b <= end) continue; union += b - Math.max(a, end); end = b; }
+    expect(sum).toBe(union);
+  });
+});
+
+describe('a habit under the hold, through reconcile', () => {
+  it('mirrored occurrences stay put through an outage while urgent work goes around them; recovery converges; zero writes after', async () => {
+    const habit = {
+      id: 'h', userId: 'u1', title: 'H', priority: 2, chunkMs: 30 * M, perPeriod: 5, periodType: 'week', preferredStartMinute: 600, preferredEndMinute: 660,
+      eligibleDays: [1, 2, 3, 4, 5], status: 'active', createdAt: new Date(0), updatedAt: new Date(0),
+    } as unknown as Habit;
+    const w = world({ tasks: [task('a', 3, 60)], habits: [habit] });
+    await w.cycle('08:00');
+    expect(converged(w)).toEqual([]);
+    const occurrences = () => w.blocks.all().filter((r) => r.habitId === 'h').map((r) => JSON.stringify(r));
+    const before = occurrences();
+    w.client.unreachable = new GoogleTimeoutError(15_000);
+    w.tasks.push(task('u', 1, 180));
+    for (const t of ['08:10', '08:20']) {
+      await w.cycle(t);
+      expect(occurrences()).toEqual(before);
+      expect(converged(w).filter((p) => p.startsWith('overlap'))).toEqual([]);
+    }
+    w.client.unreachable = null;
+    await w.cycle('08:40');
+    expect(converged(w)).toEqual([]);
+    const writes = w.writes();
+    await w.cycle('08:45');
+    expect(w.writes()).toEqual(writes);
+  });
+});

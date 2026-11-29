@@ -934,8 +934,8 @@ describe('applyDesiredSchedule (per-row failure isolation in the diff loop)', ()
     expect(res).toMatchObject({
       created: 2, updated: 1, deleted: 1, pinnedSynced: 0, pinnedFailed: 0, attached: 0, attachFailed: 0, createFailed: 1,
     });
-    // Moves, then the sweep, then the new blocks (owner decision 2026-11-28, see apply-refused-overlap.test.ts).
-    expect(writes).toEqual(['update b-t1', 'delete b-t9', 'create task:t2:0', 'create task:t3:0', 'create task:t4:0']);
+    // The sweep, then the moves, then the new blocks. Changed on purpose 2026-11-29 (Review A): the sweep now runs FIRST (a stale row only vacates a range; moves go in dependency order). Was: ['update b-t1', 'delete b-t9', …].
+    expect(writes).toEqual(['delete b-t9', 'update b-t1', 'create task:t2:0', 'create task:t3:0', 'create task:t4:0']);
     expect(repo.rows().map((r) => r.engineKey).sort()).toEqual(['task:t1:0', 'task:t2:0', 'task:t4:0']);
   });
 
@@ -1181,10 +1181,10 @@ describe('applyDesiredSchedule reports isolated row failures', () => {
     expect(res).toMatchObject({ updateFailed: 1, attachFailed: 2, created: 1, deleteFailed: 1, pinnedFailed: 1 });
     expect(res).not.toHaveProperty('createFailed');
     expect(reports).toEqual([
+      // The sweep, then the moves, then the new blocks. Changed on purpose 2026-11-29 (Review A): the sweep now runs FIRST (a stale row only vacates a range; moves go in dependency order). Was: update, attach, delete, ….
+      { kind: 'delete', blockId: 'b-t9', engineKey: 'task:t9:0', error: errors.delete },
       { kind: 'update', blockId: 'b-t1', engineKey: 'task:t1:0', error: errors.update },
       { kind: 'attach', blockId: 'b-t2', engineKey: 'task:t2:0', error: errors.attach },
-      // Moves, then the sweep, then the new blocks.
-      { kind: 'delete', blockId: 'b-t9', engineKey: 'task:t9:0', error: errors.delete },
       { kind: 'attach', blockId: 'new-5', engineKey: 'task:t3:0', error: errors.create },
       { kind: 'pinned', blockId: 'p1', engineKey: null, error: errors.pinned },
     ]);
@@ -1346,7 +1346,8 @@ describe('applyDesiredSchedule: a streak of transient external failures opens th
 
     const res = await applyDesiredSchedule(repo, 'u1', plan, opts(sick.mirror));
 
-    expect(sick.calls).toEqual(['update b-f1', 'update b-f2', 'update b-f3']);
+    // Changed on purpose 2026-11-29 (Review A): the sweep now runs FIRST (a stale row only vacates a range; moves go in dependency order). Was: ['update b-f1', 'update b-f2', 'update b-f3'].
+    expect(sick.calls).toEqual(['delete b-m1', 'update b-f1', 'update b-f2']);
     expect(res).toEqual({
       created: 1, updated: 1, deleted: 1, pinnedSynced: 0, pinnedFailed: 1, attached: 0, attachFailed: 3, // c1's, a1's and the new n1's inserts
       updateFailed: 3, deleteFailed: 1,

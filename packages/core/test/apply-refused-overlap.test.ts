@@ -164,7 +164,7 @@ describe('a new block is not kept over a block Google refused to move', () => {
     expect(r.writes).toEqual([]);
   });
 
-  it('order: moves, then the sweep, then creates; a pinned key holder releases its key just before the reissued create', async () => {
+  it('order: the sweep, then moves, then creates; a pinned key holder releases its key just before the reissued create', async () => {
     const r = repo([
       row({ id: 'P', taskId: 'p', engineKey: 'task:p:0', pinned: true, googleEventId: 'g-p', startsAt: new Date(at('07:00')), endsAt: new Date(at('07:30')) }),
       row({ id: 'S', taskId: 's', engineKey: 'task:s:0', googleEventId: 'g-s', startsAt: new Date(at('15:00')), endsAt: new Date(at('15:30')) }),
@@ -173,7 +173,8 @@ describe('a new block is not kept over a block Google refused to move', () => {
     const g = google({ update: null, insert: null });
     const c = await applyDesiredSchedule(r, 'u1', plan([['p', '12:00', '12:30'], ['a', '10:00', '11:00']]), opts(g.mirror, at('08:00')));
     expect(c).toMatchObject({ created: 1, updated: 1, deleted: 1 });
-    expect(r.writes).toEqual(['update A', 'delete S', 'update P', 'create task:p:0', 'update new-1']);
+    // Changed on purpose 2026-11-29 (Review A): the sweep now runs FIRST (a stale row only vacates a range; moves go in dependency order). Was: ['update A', 'delete S', 'update P', 'create task:p:0', 'update new-1'].
+    expect(r.writes).toEqual(['delete S', 'update A', 'update P', 'create task:p:0', 'update new-1']);
   });
 });
 
@@ -228,7 +229,11 @@ describe('a range a never-mirrored row LEAVES (its DB-only move landed) is free 
 });
 
 describe('test gaps (re-review A)', () => {
-  it('a C8 replacement\'s create waits like any new block while another row is refused: deleted 1, createDeferred 1; created next cycle', async () => {
+  // Changed on purpose 2026-11-29 (Review A, moves in dependency order): G's move enters the range A
+  // vacates, so it waits for A; A is refused, so G's PUT is never sent (deferred, holding its own
+  // range) and the "event gone" answer comes next cycle. Was: G tried first, answered gone, deleted,
+  // its replacement's create deferred (deleted 1, createDeferred 1).
+  it('a C8 replacement waits like any block behind a refused row: G not even tried (updateDeferred); replaced next cycle', async () => {
     // G (mirrored, beyond the horizon) answers "event gone"; its replacement wants 09:00, which A (refused) still holds.
     const { MirrorEventGone } = await import('../src/apply.js');
     const r = repo([row({}), row({ id: 'G', taskId: 'g', engineKey: 'task:g:0', googleEventId: 'g-g', startsAt: new Date(at('20:00')), endsAt: new Date(at('20:30')) })]);
@@ -243,11 +248,11 @@ describe('test gaps (re-review A)', () => {
       delete: async () => undefined,
     };
     const c1 = await applyDesiredSchedule(r, 'u1', plan([['g', '09:00', '09:30'], ['a', '10:00', '11:00']]), opts(mirror, at('08:00')));
-    expect(c1).toMatchObject({ deleted: 1, createDeferred: 1, created: 0, updateFailed: 1 });
-    expect(show(r)).toEqual(['a@09:00-10:00']);
+    expect(c1).toMatchObject({ deleted: 0, updateDeferred: 1, created: 0, updateFailed: 1 });
+    expect(show(r)).toEqual(['a@09:00-10:00', 'g@20:00-20:30']);
     state.refuse = false;
     const c2 = await applyDesiredSchedule(r, 'u1', plan([['g', '09:00', '09:30'], ['a', '10:00', '11:00']]), opts(mirror, at('08:10')));
-    expect(c2).toMatchObject({ created: 1, updated: 1 });
+    expect(c2).toMatchObject({ created: 1, updated: 1, deleted: 1 });
     expect(show(r)).toEqual(['a@10:00-11:00', 'g@09:00-09:30']);
   });
 
