@@ -214,7 +214,7 @@ describe('assemble: which tasks are held, and how much the engine gets', () => {
     expect(input.tasks.find((t) => t.id === 't1')!.durationMs).toBe(expected * M);
   });
 
-  it('an UN-pinned Started block beyond the horizon holds the task but is not coverage (as inside the horizon; it is swept anyway)', async () => {
+  it('an UN-pinned Started block beyond the horizon holds the task AND covers its length (a Started block counts as pinned)', async () => {
     const far = startedBlock('09:00', '09:00', {
       pinned: false, engineKey: null,
       startsAt: new Date('2026-01-09T09:00:00.000Z'), endsAt: new Date('2026-01-09T10:00:00.000Z'),
@@ -229,8 +229,8 @@ describe('assemble: which tasks are held, and how much the engine gets', () => {
       ...repos(rows, { horizonDays: 1 }),
       scheduledBlocks: { listByUserInRange: async (_u, s, e) => rows.filter((b) => b.startsAt < e && b.endsAt > s) },
     }, 'u1', NOW);
-    // Held (capped to the 90 planned ahead), but no coverage: 120 − 0 = 120 remain → 90, not 60.
-    expect(input.tasks.find((t) => t.id === 't1')!.durationMs).toBe(90 * M);
+    // Treated as pinned (decision 2026-11-30): it covers its hour, 120 − 60 = 60 (was 90: no coverage).
+    expect(input.tasks.find((t) => t.id === 't1')!.durationMs).toBe(60 * M);
   });
 
   it('held task + a hand-placed (pinned, never Started) block ahead: the engine gets nothing extra for it', async () => {
@@ -458,13 +458,31 @@ describe('timelines: pressing Start changes nothing for the Started task; its re
     expect(store.rows().map((r) => r.id)).toEqual(['far']);
   });
 
-  it('known limit (unchanged): manual tracking, an UNPINNED Started block still running is removed by the next replan', async () => {
-    const w = world([task('X', 1)], { requireStartToTrack: true });
+  for (const requireStartToTrack of [true, false]) {
+    it(`${requireStartToTrack ? 'manual' : 'automatic'}: an UN-pinned Started block still running is treated as pinned — kept, busy, coverage; steady state writes nothing (decision 2026-11-30; it used to be swept)`, async () => {
+      const w = world([task('X', 2), task('Y', 1)], { requireStartToTrack });
+      await w.replan(at('08:00'));
+      const r = w.start('X', 0, at('09:00'));
+      await w.replan(at('09:00'));
+      Object.assign(r, { pinned: false }); // a row left un-pinned by the old Unpin button
+      await w.replan(at('09:10'));
+      expect(w.rowsOf('X')[0]).toMatchObject({ id: r.id, startsAt: new Date(at('09:00')), endsAt: new Date(at('10:00')), startedAt: new Date(at('09:00')) });
+      expect(w.minutes('X')).toBe(120); // coverage: the other hour stays planned, nothing planned twice
+      // Busy: nothing else is placed over it.
+      expect(w.store.rows().filter((b) => b.id !== r.id && b.startsAt.getTime() < at('10:00') && b.endsAt.getTime() > at('09:10'))).toEqual([]);
+      expect(await w.replan(at('09:15'))).toMatchObject(noWrites);
+      await w.replan(at('10:05'));
+      expect(w.spentMin('X', at('10:05'))).toBe(60);
+    });
+  }
+
+  it('automatic: an UN-pinned Started block still AHEAD (dragged to later today) is kept, busy and coverage', async () => {
+    const w = world([task('X', 1)]);
     await w.replan(at('08:00'));
-    const r = w.start('X', 0, at('09:00'));
-    await w.replan(at('09:00'));
-    Object.assign(r, { pinned: false }); // Unpin on the running Started tile
-    await w.replan(at('09:10'));
-    expect(w.rowsOf('X').some((b) => b.id === r.id)).toBe(false); // swept, as before this change
+    const r = w.start('X', 0, at('08:30')); // early Start → 08:30–09:30
+    await w.replan(at('08:30'));
+    Object.assign(r, { pinned: false, startsAt: new Date(at('14:00')), endsAt: new Date(at('15:00')) });
+    await w.replan(at('08:35'));
+    expect(w.times('X')).toEqual(['14:00–15:00*']);
   });
 });

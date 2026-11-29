@@ -396,3 +396,24 @@ describe('a Started task through Google: nothing changes at the press, the rest 
     expect(w.spentH(at('10:00'))).toBe(1);
   });
 });
+
+describe('an UN-pinned Started block through Google (left by the old Unpin button; decision 2026-11-30)', () => {
+  it.each([false, true])('is kept where it is and costs no Google write, poll after poll (manual tracking: %s)', async (manual) => {
+    const w = world({ requireStartToTrack: manual, tasks: [task(2)] });
+    await w.poll(at('08:00'));
+    const p0 = [...w.store.rows()].sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())[0]!;
+    w.client.clock = at('09:00');
+    await w.store.update('u1', p0.id, startBlockPatch(p0.startsAt.getTime(), p0.endsAt.getTime(), at('09:00')));
+    await w.poll(at('09:00'));
+    await w.store.update('u1', p0.id, { pinned: false }); // the old Unpin
+    const before = w.writes();
+    await w.poll(at('09:05'));
+    await w.poll(at('09:10'));
+    await w.poll(at('09:55'));
+    expect(w.writes()).toEqual(before);
+    expect(w.store.rows().find((r) => r.id === p0.id)).toMatchObject({ startsAt: new Date(at('09:00')), endsAt: new Date(at('10:00')) });
+    expect(w.client.times()).toEqual(['09:00–10:00', '10:00–11:00']);
+    await w.poll(at('10:05'));
+    expect(w.spentH(at('10:05'))).toBe(1);
+  });
+});

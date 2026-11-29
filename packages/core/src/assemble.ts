@@ -21,7 +21,7 @@ import { toFixedEvent, toFlexibleTask, toScheduledBlock } from '@notreclaim/db/m
 import { atMinuteOfDay, expandWorkingWindows, horizonEndMs, isValidTimezone, type WorkingHourEntry } from './time-windows.js';
 import { currentWeekStart, edgeTierEnd, expandHabit, horizonEdgeDay, withoutEdgeDay } from './habit-expansion.js';
 import { SettingsRequiredError } from './errors.js';
-import { computeSpentMs, isFrozenTaskRow } from './spent.js';
+import { computeSpentMs, isFrozenTaskRow, isPinnedRow } from './spent.js';
 import { isHeldRow } from './hold.js';
 
 /** The repository surface the scheduling layer reads from (DI seam). */
@@ -151,7 +151,7 @@ export async function assembleScheduleInput(
   // sides, its full length counted toward the task below (so that time is not planned again),
   // and echoed in the result (apply skips the echo by row id, as for pinned rows).
   const pinnedBlocks: EngineScheduledBlock[] = blocks
-    .filter((b) => (b.pinned || isFrozenTaskRow(b, now, settings)) && b.endsAt.getTime() > now)
+    .filter((b) => (isPinnedRow(b) || isFrozenTaskRow(b, now, settings)) && b.endsAt.getTime() > now)
     .map(toScheduledBlock);
 
   // A habit occurrence that is running right now is frozen in place (see the begun-habit
@@ -220,10 +220,10 @@ export async function assembleScheduleInput(
       taskCoverageMs.set(b.sourceId, (taskCoverageMs.get(b.sourceId) ?? 0) + (b.end - b.start));
     }
   }
-  // A pinned Started row beyond the horizon covers its length like a pinned block inside it
-  // (an un-pinned one is not coverage inside the horizon either: the Unpin known limit).
+  // A Started row beyond the horizon covers its length like a pinned block inside it (a Started
+  // row counts as pinned whatever its flag: isPinnedRow, decision 2026-11-30).
   for (const b of startedBeyond) {
-    if (b.pinned) taskCoverageMs.set(b.taskId!, (taskCoverageMs.get(b.taskId!) ?? 0) + (b.endsAt.getTime() - b.startsAt.getTime()));
+    if (isPinnedRow(b)) taskCoverageMs.set(b.taskId!, (taskCoverageMs.get(b.taskId!) ?? 0) + (b.endsAt.getTime() - b.startsAt.getTime()));
   }
 
   // Stable keys: number a task's remaining pieces after the highest `task:<id>:<i>` key that a

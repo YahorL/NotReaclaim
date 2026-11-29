@@ -6,7 +6,7 @@ import { computeDesiredSchedule, type ComputeHooks } from './compute.js';
 import { SettingsRequiredError } from './errors.js';
 import type { SchedulingRepositories } from './assemble.js';
 import { horizonEndMs } from './time-windows.js';
-import { isFrozenTaskRow } from './spent.js';
+import { isFrozenTaskRow, isPinnedRow } from './spent.js';
 import type { HoldPredicate } from './hold.js';
 
 /** The external calendar's ids for one mirrored block. */
@@ -432,7 +432,7 @@ export async function applyDesiredSchedule(
     if (opts.hold?.(b)) {
       pinnedIds.add(b.id);
       if (b.engineKey) heldKeys.add(b.engineKey);
-    } else if (b.pinned || isFrozenTaskRow(b, now, opts)) {
+    } else if (isPinnedRow(b) || isFrozenTaskRow(b, now, opts)) {
       pinnedIds.add(b.id);
       if (b.engineKey) pinnedKeyHolders.set(b.engineKey, b);
     } else if (b.engineKey) {

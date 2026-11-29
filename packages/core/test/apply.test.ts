@@ -1681,7 +1681,7 @@ describe('applyDesiredSchedule: app first covers refusals, not an unreachable Go
  * the row stays, the failure is isolated and counted.
  */
 describe('applyDesiredSchedule: an "event gone" answer never replaces a Started row', () => {
-  it('an un-pinned keyed Started row ahead whose update answers "gone" is kept: updateFailed, no delete, no create', async () => {
+  it('an un-pinned keyed Started row ahead is treated as pinned: never matched, updated or replaced; a plan naming its key only releases the key', async () => {
     const started = dbBlock({
       id: 'st', engineKey: 'task:t1:0', googleEventId: 'g-st', googleCalendarId: 'cal1', startedAt: new Date('2026-01-04T23:00:00.000Z'),
       startsAt: new Date('2026-01-05T13:00:00.000Z'), endsAt: new Date('2026-01-05T14:00:00.000Z'),
@@ -1698,18 +1698,22 @@ describe('applyDesiredSchedule: an "event gone" answer never replaces a Started 
       now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, onRowFailure: (f) => reports.push(f),
     });
 
-    expect(res).toMatchObject({ created: 0, deleted: 0, updateFailed: 1 });
-    expect(repo.rows()).toEqual([expect.objectContaining({ id: 'st', startedAt: started.startedAt, startsAt: started.startsAt })]);
-    expect(mirror.create).not.toHaveBeenCalled();
-    expect(reports.map((r) => r.kind)).toEqual(['update']);
+    // Decision 2026-11-30: a Started row is pinned whatever its flag. Assemble never names its key;
+    // a plan that does gets the pinned holder's treatment (key released, the block created anew).
+    expect(res).toMatchObject({ created: 1, deleted: 0 });
+    expect(res).not.toHaveProperty('updateFailed');
+    expect(mirror.update).not.toHaveBeenCalled();
+    expect(mirror.delete).not.toHaveBeenCalled();
+    expect(repo.rows().find((r) => r.id === 'st')).toMatchObject({ startedAt: started.startedAt, startsAt: started.startsAt, endsAt: started.endsAt, engineKey: null });
+    expect(reports).toEqual([]);
   });
 });
 
 /**
  * C4 × Started rows: the unpin-zombie sweep takes only NEVER-Started key-less rows. A key-less
  * Started row — pinned or not, ahead or beyond the horizon — is left alone. (An un-pinned Started
- * row that still holds an engine key is the replan-after-Started batch's known limit, swept by the
- * long-standing stale sweep and pinned by its own test; C4 does not add to it.)
+ * row that holds an engine key is treated as pinned since 2026-11-30, so the stale sweep never
+ * takes it either.)
  */
 describe('applyDesiredSchedule: the unpin-zombie sweep never takes a Started row', () => {
   const startedAt = new Date('2026-01-04T23:00:00.000Z');

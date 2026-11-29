@@ -20,6 +20,16 @@ export function computeSpentMs(
   return total;
 }
 
+/**
+ * Whether planning treats a row as pinned: pinned, or Started (decision 2026-11-30). A Started block
+ * is the user's tracked work: never moved, swept or replaced by a replan, busy time and coverage
+ * for its task, whatever its `pinned` flag says — rows left un-pinned by the old Unpin button
+ * included, so they need no data migration.
+ */
+export function isPinnedRow(b: Pick<ScheduledBlock, 'pinned' | 'startedAt'>): boolean {
+  return b.pinned || b.startedAt != null;
+}
+
 /** The two settings that decide which rows are tracked history (Settings.requireStartToTrack/Since). */
 export interface TrackingMode {
   requireStartToTrack: boolean;
