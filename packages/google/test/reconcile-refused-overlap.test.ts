@@ -13,12 +13,17 @@ import {
  * Google answers drift's listing but refuses every write with 503. Mirrored row A (task a) sits
  * at 09:00–10:00; a new urgent task N arrives; the plan moves A to 10:00 and puts N at 09:00.
  * A's move is refused, so A still holds 09:00 — and N is NOT kept over it (no row, no Google
- * call; counted createDeferred), as before app first. N is placed once A can move.
+ * call; counted createDeferred), as before app first.
+ *
+ * Changed on purpose 2026-11-29 (Google unreachable batch, "plan around stuck blocks"): the same
+ * replan then plans again around A (planAndApply), so N is placed at once where it fits — after
+ * A — instead of waiting for A to move. Was: no row for N while A was refused, N placed only once
+ * A had begun. Still: never over A, no churn while refused, N sent once Google accepts writes.
  */
 const at = (hm: string) => Date.parse(`2026-01-05T${hm}:00.000Z`); // Monday
 
 describe('reconcile: a new block is not kept over a block Google refuses to move', () => {
-  it('no overlap while refused (no churn), A 60 / N 0 minutes, N created and sent once Google accepts writes', async () => {
+  it('no overlap while refused (no churn), N planned around A at once, A 60 / N 0 minutes, N sent once Google accepts writes', async () => {
     const blocks = fakeScheduledBlockStore([makeScheduledBlock({
       id: 'A', taskId: 'a', title: 'A', engineKey: 'task:a:0', googleEventId: 'g-a', googleCalendarId: 'cal-auto',
       startsAt: new Date(at('09:00')), endsAt: new Date(at('10:00')),
@@ -41,12 +46,15 @@ describe('reconcile: a new block is not kept over a block Google refuses to move
     const rows = () => blocks.all().map((b) => `${b.taskId}@${b.startsAt.toISOString().slice(11, 16)}-${b.endsAt.toISOString().slice(11, 16)}${b.googleEventId ? '' : ' (unmirrored)'}`).sort();
 
     refuse(true);
-    expect(await reconcile(deps, 'u1', at('08:00'))).toMatchObject({ created: 0, updateFailed: 1, createDeferred: 1 });
-    expect(rows()).toEqual(['a@09:00-10:00']);
+    // Was: { created: 0, updateFailed: 1, createDeferred: 1 } and rows ['a@09:00-10:00'].
+    expect(await reconcile(deps, 'u1', at('08:00'))).toMatchObject({ created: 1, updateFailed: 1, createDeferred: 1, attachFailed: 1 });
+    expect(rows()).toEqual(['a@09:00-10:00', 'n@10:00-11:00 (unmirrored)']);
+    const ids = blocks.all().map((b) => b.id).sort();
     for (const now of [at('08:20'), at('08:40')]) {
-      expect(await reconcile(deps, 'u1', now)).toMatchObject({ created: 0, deleted: 0, createDeferred: 1 });
+      expect(await reconcile(deps, 'u1', now)).toMatchObject({ created: 0, deleted: 0 });
+      expect(rows()).toEqual(['a@09:00-10:00', 'n@10:00-11:00 (unmirrored)']);
     }
-    expect(blocks.all().map((b) => b.id)).toEqual(['A']);
+    expect(blocks.all().map((b) => b.id).sort()).toEqual(ids); // no churn: the same rows
 
     // 09:30: A has begun (frozen); N is planned after it — saved app first while inserts are refused.
     await reconcile(deps, 'u1', at('09:30'));
@@ -76,6 +84,7 @@ describe('reconcile: a deferred never-mirrored row holds its range (re-review A)
     const deps = {
       client, tokens: fakeTokenProvider(), users: fakeUserRepo([makeUser({ id: 'u1', autoScheduledCalendarId: 'cal-auto' })]),
       scheduledBlocks: blocks, schedulingRepos: fakeSchedulingRepos({ settings: makeSettings(), tasks, blockStore: blocks }),
+      stuckRows: new Map<string, Map<string, number>>(), // as server.ts passes it
     };
     let refuseA = true; // Google refuses A's move (403, about that event); everything else is accepted
     client.onUpdateEvent = (id) => { if (refuseA && id === 'g-a') throw new GoogleApiError(403, 'forbidden'); };
@@ -87,14 +96,26 @@ describe('reconcile: a deferred never-mirrored row holds its range (re-review A)
       }
     };
 
-    expect(await reconcile(deps, 'u1', at('08:00'))).toMatchObject({ updateFailed: 1, updateDeferred: 1, createDeferred: 1, created: 0, updated: 0 });
-    expect(rows()).toEqual(['a@09:00-10:00', 'b@10:00-11:00 (unmirrored)']);
+    // Changed on purpose 2026-11-29 (re-plan around stuck blocks): the same replan plans again
+    // around A, so B stays and is sent, and C is placed after it at once. Was:
+    // { updateFailed: 1, updateDeferred: 1, createDeferred: 1, created: 0, updated: 0 } and rows
+    // ['a@09:00-10:00', 'b@10:00-11:00 (unmirrored)'] (C waited for A).
+    expect(await reconcile(deps, 'u1', at('08:00'))).toMatchObject({ updateFailed: 1, created: 1, attached: 1 });
+    expect(rows()).toEqual(['a@09:00-10:00', 'b@10:00-11:00', 'c@11:00-12:00']);
     noOverlap();
-    for (const now of [at('08:20'), at('08:40')]) {
-      expect(await reconcile(deps, 'u1', now)).toMatchObject({ created: 0, deleted: 0, updated: 0, createDeferred: 1, updateDeferred: 1 });
-      noOverlap();
-    }
-    expect(blocks.all().map((b) => b.id).sort()).toEqual(['A', 'B']);
+    const ids = blocks.all().map((b) => b.id).sort();
+    // 08:20: A's refusal (a definite 403) is remembered: A is planned around from the first pass,
+    // not tried again — nothing moves, no Google write. 08:40: past STUCK_HOLD_MS A is tried
+    // again (refused again): the neighbours may move and move back once — bounded, not per cycle.
+    const updatesBefore = client.updatedEvents.length;
+    expect(await reconcile(deps, 'u1', at('08:20'))).toMatchObject({ created: 0, deleted: 0, updated: 0 });
+    expect(client.updatedEvents).toHaveLength(updatesBefore);
+    noOverlap();
+    expect(rows()).toEqual(['a@09:00-10:00', 'b@10:00-11:00', 'c@11:00-12:00']);
+    expect(await reconcile(deps, 'u1', at('08:40'))).toMatchObject({ created: 0, deleted: 0 });
+    noOverlap();
+    expect(rows()).toEqual(['a@09:00-10:00', 'b@10:00-11:00', 'c@11:00-12:00']);
+    expect(blocks.all().map((b) => b.id).sort()).toEqual(ids); // no churn: the same rows
 
     // 09:30: A has begun (frozen where it is); the plan works around it.
     await reconcile(deps, 'u1', at('09:30'));

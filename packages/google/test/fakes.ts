@@ -22,6 +22,8 @@ import { GoogleApiError, SyncTokenExpiredError } from '../src/errors.js';
 
 /** One event in FakeGoogleClient's opt-in store. */
 export interface FakeStoredEvent extends Omit<GoogleEventWrite, 'status'> {
+  /** Last-modification stamp (ms), set on every write when the client's `clock` is set. */
+  updated?: number;
   id: string;
   calendarId: string;
   status: 'confirmed' | 'cancelled';
@@ -86,6 +88,41 @@ export class FakeGoogleClient implements GoogleClient {
     return this.refreshResponses.shift() ?? { accessToken: 'access-refreshed', expiresAt: 0 };
   }
 
+  /**
+   * Opt-in outage switch: while set, EVERY Calendar call (listing, calendar get/create, insert,
+   * update, patch, delete) throws it before doing anything — e.g. a GoogleTimeoutError or a
+   * GoogleNetworkError: Google cannot be reached. Token refreshes are the token provider's business.
+   */
+  unreachable: Error | null = null;
+  /** Opt-in: stamp stored events' `updated` with this clock on every write, and list it (drift's arbitration). */
+  eventClock: (() => number) | null = null;
+  /** Opt-in: an unscripted store-mode listing keeps only events overlapping [timeMin, timeMax), as Google does. */
+  filterListingWindow = false;
+
+  private guard(): void {
+    if (this.unreachable) throw this.unreachable;
+  }
+
+  /** The user, in Google Calendar: moves a stored event (stamps `updated`). */
+  userMove(calendarId: string, id: string, start: number, end: number): void {
+    const existing = this.stored.get(`${calendarId}/${id}`);
+    if (!existing) throw new Error(`no stored event ${calendarId}/${id}`);
+    Object.assign(existing, { startDateTime: new Date(start).toISOString(), endDateTime: new Date(end).toISOString() });
+    this.stamp(existing);
+  }
+
+  /** The user, in Google Calendar: deletes a stored event (stamps `updated`). */
+  userDelete(calendarId: string, id: string): void {
+    const existing = this.stored.get(`${calendarId}/${id}`);
+    if (!existing) throw new Error(`no stored event ${calendarId}/${id}`);
+    existing.status = 'cancelled';
+    this.stamp(existing);
+  }
+
+  private stamp(event: FakeStoredEvent): void {
+    if (this.eventClock) event.updated = this.eventClock();
+  }
+
   /** Calendars deleted in Google: listing one fails like Google does, and calendarExists says no. */
   goneCalendars = new Set<string>();
   /** How a listing of a gone calendar fails: 404, or 410 (which the real client reports as SyncTokenExpiredError). */
@@ -99,6 +136,7 @@ export class FakeGoogleClient implements GoogleClient {
 
   async calendarExists(_accessToken: string, calendarId: string): Promise<boolean> {
     this.calendarExistsCalls.push(calendarId);
+    this.guard();
     const answer = this.calendarExistsAnswer;
     if (answer instanceof Error) throw answer;
     return answer ?? !this.goneCalendars.has(calendarId);
@@ -106,6 +144,7 @@ export class FakeGoogleClient implements GoogleClient {
 
   async listEvents(args: ListEventsArgs): Promise<ListEventsResult> {
     this.listCalls.push(args);
+    this.guard();
     if (this.listFailure) throw this.listFailure;
     if (this.goneCalendars.has(args.calendarId)) {
       if (this.goneCalendarListing === 'gone') throw new SyncTokenExpiredError();
@@ -114,10 +153,15 @@ export class FakeGoogleClient implements GoogleClient {
     const next = this.listQueue.shift();
     // Store mode with nothing scripted: list the calendar's live events, as Google would.
     if (next === undefined && this.eventStore) {
+      const lo = args.timeMin ? Date.parse(args.timeMin) : -Infinity;
+      const hi = args.timeMax ? Date.parse(args.timeMax) : Infinity;
+      const inWindow = (e: FakeStoredEvent) => !this.filterListingWindow
+        || (Date.parse(e.endDateTime) > lo && Date.parse(e.startDateTime) < hi);
       return {
-        events: this.liveEvents(args.calendarId).map((e) => ({
+        events: this.liveEvents(args.calendarId).filter(inWindow).map((e) => ({
           id: e.id, status: 'confirmed', summary: e.summary,
           start: { dateTime: e.startDateTime }, end: { dateTime: e.endDateTime },
+          ...(e.updated != null ? { updated: new Date(e.updated).toISOString() } : {}),
         })),
       };
     }
@@ -175,14 +219,17 @@ export class FakeGoogleClient implements GoogleClient {
       const { status, ...fields } = event;
       Object.assign(existing, fields, mode === 'revives' && status === 'confirmed' ? { status: 'confirmed' } : {});
       if (method === 'PUT') existing.extra = {};
+      this.stamp(existing);
       return;
     }
     const { status: _status, ...fields } = event;
     Object.assign(existing, fields);
     if (method === 'PUT') existing.extra = {};
+    this.stamp(existing);
   }
 
   async createCalendar(_accessToken: string, summary: string): Promise<{ calendarId: string }> {
+    this.guard();
     if (this.createCalendarFailure) throw this.createCalendarFailure;
     this.createdCalendars.push(summary);
     const n = this.createdCalendars.length;
@@ -198,6 +245,7 @@ export class FakeGoogleClient implements GoogleClient {
   async insertEvent(
     _accessToken: string, calendarId: string, event: GoogleEventWrite, opts?: { id?: string },
   ): Promise<{ googleEventId: string }> {
+    this.guard();
     const failure = this.insertFailure?.(event);
     if (failure) throw failure;
     if (this.eventStore) {
@@ -208,7 +256,9 @@ export class FakeGoogleClient implements GoogleClient {
       }
       this.insertedEvents.push({ calendarId, event, ...(opts?.id ? { id: opts.id } : {}) });
       const { status: _status, ...fields } = event;
-      this.stored.set(`${calendarId}/${id}`, { ...fields, id, calendarId, status: 'confirmed', extra: {} });
+      const stored: FakeStoredEvent = { ...fields, id, calendarId, status: 'confirmed', extra: {} };
+      this.stamp(stored);
+      this.stored.set(`${calendarId}/${id}`, stored);
       return { googleEventId: id };
     }
     this.insertCount += 1;
@@ -223,20 +273,26 @@ export class FakeGoogleClient implements GoogleClient {
   onUpdateEvent: ((googleEventId: string) => void | Promise<void>) | null = null;
 
   async updateEvent(_accessToken: string, calendarId: string, googleEventId: string, event: GoogleEventWrite): Promise<void> {
+    this.guard();
     await this.onUpdateEvent?.(googleEventId);
     if (this.eventStore) this.writeStored(calendarId, googleEventId, event, 'PUT');
     this.updatedEvents.push({ calendarId, googleEventId, event });
   }
 
   async patchEvent(_accessToken: string, calendarId: string, googleEventId: string, event: GoogleEventWrite): Promise<void> {
+    this.guard();
     if (this.eventStore) this.writeStored(calendarId, googleEventId, event, 'PATCH');
     this.patchedEvents.push({ calendarId, googleEventId, event });
   }
 
   /** Store mode: cancels the event; an unknown id is no error (the real client treats 404/410 as done). */
   async deleteEvent(_accessToken: string, calendarId: string, googleEventId: string): Promise<void> {
+    this.guard();
     const existing = this.stored.get(`${calendarId}/${googleEventId}`);
-    if (existing) existing.status = 'cancelled';
+    if (existing && existing.status === 'confirmed') {
+      existing.status = 'cancelled';
+      this.stamp(existing);
+    }
     this.deletedEvents.push({ calendarId, googleEventId });
   }
 }
@@ -384,7 +440,16 @@ export interface FakeBlockStoreOptions {
   snapshotReads?: boolean;
   /** Every update stamps `updatedAt = new Date(clock())` when it RUNS, like Prisma's @updatedAt. */
   clock?: () => number;
+  /**
+   * Like the real repository: listByUserInRange filters by overlap with [start, end); a create
+   * whose engine key another row holds is refused (ConflictError, the unique (userId, engineKey)
+   * index); update/delete of a missing row throw NotFoundError; a create stamps createdAt/updatedAt
+   * with `clock` too.
+   */
+  realistic?: boolean;
 }
+
+const named = (name: string, message: string) => Object.assign(new Error(message), { name });
 
 /** Stateful in-memory ScheduledBlock repository (reflects mutations). */
 export function fakeScheduledBlockStore(seed: ScheduledBlock[] = [], opts: FakeBlockStoreOptions = {}) {
@@ -392,10 +457,14 @@ export function fakeScheduledBlockStore(seed: ScheduledBlock[] = [], opts: FakeB
   let counter = seed.length;
   const read = (): ScheduledBlock[] => (opts.snapshotReads ? blocks.map((b) => ({ ...b })) : [...blocks]);
   return {
-    async listByUserInRange(): Promise<ScheduledBlock[]> {
-      return read();
+    async listByUserInRange(_userId?: string, start?: Date, end?: Date): Promise<ScheduledBlock[]> {
+      if (!opts.realistic || !start || !end) return read();
+      return read().filter((b) => b.startsAt < end && b.endsAt > start);
     },
     async create(userId: string, data: CreateScheduledBlockInput): Promise<ScheduledBlock> {
+      if (opts.realistic && data.engineKey && blocks.some((b) => b.engineKey === data.engineKey)) {
+        throw named('ConflictError', `engine key ${data.engineKey} is taken`);
+      }
       counter += 1;
       const block = makeScheduledBlock({
         id: `blk-${counter}`,
@@ -409,17 +478,19 @@ export function fakeScheduledBlockStore(seed: ScheduledBlock[] = [], opts: FakeB
         googleEventId: data.googleEventId ?? null,
         googleCalendarId: data.googleCalendarId ?? null,
         engineKey: data.engineKey ?? null,
+        ...(opts.realistic && opts.clock ? { createdAt: new Date(opts.clock()), updatedAt: new Date(opts.clock()) } : {}),
       });
       blocks.push(block);
       return block;
     },
     async update(_userId: string, id: string, data: UpdateScheduledBlockInput): Promise<ScheduledBlock> {
       const block = blocks.find((b) => b.id === id);
-      if (!block) throw new Error(`block ${id} not found`);
+      if (!block) throw opts.realistic ? named('NotFoundError', `block ${id} not found`) : new Error(`block ${id} not found`);
       Object.assign(block, data, opts.clock ? { updatedAt: new Date(opts.clock()) } : {});
       return opts.snapshotReads ? { ...block } : block;
     },
     async delete(_userId: string, id: string): Promise<void> {
+      if (opts.realistic && !blocks.some((b) => b.id === id)) throw named('NotFoundError', `block ${id} not found`);
       blocks = blocks.filter((b) => b.id !== id);
     },
     async clearGoogleIdsForCalendar(_userId: string, googleCalendarId: string): Promise<number> {

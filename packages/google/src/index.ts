@@ -34,7 +34,7 @@ export { ensureAutoScheduledCalendar } from './ensure-calendar.js';
 export type { EnsureCalendarDeps } from './ensure-calendar.js';
 export { detectDrift } from './detect-drift.js';
 export type { DriftDeps, DriftResult } from './detect-drift.js';
-export { reconcile } from './reconcile.js';
+export { reconcile, STUCK_HOLD_MS, CALENDAR_SETTLE_MS } from './reconcile.js';
 export type { ReconcileDeps, ReconcileResult } from './reconcile.js';
 export { eventIdFor } from './event-ids.js';
 export type { EventIdKind } from './event-ids.js';

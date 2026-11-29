@@ -1,7 +1,6 @@
 import type { ScheduledBlockRepository, UserRepository } from '@notreclaim/db';
 import {
-  computeDesiredSchedule,
-  applyDesiredSchedule,
+  planAndApply,
   horizonEndMs,
   MirrorEventGone,
   SettingsRequiredError,
@@ -17,7 +16,7 @@ import type { AccessTokenProvider } from './sync.js';
 import { ensureAutoScheduledCalendar } from './ensure-calendar.js';
 import { detectDrift } from './detect-drift.js';
 import { toGoogleEventWrite } from './writeback.js';
-import { GoogleApiError, GoogleTimeoutError, SyncTokenExpiredError, isGoogleNoAnswer, isGoogleUsageLimit } from './errors.js';
+import { GoogleApiError, GoogleTimeoutError, SyncTokenExpiredError, isGoogleNoAnswer, isGoogleUnusable, isGoogleUsageLimit } from './errors.js';
 import { eventIdFor } from './event-ids.js';
 import { insertOrAdopt } from './insert-or-adopt.js';
 
@@ -31,9 +30,11 @@ import { insertOrAdopt } from './insert-or-adopt.js';
  *   transient (isTransientGoogleError): three in a row open apply's circuit (no further
  *   Google call in that apply; it still finishes).
  * - A 401 says the access token itself was rejected, so every later call would fail too.
- * - A timeout, a network failure (GoogleNetworkError: the client wraps `fetch failed`), any auth
- *   error and anything unknown are not answers at all: they abort the apply, so a Google that
- *   is unreachable is not called again row after row while the user's lock is held.
+ * - A timeout or a network failure (GoogleNetworkError: the client wraps `fetch failed`) is no
+ *   answer at all: it opens apply's circuit at once (isGoogleNoAnswer, ApplyScheduleOptions.
+ *   isUnreachable) — Google is not called again row after row while the user's lock is held —
+ *   and the rest of the replan is planned without Google (planAndApply).
+ * - Any auth error and anything unknown still abort the apply.
  */
 function isRowScopedGoogleError(err: unknown): boolean {
   return err instanceof GoogleApiError && !isGoogleNoAnswer(err) && err.status !== 401;
@@ -73,7 +74,22 @@ export interface ReconcileDeps {
    * passes one map); absent → no guard.
    */
   createdCalendars?: Map<string, { calendarId: string; at: number }>;
+  /**
+   * Rows whose move or removal Google REFUSED with a definite answer (e.g. a 403 about that one
+   * event), per user, each with the time until which it is held in place (STUCK_HOLD_MS): a
+   * later replan plans around it from its first pass instead of moving its neighbours onto its
+   * range and back on every cycle. In memory (server.ts passes one map); absent → no memory.
+   */
+  stuckRows?: Map<string, Map<string, number>>;
+  /**
+   * Told when Google could not be used for this replan (see isGoogleUnusable) and the plan was
+   * made without it, with the cause — or with null when the connection is known to be broken.
+   */
+  onUnusable?: (cause: unknown) => void;
 }
+
+/** How long a row whose move Google refused for good is held in place before it is tried again. */
+export const STUCK_HOLD_MS = 30 * 60_000;
 
 /** How long a calendar this process created is never declared lost (see ReconcileDeps.createdCalendars). */
 export const CALENDAR_SETTLE_MS = 10 * 60_000;
@@ -126,15 +142,58 @@ async function forgetLostCalendar(deps: ReconcileDeps, exclusive: Exclusive, use
 /** Same counts as a local replan; `pinned`/`removed` here are detectDrift's pulls from Google. */
 export type ReconcileResult = ReplanCounts;
 
-/** Detect drift, recompute the desired schedule, and apply a keyed diff to Google + DB. */
+/**
+ * Detect drift, recompute the desired schedule, and apply a keyed diff to Google + DB.
+ *
+ * Google unusable (owner decision 2026-11-28: "blocks already in Google stay put and new work is
+ * planned around them; everything reshuffles when Google is back"): when the connection is known
+ * to be broken (no token refresh is even tried until the user reconnects), or the token refresh,
+ * the calendar check or drift's listing fails because Google cannot be used (isGoogleUnusable),
+ * the replan does not fail: it plans without Google (planAndApply, deferred) and says so
+ * (`googleDeferred`). The first cycle Google answers again needs no stored state to catch up:
+ * the held rows still match their events, so drift sees only what the user changed in Google,
+ * and the normal diff sends the rest (row-derived ids make a lost insert adopted, not doubled).
+ */
 export async function reconcile(deps: ReconcileDeps, userId: string, now: number): Promise<ReconcileResult> {
+  const exclusive = deps.exclusive ?? ((fn) => fn());
+  const deferred = async (cause: unknown): Promise<ReconcileResult> => {
+    try {
+      deps.onUnusable?.(cause);
+    } catch {
+      // reporting is best effort
+    }
+    const counts = await exclusive(async () => {
+      const settings = await deps.schedulingRepos.settings.getByUserId(userId);
+      if (!settings) throw new SettingsRequiredError(userId);
+      return (await planAndApply({
+        repos: deps.schedulingRepos, scheduledBlocks: deps.scheduledBlocks, userId, now, settings,
+        apply: { onRowFailure: deps.onRowFailure }, onTimezoneFallback: deps.onTimezoneFallback, deferred: true,
+      })).counts;
+    });
+    return { ...counts, pinned: 0, removed: 0, googleDeferred: true };
+  };
+
+  // A broken connection (revoked grant) waits for the user to reconnect: no refresh attempt.
+  if ((await deps.users.findById(userId))?.googleAuthBrokenAt != null) return deferred(null);
+
+  let online: Awaited<ReturnType<typeof prepare>>;
+  try {
+    online = await prepare(deps, userId, now, exclusive);
+  } catch (err) {
+    if (!isGoogleUnusable(err)) throw err;
+    return deferred(err);
+  }
+  return applyOnline(deps, userId, now, exclusive, online);
+}
+
+/** Token, calendar and drift: everything before planning that needs Google. */
+async function prepare(deps: ReconcileDeps, userId: string, now: number, exclusive: Exclusive) {
   const accessToken = await deps.tokens.getAccessToken(userId, now);
   const ensure = () => ensureAutoScheduledCalendar(
     { client: deps.client, users: deps.users }, userId, accessToken,
     (calendarId) => deps.createdCalendars?.set(userId, { calendarId, at: now }),
   );
   let calendarId = await ensure();
-  const exclusive = deps.exclusive ?? ((fn) => fn());
 
   // Read here only for drift's listing window; compute and apply use their own read below.
   const driftSettings = await deps.schedulingRepos.settings.getByUserId(userId);
@@ -161,6 +220,13 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
     calendarId = await ensure();
     driftResult = await drift();
   }
+  return { accessToken, calendarId, driftResult };
+}
+
+async function applyOnline(
+  deps: ReconcileDeps, userId: string, now: number, exclusive: Exclusive,
+  { accessToken, calendarId, driftResult }: Awaited<ReturnType<typeof prepare>>,
+): Promise<ReconcileResult> {
   const { pinned, removed, observed } = driftResult;
 
   // Every insert carries the id derived from its row (eventIdFor; the row is always saved first):
@@ -201,19 +267,31 @@ export async function reconcile(deps: ReconcileDeps, userId: string, now: number
   // between them and be overwritten, swept, or pushed stale to Google. They also share ONE
   // settings read taken inside it: the tracking mode decides which rows are frozen, and a
   // PUT /settings landing during drift or the lock wait must not give them different modes.
-  const counts = await exclusive(async () => {
+  // Rows Google refused for good in an earlier replan, still held (see ReconcileDeps.stuckRows).
+  const remembered = deps.stuckRows?.get(userId);
+  if (remembered) for (const [id, until] of remembered) if (until <= now) remembered.delete(id);
+  const result = await exclusive(async () => {
     const settings = await deps.schedulingRepos.settings.getByUserId(userId);
     if (!settings) throw new SettingsRequiredError(userId);
-    const horizonEnd = horizonEndMs(now, settings.horizonDays);
-    const desired = await computeDesiredSchedule(deps.schedulingRepos, userId, now, settings, { onTimezoneFallback: deps.onTimezoneFallback });
     // `observed` is Google's pre-apply state: it lets the pinned pass push exactly the blocks
     // the app moved, once, instead of re-writing every pinned event on every poll cycle.
-    return applyDesiredSchedule(deps.scheduledBlocks, userId, desired, {
-      now, horizonEnd, requireStartToTrack: settings.requireStartToTrack, requireStartSince: settings.requireStartSince, mirror, mirrorSnapshot: observed, isRowScoped: isRowScopedGoogleError, isTransient: isTransientGoogleError, onRowFailure: deps.onRowFailure,
+    return planAndApply({
+      repos: deps.schedulingRepos, scheduledBlocks: deps.scheduledBlocks, userId, now, settings,
+      apply: {
+        mirror, mirrorSnapshot: observed, isRowScoped: isRowScopedGoogleError, isTransient: isTransientGoogleError,
+        isUnreachable: isGoogleNoAnswer, onRowFailure: deps.onRowFailure,
+      },
+      onTimezoneFallback: deps.onTimezoneFallback,
+      ...(remembered && remembered.size > 0 ? { holdFirst: new Set(remembered.keys()) } : {}),
     });
   });
+  if (deps.stuckRows && result.refusedDefinitely.size > 0) {
+    const memory = deps.stuckRows.get(userId) ?? new Map<string, number>();
+    for (const id of result.refusedDefinitely) if (!memory.has(id)) memory.set(id, now + STUCK_HOLD_MS);
+    deps.stuckRows.set(userId, memory);
+  }
 
   // Every apply count (including the per-row failure counts, present only when non-zero) plus
   // drift's pulls from Google.
-  return { ...counts, pinned, removed };
+  return { ...result.counts, pinned, removed, ...(result.googleDeferred ? { googleDeferred: true as const } : {}) };
 }

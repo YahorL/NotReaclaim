@@ -43,6 +43,16 @@ export interface PlanAndApplyResult {
   refusedDefinitely: Set<string>;
 }
 
+/** Upper bound for "every row": a plain ISO year the database stores as is. */
+const END_OF_TIME = new Date('9999-12-31T23:59:59.999Z');
+
+/** Whether any row that has not ended overlaps one of `refused` (as stored now). */
+async function overlapsRefused(scheduledBlocks: BlocksRepo, userId: string, now: number, refused: ReadonlySet<string>): Promise<boolean> {
+  const live = (await scheduledBlocks.listByUserInRange(userId, new Date(now), END_OF_TIME)).filter((b) => b.endsAt.getTime() > now);
+  const stuckRows = live.filter((b) => refused.has(b.id));
+  return live.some((b) => !refused.has(b.id) && stuckRows.some((r) => b.startsAt < r.endsAt && r.startsAt < b.endsAt));
+}
+
 /** Add one later pass's counts; `failures` false keeps the failure counts of the earlier passes only. */
 function addCounts(total: ApplyCounts, next: ApplyCounts, failures: boolean): ApplyCounts {
   const sum = (k: keyof ApplyCounts) => ((total[k] ?? 0) + (next[k] ?? 0)) || undefined;
@@ -129,6 +139,12 @@ export async function planAndApply(args: PlanAndApplyArgs): Promise<PlanAndApply
     }
     const fresh = [...outcome.refused.keys()].filter((id) => !stuck.has(id));
     if (fresh.length === 0) break;
+    // Re-plan only when it changes something: a block now overlaps a refused row (an accepted
+    // move, or a never-mirrored one, landed on its range), or the interim rule held a block back.
+    // A refusal that left only an unused slot behind is tried again next cycle instead: no
+    // re-plan, no extra Google writes for a one-off refusal.
+    const heldBack = (total.createDeferred ?? 0) + (total.updateDeferred ?? 0) > 0;
+    if (!heldBack && !(await overlapsRefused(scheduledBlocks, userId, now, new Set(outcome.refused.keys())))) break;
     for (const id of fresh) stuck.add(id);
     if (online >= MAX_ONLINE_PASSES) {
       total = addCounts(total, (await pass((row) => stuck.has(row.id) || heldMirrored(row), true)).counts, false);

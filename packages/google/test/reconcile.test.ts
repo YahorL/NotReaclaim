@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { planLocally } from '@notreclaim/core';
 import { reconcile } from '../src/reconcile.js';
 import { eventIdFor } from '../src/event-ids.js';
-import { GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleTimeoutError } from '../src/errors.js';
+import { GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleNetworkError, GoogleTimeoutError } from '../src/errors.js';
 import type { GoogleEventWrite } from '../src/client.js';
 import {
   FakeGoogleClient,
@@ -616,12 +616,14 @@ describe('reconcile: an error about one event is isolated to its row; anything e
     expect(reports).toEqual([{ kind: 'update', blockId: 'b', engineKey: 'task:t2:0', error: err }]);
   });
 
+  // "a request timeout" left this list on purpose 2026-11-29 (Google unreachable batch): no answer
+  // at all now opens the circuit and the rest is planned without Google (next test). A bare
+  // TypeError stays here: only the client's GoogleNetworkError means "the network failed".
   it.each([
-    ['a request timeout', new GoogleTimeoutError(15000)],
     ['a 401 (the access token itself was rejected)', new GoogleApiError(401, 'invalid credentials')],
     ['a revoked grant', new GoogleGrantRevokedError()],
     ['any other auth failure', new GoogleAuthError('token endpoint down')],
-    ['a network failure (no answer at all: fetch failed)', new TypeError('fetch failed')],
+    ['a bare TypeError (a bug, not a network failure the client saw)', new TypeError('fetch failed')],
     ['an unknown error', new Error('boom')],
   ])('%s still aborts the whole cycle', async (_name, err) => {
     const { store, client, deps } = seeded();
@@ -630,6 +632,23 @@ describe('reconcile: an error about one event is isolated to its row; anything e
     await expect(reconcile(deps, 'u1', NOW)).rejects.toBe(err);
     expect(client.updatedEvents.map((u) => u.googleEventId)).toEqual(['g-a']);
     expect(startOf(store, 'c')).toBe('2026-01-05T15:00:00.000Z'); // nothing after the failing row
+  });
+
+  it.each([
+    ['a request timeout', new GoogleTimeoutError(15000)],
+    ['a network failure (no answer at all)', new GoogleNetworkError(new TypeError('fetch failed'))],
+  ])('%s no longer aborts: no further Google call, the rest is planned without Google (googleDeferred), nothing overlaps a block Google shows', async (_name, err) => {
+    const { store, client, deps } = seeded();
+    failOn(client, 'g-b', err);
+    const reports: Array<{ kind: string }> = [];
+
+    const result = await reconcile({ ...deps, onRowFailure: (f) => reports.push(f) }, 'u1', NOW);
+
+    expect(result).toMatchObject({ googleDeferred: true, updated: 1, updateFailed: 2 });
+    expect(client.updatedEvents.map((u) => u.googleEventId)).toEqual(['g-a']); // nothing called after g-b
+    expect(startOf(store, 'b')).toBe('2026-01-05T14:00:00.000Z'); // b and c stay where Google shows them
+    expect(startOf(store, 'c')).toBe('2026-01-05T15:00:00.000Z');
+    expect(reports.map((r) => r.kind)).toContain('circuit-open');
   });
 
   it('the database going away mid-apply aborts after the FIRST row: one Google push, and the next cycle pins only that row', async () => {

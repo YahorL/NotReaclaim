@@ -94,32 +94,47 @@ describe('reconcile: the NotReclaim calendar was deleted in Google', () => {
     expect(w.row('up').googleEventId).toBe('e-up');
   });
 
-  it.each([
-    ['a timeout', new GoogleTimeoutError(15_000)],
-    ['a 5xx', new GoogleApiError(503, 'backend error')],
-    ['a 429', new GoogleApiError(429, 'rate limited')],
-    ['a 403', new GoogleApiError(403, 'forbidden')],
-  ])('a listing failing with %s is never taken for a lost calendar (no confirming call)', async (_name, err) => {
+  it('a listing failing with a 403 is never taken for a lost calendar (no confirming call)', async () => {
     const w = world();
     w.client.goneCalendars.clear();
+    const err = new GoogleApiError(403, 'forbidden');
     w.client.listFailure = err;
     await expect(reconcile(w.deps, 'u1', NOW)).rejects.toBe(err);
     expect(w.client.calendarExistsCalls).toEqual([]);
     expect(w.client.createdCalendars).toEqual([]);
   });
 
-  it('a revoked grant fails before any listing: nothing is recovered', async () => {
+  // Changed on purpose 2026-11-29 (Google unreachable batch): these used to reject with the
+  // listing error; Google being unusable now plans without it instead (still never a lost calendar).
+  it.each([
+    ['a timeout', new GoogleTimeoutError(15_000)],
+    ['a 5xx', new GoogleApiError(503, 'backend error')],
+    ['a 429', new GoogleApiError(429, 'rate limited')],
+  ])('a listing failing with %s is never taken for a lost calendar (no confirming call): the cycle is planned without Google', async (_name, err) => {
     const w = world();
-    const revoked = new GoogleGrantRevokedError();
-    await expect(reconcile({ ...w.deps, tokens: { getAccessToken: async () => { throw revoked; } } }, 'u1', NOW)).rejects.toBe(revoked);
+    w.client.goneCalendars.clear();
+    w.client.listFailure = err;
+    expect(await reconcile(w.deps, 'u1', NOW)).toMatchObject({ googleDeferred: true });
     expect(w.client.calendarExistsCalls).toEqual([]);
+    expect(w.client.createdCalendars).toEqual([]);
     expect(w.row('up').googleEventId).toBe('e-up');
   });
 
-  it('creating the new calendar fails: the cycle fails with the rows already cleared and the id forgotten; the next cycle creates it and re-sends', async () => {
+  // Changed on purpose 2026-11-29: was "fails before any listing"; now planned without Google.
+  it('a revoked grant is caught before any listing: nothing is recovered, the cycle is planned without Google', async () => {
+    const w = world();
+    const revoked = new GoogleGrantRevokedError();
+    expect(await reconcile({ ...w.deps, tokens: { getAccessToken: async () => { throw revoked; } } }, 'u1', NOW)).toMatchObject({ googleDeferred: true });
+    expect(w.client.calendarExistsCalls).toEqual([]);
+    expect(w.client.listCalls).toEqual([]);
+    expect(w.row('up').googleEventId).toBe('e-up');
+  });
+
+  // Changed on purpose 2026-11-29: was "the cycle fails …"; the cycle is now planned without Google.
+  it('creating the new calendar fails: the cycle is planned without Google with the rows already cleared and the id forgotten; the next cycle creates it and re-sends', async () => {
     const w = world();
     w.client.createCalendarFailure = new GoogleApiError(503, 'backend error');
-    await expect(reconcile(w.deps, 'u1', NOW)).rejects.toMatchObject({ status: 503 });
+    expect(await reconcile(w.deps, 'u1', NOW)).toMatchObject({ googleDeferred: true });
     expect((await w.users.findById('u1'))!.autoScheduledCalendarId).toBeNull();
     expect(w.row('up').googleEventId).toBeNull();
 
