@@ -65,9 +65,15 @@ describe('SettingsForm', () => {
     expect(box).not.toBeChecked();
     expect(box).toHaveAccessibleName('Fill short gaps');
     // Plain-language help: what the user will notice, including the Require Start interplay.
-    expect(screen.getByTestId('fill-short-gaps-help')).toHaveTextContent(/never shorter than its min chunk/);
-    expect(screen.getByTestId('fill-short-gaps-help')).toHaveTextContent(/odd lengths/);
-    expect(screen.getByTestId('fill-short-gaps-help')).toHaveTextContent(/only takes full-size blocks/);
+    const help = screen.getByTestId('fill-short-gaps-help');
+    expect(help).toHaveTextContent(/Short free gaps get used/);
+    expect(help).toHaveTextContent(/never shorter than the task's min chunk/);
+    expect(help).toHaveTextContent(/more, shorter parts/);
+    expect(help).toHaveTextContent(/odd lengths/);
+    expect(help).toHaveTextContent(/the gap starting right now only takes full-size parts/);
+    // Not promised: "finishes earlier" (some tasks finish later) or "shorter than max" (the cut
+    // starts below the evenly split part, not below max).
+    expect(help).not.toHaveTextContent(/earlier|max chunk/);
     expect(screen.getByRole('region', { name: 'Scheduling' })).toContainElement(box);
     fireEvent.click(box);
     expect(screen.getByTestId('unsaved')).toBeInTheDocument();

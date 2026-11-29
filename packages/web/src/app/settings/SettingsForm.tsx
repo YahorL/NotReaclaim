@@ -195,9 +195,10 @@ export function SettingsForm({ initial, onSave, saving = false, error = null, ju
             Fill short gaps
           </label>
           <p id="fill-short-gaps-help" data-testid="fill-short-gaps-help" className="pl-[30px] text-[13px] leading-relaxed text-fg-2">
-            Use free gaps that are shorter than a task&apos;s max chunk, never shorter than its min chunk. Work finishes
-            earlier, in more and shorter blocks, and the rest of a task can get odd lengths (like 37½ min). With
-            &ldquo;Only count time after I press Start&rdquo; on, the gap that starts right now only takes full-size blocks.
+            Short free gaps get used too: when the next part of a task does not fit a gap, a shorter part goes
+            there instead, never shorter than the task&apos;s min chunk. A task may be cut into more, shorter parts,
+            and some can have odd lengths (like 37½ min). With &ldquo;Only count time after I press Start&rdquo; on,
+            the gap starting right now only takes full-size parts.
           </p>
         </div>
       </section>
