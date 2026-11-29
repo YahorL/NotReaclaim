@@ -201,6 +201,54 @@ describe('tasks keep off the partial last day while it is closed to habits', () 
     }
   });
 
+  it('the clip never costs a DATED task time: on a short horizon where the closed day is the only working day left, it gets that day back', async () => {
+    // Friday 15:20 + 3 days: the horizon ends Monday 15:20, and Monday is closed (the habit prefers
+    // Monday 16:00–17:00). A 10-hour task due Wednesday: kept off Monday it would get only
+    // Friday's 1 h 40; it gets Monday's 09:00–15:20 too, exactly as without the habit.
+    const fri = '2026-01-09';
+    const mondayHabit = makeHabit({ id: 'M', title: 'M', priority: 2, chunkMs: 60 * M, perPeriod: 1, eligibleDays: [1], preferredStartMinute: 960, preferredEndMinute: 1020 });
+    const task = makeTask({ id: 'big', title: 'big', priority: 1, durationMs: 600 * M, minChunkMs: 30 * M, maxChunkMs: 60 * M, dueBy: new Date(at('17:00', '2026-01-14')) });
+    const run = (habits: Habit[]) => computeDesiredSchedule(fakeRepos({ settings: weekdaySettings({ horizonDays: 3 }), categories: [makeCategory()], habits, tasks: [task] }), 'u1', at('15:20', fri));
+    const withHabit = await run([mondayHabit]);
+    const without = await run([]);
+    expect(withHabit.unscheduled.filter((u) => u.sourceType === 'task')).toEqual(without.unscheduled.filter((u) => u.sourceType === 'task'));
+    expect(withHabit.blocks.some((b) => b.sourceType === 'task' && b.start >= at('00:00', NEXT_MON))).toBe(true);
+  });
+
+  it('…and that choice is stable: polled through the afternoon, nothing is moved or removed', async () => {
+    const fri = '2026-01-09';
+    const mondayHabit = makeHabit({ id: 'M', title: 'M', priority: 2, chunkMs: 60 * M, perPeriod: 1, eligibleDays: [1], preferredStartMinute: 960, preferredEndMinute: 1020 });
+    const tasks = [
+      makeTask({ id: 'big', title: 'big', priority: 1, durationMs: 600 * M, minChunkMs: 30 * M, maxChunkMs: 60 * M, dueBy: new Date(at('17:00', '2026-01-14')) }),
+      makeTask({ id: 'loose', title: 'loose', priority: 2, durationMs: 300 * M, minChunkMs: 30 * M, maxChunkMs: 60 * M, dueBy: null }),
+    ];
+    const w = world(tasks, { horizonDays: 3 }, [], [mondayHabit]);
+    await w.replan(at('15:20', fri) + 137_000);
+    const before = { ...w.google.taskCalls };
+    for (let now = at('15:30', fri) + 137_000; now <= at('19:00', fri); now += 10 * M) await w.replan(now);
+    expect(w.google.taskCalls.update - before.update).toBe(0);
+    expect(w.google.taskCalls.delete - before.delete).toBe(0);
+  });
+
+  it('re-closing does not move task pieces already on the day either', async () => {
+    // The day opens at 17:00 and the backlog fills next Monday; then a habit with a 22:00 window is
+    // activated and the day closes again — the pieces already there stay where they are.
+    const tasks = [makeTask({ id: 't1', title: 't1', priority: 3, durationMs: 80 * 60 * M, minChunkMs: 30 * M, maxChunkMs: 60 * M, dueBy: null })];
+    const late = makeHabit({ id: 'L', title: 'L', priority: 2, chunkMs: 30 * M, perPeriod: 7, eligibleDays: [0, 1, 2, 3, 4, 5, 6], preferredStartMinute: 1320, preferredEndMinute: 1350 });
+    const habits: Habit[] = [plain];
+    const w = world(tasks, {}, [], habits);
+    await w.replan(at('17:05'));
+    const onMonday = () => w.rowsOf('t1').filter((r) => r.startsAt.getTime() >= at('00:00', NEXT_MON)).map((r) => `${r.id}@${r.startsAt.toISOString()}`);
+    const before = onMonday();
+    expect(before.length).toBeGreaterThan(0);
+    habits.push(late);
+    const calls = { ...w.google.taskCalls };
+    await w.replan(at('17:10'));
+    expect(w.google.taskCalls.update - calls.update).toBe(0);
+    expect(w.google.taskCalls.delete - calls.delete).toBe(0);
+    expect(onMonday()).toEqual(before);
+  });
+
   it('a task due on the partial last day still uses it', async () => {
     // Monday 10:00 + 7 days: next Monday is partial (until 10:00) and closed to the habit (its
     // hours end at 17:00). A task due next Monday 10:00 with no other room keeps 09:00–10:00.

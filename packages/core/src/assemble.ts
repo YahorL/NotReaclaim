@@ -55,6 +55,13 @@ export type AssembledScheduleInput = ScheduleInput & {
    * null when the stored zone was used. Core does not log: a caller with a logger can.
    */
   timezoneFallbackFrom: string | null;
+  /**
+   * The tasks kept off the horizon's closed partial last day, each with the windows it would have
+   * without that clip. Absent when no task was clipped. `computeDesiredSchedule` plans the DATED
+   * ones with these windows instead when the clipped plan leaves a dated task short that this one
+   * does not (the clip must never cost a dated task time it would otherwise get).
+   */
+  edgeUnclippedWindows?: Record<string, Interval[]>;
 };
 
 /** The piece index of a `task:<taskId>:<index>` engine key of that task; null for any other key. */
@@ -280,6 +287,7 @@ export async function assembleScheduleInput(
 
   const allTasks = await repos.tasks.listByUser(userId);
   const tasks: FlexibleTask[] = [];
+  const edgeUnclippedWindows: Record<string, Interval[]> = {};
   const undatedTaskIds: string[] = [];
   for (const t of allTasks) {
     if (!SCHEDULABLE_TASK_STATUSES.includes(t.status)) continue;
@@ -297,11 +305,20 @@ export async function assembleScheduleInput(
     let allowedWindows = resolvedId ? expandedByCategoryId.get(resolvedId)! : workingWindows;
     // Clip windows to [notBefore, horizonEnd]: the engine has no notBefore field;
     // window confinement in assemble is the sole enforcement of "schedule after".
-    if (edge && edgeClosed && (t.dueBy == null || t.dueBy.getTime() >= edge.end)) {
-      allowedWindows = intersectIntervals(allowedWindows, [{ start: now, end: edge.start }]);
-    }
     if (t.notBefore) {
       allowedWindows = intersectIntervals(allowedWindows, [{ start: t.notBefore.getTime(), end: horizonEnd.getTime() }]);
+    }
+    // Kept off the closed partial last day — unless the task is due on it, or already has a piece
+    // there (planned there earlier, e.g. by the dated fallback in computeDesiredSchedule: keeping
+    // it is what stops the plan flipping between the two from one poll to the next).
+    const onEdge = (b: { taskId: string | null; startsAt: Date }) => edge != null && b.taskId === t.id
+      && b.startsAt.getTime() >= edge.start && b.startsAt.getTime() < edge.end;
+    if (edge && edgeClosed && (t.dueBy == null || t.dueBy.getTime() >= edge.end) && !blocks.some(onEdge)) {
+      const clipped = intersectIntervals(allowedWindows, [{ start: now, end: edge.start }]);
+      if (clipped.length !== allowedWindows.length || clipped.some((w, k) => w.end !== allowedWindows[k]!.end)) {
+        edgeUnclippedWindows[t.id] = allowedWindows;
+      }
+      allowedWindows = clipped;
     }
     let first = firstChunkIndex.get(t.id) ?? 0;
     const held = startedKeyIndexes.get(t.id) ?? [];
@@ -425,5 +442,6 @@ export async function assembleScheduleInput(
     ...(settings.fillShortGaps ? { fillShortGaps: true, protectNowGap: settings.requireStartToTrack } : {}),
     undatedTaskIds,
     timezoneFallbackFrom: zoneValid ? null : settings.timezone,
+    ...(Object.keys(edgeUnclippedWindows).length > 0 ? { edgeUnclippedWindows } : {}),
   };
 }
