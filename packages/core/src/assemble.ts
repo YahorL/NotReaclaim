@@ -291,7 +291,9 @@ export async function assembleScheduleInput(
   const undatedTaskIds: string[] = [];
   for (const t of allTasks) {
     if (!SCHEDULABLE_TASK_STATUSES.includes(t.status)) continue;
-    const flexible = toFlexibleTask(t, horizonEnd.getTime());
+    // An undated task's engine deadline is the horizon end, a placement bound only: it is marked so
+    // it sorts after the dated ones at equal priority and order (FlexibleTask.undated).
+    const flexible = { ...toFlexibleTask(t, horizonEnd.getTime()), ...(t.dueBy == null ? { undated: true } : {}) };
     const spent = computeSpentMs(t.id, blocks, settings.requireStartToTrack, now);
     let remaining = flexible.durationMs - (taskCoverageMs.get(t.id) ?? 0) - spent;
     // Held: keep what is planned, add nothing (see heldTaskIds).

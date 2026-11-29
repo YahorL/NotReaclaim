@@ -80,9 +80,10 @@ function windowSlack(h: Habit): number {
 }
 
 /**
- * Compare two slacks. Written out rather than `a - b` because two habits with no
- * fittable window both score `Infinity`, and `Infinity - Infinity` is NaN — which is
- * falsy, so it would silently skip this term AND every term after it in the `||` chain.
+ * Compare two slacks (and two ties). Written out rather than `a - b` because two habits with no
+ * fittable window both score `Infinity` (as do two undated tasks' ties), and `Infinity - Infinity`
+ * is NaN — which is falsy, so it would silently skip this term AND every term after it in the
+ * `||` chain.
  */
 function compareSlack(a: number, b: number): number {
   return a === b ? 0 : a < b ? -1 : 1;
@@ -134,7 +135,8 @@ export function schedule(input: ScheduleInput): ScheduleResult {
         order: t.sortOrder ?? 0,
         claim: CLAIM_TASK,
         slack: 0,
-        tie: t.dueBy,
+        // Undated: last at equal priority + order (see FlexibleTask.undated).
+        tie: t.undated ? Infinity : t.dueBy,
         id: t.id,
         task: t,
       }),
@@ -161,7 +163,7 @@ export function schedule(input: ScheduleInput): ScheduleResult {
       a.order - b.order ||
       a.claim - b.claim ||
       compareSlack(a.slack, b.slack) ||
-      a.tie - b.tie ||
+      compareSlack(a.tie, b.tie) ||
       a.id.localeCompare(b.id),
   );
 

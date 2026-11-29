@@ -48,6 +48,12 @@ export interface FlexibleTask {
    * Absent or empty = plain `firstChunkIndex + i`.
    */
   skipChunkIndexes?: number[];
+  /**
+   * No real deadline: `dueBy` is only a placement bound (core: the horizon end). Such a task sorts
+   * after every dated one at equal priority and order — its bound moves with the horizon, so as a
+   * tie it would swap with a dated task's due time once a day. Absent = dated (as before).
+   */
+  undated?: boolean;
 }
 
 /** A recurring flexible block. `perPeriod` occurrences of `chunkMs` within each period. */
