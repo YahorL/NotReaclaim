@@ -8,7 +8,7 @@ import type {
   ListEventsArgs,
   ListEventsResult,
 } from './client.js';
-import { GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleTimeoutError, SyncTokenExpiredError } from './errors.js';
+import { GoogleApiError, GoogleAuthError, GoogleNetworkError, GoogleGrantRevokedError, GoogleTimeoutError, SyncTokenExpiredError } from './errors.js';
 
 const SCOPES = ['openid', 'email', 'https://www.googleapis.com/auth/calendar'];
 /** The public MCP sign-in only learns who the owner is: never calendar access. */
@@ -125,7 +125,8 @@ async function calendarFetch(
     body = await res.text();
   } catch (error) {
     if (signal.aborted) throw new GoogleTimeoutError(timeoutMs);
-    throw error;
+    // fetch rejects only when no response came (network, DNS, reset): Google gave no answer.
+    throw new GoogleNetworkError(error);
   }
   if (!res.ok && !handled.includes(res.status)) {
     const { reason, domain } = googleErrorDetail(body);

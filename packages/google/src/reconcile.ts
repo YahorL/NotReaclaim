@@ -17,7 +17,7 @@ import type { AccessTokenProvider } from './sync.js';
 import { ensureAutoScheduledCalendar } from './ensure-calendar.js';
 import { detectDrift } from './detect-drift.js';
 import { toGoogleEventWrite } from './writeback.js';
-import { GoogleApiError, GoogleTimeoutError, SyncTokenExpiredError, isGoogleUsageLimit } from './errors.js';
+import { GoogleApiError, GoogleTimeoutError, SyncTokenExpiredError, isGoogleNoAnswer, isGoogleUsageLimit } from './errors.js';
 import { eventIdFor } from './event-ids.js';
 import { insertOrAdopt } from './insert-or-adopt.js';
 
@@ -31,12 +31,12 @@ import { insertOrAdopt } from './insert-or-adopt.js';
  *   transient (isTransientGoogleError): three in a row open apply's circuit (no further
  *   Google call in that apply; it still finishes).
  * - A 401 says the access token itself was rejected, so every later call would fail too.
- * - A timeout, a network failure (`fetch failed` surfaces as a plain TypeError), any auth
+ * - A timeout, a network failure (GoogleNetworkError: the client wraps `fetch failed`), any auth
  *   error and anything unknown are not answers at all: they abort the apply, so a Google that
  *   is unreachable is not called again row after row while the user's lock is held.
  */
 function isRowScopedGoogleError(err: unknown): boolean {
-  return err instanceof GoogleApiError && !(err instanceof GoogleTimeoutError) && err.status !== 401;
+  return err instanceof GoogleApiError && !isGoogleNoAnswer(err) && err.status !== 401;
 }
 
 /**

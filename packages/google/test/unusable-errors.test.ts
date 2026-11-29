@@ -1,0 +1,65 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createGoogleClient } from '../src/google-client.js';
+import {
+  GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleNetworkError, GoogleNotConnectedError,
+  GoogleTimeoutError, SyncTokenExpiredError, isGoogleNoAnswer, isGoogleUnusable,
+} from '../src/errors.js';
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe('a Calendar request that never reaches Google', () => {
+  const client = createGoogleClient({ clientId: 'cid', clientSecret: 'secret', requestTimeoutMs: 1000 });
+
+  it('fails with GoogleNetworkError (a failed Google call with no answer), keeping the cause', async () => {
+    const cause = new TypeError('fetch failed');
+    vi.stubGlobal('fetch', vi.fn(async () => { throw cause; }));
+    const err = await client.deleteEvent('tok', 'cal', 'evt').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GoogleNetworkError);
+    expect(err).toBeInstanceOf(GoogleApiError);
+    expect(err).not.toBeInstanceOf(GoogleTimeoutError);
+    expect((err as GoogleNetworkError).cause).toBe(cause);
+    expect((err as Error).name).toBe('GoogleNetworkError');
+  });
+
+  it('applies to listings too', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed'); }));
+    await expect(client.listEvents({ accessToken: 'tok', calendarId: 'cal' })).rejects.toBeInstanceOf(GoogleNetworkError);
+  });
+});
+
+describe('isGoogleNoAnswer / isGoogleUnusable', () => {
+  const usable: Array<[string, unknown]> = [
+    ['a bare TypeError (a bug, not the network)', new TypeError("Cannot read properties of undefined (reading 'x')")],
+    ['an unknown error', new Error('boom')],
+    ['a 403 refusal that is not a usage limit', new GoogleApiError(403, 'forbidden', 'forbiddenForNonOrganizer', 'calendar')],
+    ['a 404', new GoogleApiError(404, 'Not Found', 'notFound', 'global')],
+    ['a 400', new GoogleApiError(400, 'bad')],
+    ['an expired sync token', new SyncTokenExpiredError()],
+    ['no Google account', new GoogleNotConnectedError('u1')],
+  ];
+  const unusable: Array<[string, unknown]> = [
+    ['a timeout', new GoogleTimeoutError(15000)],
+    ['a network failure', new GoogleNetworkError(new TypeError('fetch failed'))],
+    ['a failed token refresh', new GoogleAuthError('token endpoint down')],
+    ['a revoked grant', new GoogleGrantRevokedError()],
+    ['a 401', new GoogleApiError(401, 'invalid credentials')],
+    ['a 429', new GoogleApiError(429, 'Rate Limit Exceeded')],
+    ['a 500', new GoogleApiError(500, 'backend')],
+    ['a 503', new GoogleApiError(503, 'backend')],
+    ['a 403 usage limit', new GoogleApiError(403, 'x', 'userRateLimitExceeded', 'usageLimits')],
+  ];
+
+  it.each(unusable)('%s makes Google unusable for this cycle', (_n, err) => {
+    expect(isGoogleUnusable(err)).toBe(true);
+  });
+
+  it.each(usable)('%s does not', (_n, err) => {
+    expect(isGoogleUnusable(err)).toBe(false);
+  });
+
+  it('only a timeout and a network failure are "no answer at all"', () => {
+    expect(isGoogleNoAnswer(new GoogleTimeoutError(1))).toBe(true);
+    expect(isGoogleNoAnswer(new GoogleNetworkError(new TypeError('fetch failed')))).toBe(true);
+    for (const [, err] of [...usable, ...unusable.slice(2)]) expect(isGoogleNoAnswer(err)).toBe(false);
+  });
+});

@@ -45,6 +45,20 @@ export class GoogleTimeoutError extends GoogleApiError {
   }
 }
 
+/**
+ * A Calendar API request that never reached Google, or got no answer: the network failed before
+ * a response (DNS, refused or reset connection — `fetch` rejects with a bare TypeError, kept as
+ * `cause`). Raised only at the client boundary, so a TypeError thrown by our own code is never
+ * taken for one. Like a timeout it is not an answer about one event: it says Google cannot be
+ * reached right now (see isGoogleNoAnswer). `status` is the conventional 503; Google sent nothing.
+ */
+export class GoogleNetworkError extends GoogleApiError {
+  constructor(public readonly cause: unknown) {
+    super(503, `no answer: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = 'GoogleNetworkError';
+  }
+}
+
 /** OAuth/token failure. May be transient (outage, timeout) — see GoogleGrantRevokedError. */
 export class GoogleAuthError extends Error {
   constructor(message: string) {
@@ -76,4 +90,26 @@ const USAGE_LIMIT_REASONS: ReadonlySet<string> = new Set(['rateLimitExceeded', '
 export function isGoogleUsageLimit(err: unknown): boolean {
   return err instanceof GoogleApiError && err.status === 403
     && (err.domain === 'usageLimits' || (err.reason != null && USAGE_LIMIT_REASONS.has(err.reason)));
+}
+
+/**
+ * Google gave NO answer at all: the request timed out or never reached it. Not about one event
+ * (unlike any answer, even a 5xx): Google cannot be reached right now.
+ */
+export function isGoogleNoAnswer(err: unknown): boolean {
+  return err instanceof GoogleTimeoutError || err instanceof GoogleNetworkError;
+}
+
+/**
+ * Google cannot be used for this cycle, so the plan is made without it (deferred) instead of the
+ * cycle failing: no answer at all (a timeout, a network failure), a failed token refresh —
+ * including a revoked grant, which then waits for the user to reconnect — a rejected access token
+ * (401), or Google saying it is struggling (429, any 5xx, a 403 usage limit). Never a bare
+ * TypeError or an unknown error (a bug must stay loud), nor an answer about the request itself
+ * (another 4xx, an expired sync token, a missing Google account).
+ */
+export function isGoogleUnusable(err: unknown): boolean {
+  if (isGoogleNoAnswer(err) || err instanceof GoogleAuthError) return true;
+  if (!(err instanceof GoogleApiError)) return false;
+  return err.status === 401 || err.status === 429 || err.status >= 500 || isGoogleUsageLimit(err);
 }

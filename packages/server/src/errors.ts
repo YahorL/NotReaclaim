@@ -1,7 +1,7 @@
 import { ZodError, type ZodIssue } from 'zod';
 import { NotFoundError, ConflictError } from '@notreclaim/db';
 import { SettingsRequiredError } from '@notreclaim/core';
-import { GoogleNotConnectedError, GoogleApiError, GoogleAuthError, GoogleTimeoutError } from '@notreclaim/google';
+import { GoogleNotConnectedError, GoogleApiError, GoogleAuthError, GoogleNetworkError, GoogleTimeoutError } from '@notreclaim/google';
 
 /** A request the caller must change before it can succeed (400 `bad_request`), e.g. a guard refusing a write. */
 export class BadRequestError extends Error {
@@ -54,6 +54,9 @@ export function mapDomainError(error: unknown): MappedError {
   // user. The client gets a generic line; the error itself is logged (app.ts, at warn).
   if (error instanceof GoogleTimeoutError) {
     return { status: 502, code: 'google_api_error', message: 'Google Calendar did not respond in time' };
+  }
+  if (error instanceof GoogleNetworkError) {
+    return { status: 502, code: 'google_api_error', message: 'Google Calendar could not be reached' };
   }
   if (error instanceof GoogleApiError) {
     return { status: 502, code: 'google_api_error', message: `Google Calendar request failed (HTTP ${error.status})` };

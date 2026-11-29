@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { ZodError, z } from 'zod';
 import { NotFoundError, ConflictError } from '@notreclaim/db';
 import { SettingsRequiredError } from '@notreclaim/core';
-import { GoogleNotConnectedError, GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleTimeoutError } from '@notreclaim/google';
+import { GoogleNotConnectedError, GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleNetworkError, GoogleTimeoutError } from '@notreclaim/google';
 import { BadRequestError, mapDomainError } from '../src/errors.js';
 
 describe('mapDomainError', () => {
@@ -63,6 +63,10 @@ describe('mapDomainError', () => {
     // A timeout got no answer at all: no made-up HTTP status in the user's message.
     expect(mapDomainError(new GoogleTimeoutError(15_000))).toEqual({
       status: 502, code: 'google_api_error', message: 'Google Calendar did not respond in time',
+    });
+    // Nor does a request that never reached Google (its "503" is the client's convention).
+    expect(mapDomainError(new GoogleNetworkError(new TypeError('fetch failed')))).toEqual({
+      status: 502, code: 'google_api_error', message: 'Google Calendar could not be reached',
     });
   });
 
