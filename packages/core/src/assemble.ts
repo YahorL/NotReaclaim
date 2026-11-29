@@ -140,14 +140,26 @@ export async function assembleScheduleInput(
   // A habit occurrence that is running right now is frozen in place (see the begun-habit
   // handling below), so its remaining minutes are NOT free: without this, every replan
   // during the occurrence could drop a task straight on top of it. Pinned ones are
-  // already busy via `pinnedBlocks`; these go in raw, like `blocked` entries — the
-  // meeting buffer is prep time around meetings, not padding for our own work blocks.
+  // already busy via `pinnedBlocks`. These keep the TASK buffer on both sides, exactly what the
+  // engine reserved around the occurrence while it was still planned (and what pinned and frozen
+  // task pieces keep): without it the buffer was freed the moment the occurrence began, and the
+  // task piece planned behind it moved up by one buffer — a calendar write on an idle poll. The
+  // meeting buffer never applies: it is prep time around meetings, not padding for our own work.
   // `fixedEvents` are busy-only and never emitted as engine blocks, so nothing about the
   // apply/diff path changes: the row itself survives via the begun-habit sweep guard.
+  const habitBufferMs = settings.taskBufferMs ?? 0;
   for (const b of blocks) {
-    if (b.habitId == null || b.pinned) continue;
-    if (b.startsAt.getTime() <= now && b.endsAt.getTime() > now) {
-      fixedEvents.push({ id: `habit-running:${b.id}`, start: b.startsAt.getTime(), end: b.endsAt.getTime() });
+    if (b.habitId == null) continue;
+    const start = b.startsAt.getTime();
+    const end = b.endsAt.getTime();
+    if (!b.pinned && start <= now && end > now) {
+      fixedEvents.push({ id: `habit-running:${b.id}`, start: start - habitBufferMs, end: end + habitBufferMs });
+    }
+    // Just ended (pinned or not, both tracking modes — a habit occurrence is frozen once begun in
+    // either): its trailing buffer stays busy until `end + buffer`, like `task-tail:` below, so the
+    // piece behind it does not creep forward when it ends.
+    if (habitBufferMs > 0 && end <= now && now < end + habitBufferMs) {
+      fixedEvents.push({ id: `habit-tail:${b.id}`, start: end, end: end + habitBufferMs });
     }
   }
 
