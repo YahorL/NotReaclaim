@@ -18,9 +18,9 @@
 
 **Rule.**
 - The partial last day stays closed to habits until **every** active habit's better tier there is fully inside the horizon.
-  - The better tier is the habit's preferred window, or else that day's schedulable hours (working hours ∪ category windows, seen whole through an expansion one day past the horizon).
+  - The tier that counts is the habit's LAST tier before the whole day: the later of its preferred window and that day's schedulable hours (working hours ∪ category windows, seen whole through an expansion one day past the horizon). Until review fix D.1 it was the preferred window alone.
   - Closed means the day's allowed window and any preferred window on it are left out of the engine input (`habit-expansion.ts` `horizonEdgeDay`, `edgeTierEnd`, `withoutEdgeDay`; `assemble.ts`).
-- A habit whose only tier that day IS the whole day (no preferred window, no schedulable hours, e.g. a weekend) does not hold the day back. It lands where it always did.
+- A habit whose only tier that day IS the whole day (no preferred window, no schedulable hours, e.g. a weekend) holds the day back only until one occurrence fits (D.4a). It lands where it always did.
 - **Why all habits together.** If each habit waited only for itself, a habit placed there early would take a slot that a higher-priority habit claims as soon as its own window is inside, and have to move. Over 12 multi-habit runs of 21 days:
 
   | Version | Updates / deletes |
@@ -106,6 +106,52 @@ then capped by the capacity term as before. What counts as "happened":
   - Every insert is a new occurrence placed once. There are fewer of them because no habit
     overshoots its weekly count any more.
 
+## D. Review fixes (2026-11-30)
+
+The independent review of `1650929..c748392` found one medium issue and several low ones. All of the following are fixed.
+
+1. **A booked preferred window kept the old churn** (`habit-expansion.ts` `edgeTierEnd`).
+   - The edge day opened when the preferred window was inside the horizon. If that window was booked, the occurrence fell back to working hours, still clipped at the horizon end: an insert at 00:00, then a move later.
+   - The day now opens at the later of the preferred window and the day's schedulable hours, so the occurrence settles once.
+   - Cost: occurrences on the last day appear at the end of the working day before, not earlier. Nothing is missed.
+   - Test: a 07:00–07:30 preferred window under a daily 07:00–08:00 meeting, polled for 10 days, makes 0 updates and lands at 09:00.
+2. **The no-preference fix had moved the churn onto task rows** (`assemble.ts`, task windows).
+   - While the edge day is closed to habits, tasks keep off it too. A task really due on that day still uses it.
+   - Test: a no-preference habit plus a task backlog over 3 polled days makes 0 task updates and deletes (it made 18 before), with "Fill short gaps" on or off.
+3. **Re-closing deleted occurrences already on the day** (`assemble.ts`, `hasRowOnEdge`).
+   - A habit that already has a row on the edge day keeps its window, so adding or editing a habit with a later window no longer deletes and re-creates them.
+4. **Phantom "missed" warnings.**
+   - (a) A whole-day-only habit now opens the day at its start plus the habit's length, instead of with a 2-minute window.
+   - (b) A day counts as room in the week's capacity only when one occurrence still fits in what is left of it, so today's last minutes no longer count (`assemble.ts`, capacity).
+5. **The week boundary is the user's zone.** New York tests: a Sunday evening, a Monday 00:30, and a DST week. The "week in UTC" mutant now fails all three.
+6. **A shortened piece in a slot the horizon end bounds grew at every poll** (`scheduler/src/placement.ts`, `placeTaskPieces`).
+   - It is no longer shortened into such a slot, whether the bound is the horizon end itself or a deadline at or past it (an undated task's deadline is the horizon end).
+   - Flag off: 0 of 60,000 runs differ from the `1650929` build. Flag on: 261 of 20,000 inputs differ.
+   - A rolling-horizon backlog in the committed simulation now resizes no piece; without the guard it resized 40 on the first seed.
+7. **Wording** here and in `CLAUDE.md`.
+
+**Re-measured churn** (15 generated worlds × 3 days, polled every 10 minutes; Google writes after the first plan, inserts / updates / deletes; "habit warn" = polls that reported a habit missed). Main is the `1650929` core and scheduler; before is `c748392`; after is this branch.
+
+| Config | Habit rows main → before → after | Task rows main → before → after | Habit warn |
+|---|---|---|---|
+| auto, off, buffer 10, one no-pref habit | 49/0/0 → 37/0/0 → 37/0/0 | 28/47/0 → 28/38/1 → 28/28/1 | 114 → 0 → 0 |
+| auto, off, buffer 10, multi no-pref | 170/28/18 → 95/0/0 → 95/0/0 | 38/136/5 → 40/41/11 → 35/12/6 | 338 → 0 → 0 |
+| auto, off, buffer 0, multi pref | 155/157/15 → 99/12/3 → 99/0/3 | 23/91/8 → 24/52/9 → 21/48/6 | 287 → 0 → 0 |
+| auto, off, buffer 10, multi pref | 154/168/15 → 99/16/3 → 99/0/3 | 36/66/12 → 38/49/14 → 31/44/7 | 340 → 0 → 0 |
+| auto, fill on, buffer 10, multi pref | 152/157/16 → 100/13/4 → 100/0/4 | 45/127/18 → 43/106/17 → 35/52/9 | 340 → 0 → 0 |
+| manual, off, buffer 0, multi pref | 182/510/44 → 131/302/35 → 130/271/34 | 57/6512/66 → 51/6517/63 → 78/6374/90 | 287 → 0 → 0 |
+| manual, fill on, buffer 10, multi pref | 194/445/55 → 139/263/43 → 139/256/43 | 174/7060/175 → 170/6978/173 → 181/6622/184 | 340 → 0 → 0 |
+
+**What remains, and why.**
+- **Automatic task-row updates.** Most come from one pre-existing effect.
+  - An undated task's tie in the engine's order is its fallback deadline, the horizon end.
+  - Each day the horizon end passes a dated task's due time on the last day, the two swap order and re-flow.
+  - With only undated tasks, the same configs make 1 / 12 / 24 task updates.
+  - Possible follow-up: give undated tasks a tie of "last" in the engine instead of the horizon end.
+- **Task pieces due on the last day.** These still use it, so a habit arriving there can push them.
+- **The few habit deletes in automatic mode.** They are an occurrence on another day of that week, replaced by one in a newly opened day's free preferred window: one better placement.
+- **Manual tracking.** Un-started pieces slide every poll, as before; those writes dominate.
+
 ## Tests
 
 - `core/test/habit-horizon-edge.test.ts`:
@@ -131,3 +177,16 @@ then capped by the capacity term as before. What counts as "happened":
   - "this week" taken as "today" → 7 fail;
   - happened not counted → 8 fail.
 - Existing assertion changed: `core/test/assemble.test.ts` "merges begun … into consumedSlotTimes": `periodTargets[0]` 2 ("3 − 1 pinned") → 1 ("3 − 1 begun − 1 pinned").
+- Review fixes (D): 5 more tests in `habit-horizon-edge.test.ts` and 3 in `habit-weekly-count.test.ts`; 1 in `scheduler/test/fill-short-gaps.test.ts`. Every one of them failed against its mutant:
+  - preferred end only (D.1) → 2 fail;
+  - tasks not kept off (D.2) → 1;
+  - due-on-edge tasks kept off too → 1;
+  - re-close removes rows (D.3) → 1;
+  - whole-day-only opens at once (D.4a) → 1;
+  - no one-occurrence check in capacity (D.4b) → 1;
+  - week in UTC (D.5) → 3;
+  - no horizon-end guard (D.6) → 1.
+- Assertions changed in this branch's own tests:
+  - "a habit with a preferred window…": it opened at 13:00, now 17:00 (the working hours end later);
+  - the joint-rule test moved to a Saturday (no working hours), so the two preferred windows still decide;
+  - "a day whose only tier is the whole day…" now also asserts it stays closed at 00:02.
