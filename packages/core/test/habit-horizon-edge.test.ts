@@ -110,6 +110,21 @@ describe('assemble: the horizon\'s partial last day', () => {
     expect(w.store.rows().some((r) => r.habitId === 'L' && r.startsAt.getTime() >= at('00:00', NEXT_MON))).toBe(true);
   });
 
+  it('a habit on the day whose preferred window is then edited does not keep its stale slot: it waits for the new window instead of detouring through working hours', async () => {
+    const edited = makeHabit({ id: 'A', title: 'A', priority: 2, chunkMs: 30 * M, perPeriod: 7, eligibleDays: [0, 1, 2, 3, 4, 5, 6], preferredStartMinute: 720, preferredEndMinute: 780 });
+    const w = world([], {}, [], [edited]);
+    await w.replan(at('17:05'));
+    const onMonday = () => w.store.rows().filter((r) => r.habitId === 'A' && r.startsAt.getTime() >= at('00:00', NEXT_MON));
+    expect(onMonday().map((r) => r.startsAt.getTime())).toEqual([at('12:00', NEXT_MON)]);
+    // At 18:02 the window is edited to 22:00–22:30 (not inside the horizon until 22:30).
+    Object.assign(edited, { preferredStartMinute: 1320, preferredEndMinute: 1350 });
+    for (let now = at('18:02'); now <= at('22:42'); now += 20 * M) {
+      await w.replan(now);
+      for (const r of onMonday()) expect(r.startsAt.getTime(), new Date(now).toISOString()).toBeGreaterThanOrEqual(at('22:00', NEXT_MON));
+    }
+    expect(onMonday().map((r) => r.startsAt.getTime())).toEqual([at('22:00', NEXT_MON)]);
+  });
+
   it('a booked preferred window settles once: with a daily meeting on it, the occurrence goes to working hours when the day opens and stays', async () => {
     // Preferred 07:00–07:30, but a meeting 07:00–08:00 every day books it.
     const morning = makeHabit({ id: 'B', title: 'B', priority: 2, chunkMs: 30 * M, perPeriod: 7, eligibleDays: [1, 2, 3, 4, 5], preferredStartMinute: 420, preferredEndMinute: 450 });
@@ -136,6 +151,14 @@ describe('assemble: the horizon\'s partial last day', () => {
     const desired = await computeDesiredSchedule(repos, 'u1', at('23:09', '2026-01-08'));
     expect(desired.unscheduled).toEqual([]);
     expect((await assembleScheduleInput(repos, 'u1', at('23:09', '2026-01-08'))).habits[0]!.periodTargets).toEqual([0]);
+  });
+
+  it('…and on a 7-day horizon: Sunday 23:20 with a 60-minute once-a-week Sunday habit not done — nothing fits, nothing is reported', async () => {
+    const sunday = makeHabit({ id: 'S', title: 'S', priority: 2, chunkMs: 60 * M, perPeriod: 1, eligibleDays: [0], preferredStartMinute: null, preferredEndMinute: null });
+    const repos = fakeRepos({ settings: weekdaySettings(), categories: [makeCategory()], habits: [sunday] });
+    const now = at('23:20', '2026-01-04');
+    expect((await assembleScheduleInput(repos, 'u1', now)).habits[0]!.periodTargets![0]).toBe(0);
+    expect((await computeDesiredSchedule(repos, 'u1', now)).unscheduled).toEqual([]);
   });
 
   it('a horizon ending exactly at midnight has no partial day: nothing is left out', async () => {
@@ -247,6 +270,24 @@ describe('tasks keep off the partial last day while it is closed to habits', () 
     expect(w.google.taskCalls.update - calls.update).toBe(0);
     expect(w.google.taskCalls.delete - calls.delete).toBe(0);
     expect(onMonday()).toEqual(before);
+  });
+
+  it('assemble: while the day is closed, task windows stop before it (the unclipped ones are kept for the dated fallback); a task due on it and a world without habits are untouched', async () => {
+    const undated = makeTask({ id: 'u', title: 'u', durationMs: 60 * M, dueBy: null });
+    const later = makeTask({ id: 'd', title: 'd', durationMs: 60 * M, dueBy: new Date(at('17:00', '2026-01-14')) });
+    const dueOnDay = makeTask({ id: 'e', title: 'e', durationMs: 60 * M, dueBy: new Date(at('12:00', NEXT_MON)) });
+    const build = (habits: Habit[]) => assembleScheduleInput(fakeRepos({ settings: weekdaySettings(), categories: [makeCategory()], habits, tasks: [undated, later, dueOnDay] }), 'u1', at('10:00'));
+    const onDay = (ws: { start: number; end: number }[] | undefined) => (ws ?? []).some((w) => w.end > at('00:00', NEXT_MON));
+    const closed = await build([plain]);
+    const byId = (id: string) => closed.tasks.find((t) => t.id === id)!;
+    expect(onDay(byId('u').allowedWindows)).toBe(false);
+    expect(onDay(byId('d').allowedWindows)).toBe(false);
+    expect(onDay(byId('e').allowedWindows)).toBe(true);
+    expect(Object.keys(closed.edgeUnclippedWindows ?? {}).sort()).toEqual(['d', 'u']);
+    expect(onDay(closed.edgeUnclippedWindows!.d)).toBe(true);
+    const noHabits = await build([]);
+    expect(noHabits.tasks.every((t) => onDay(t.allowedWindows))).toBe(true);
+    expect(noHabits).not.toHaveProperty('edgeUnclippedWindows');
   });
 
   it('a task due on the partial last day still uses it', async () => {

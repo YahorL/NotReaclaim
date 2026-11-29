@@ -18,7 +18,7 @@ import type {
   TaskStatus,
 } from '@notreclaim/db';
 import { toFixedEvent, toFlexibleTask, toScheduledBlock } from '@notreclaim/db/mappers';
-import { expandWorkingWindows, horizonEndMs, isValidTimezone, type WorkingHourEntry } from './time-windows.js';
+import { atMinuteOfDay, expandWorkingWindows, horizonEndMs, isValidTimezone, type WorkingHourEntry } from './time-windows.js';
 import { currentWeekStart, edgeTierEnd, expandHabit, horizonEdgeDay, withoutEdgeDay } from './habit-expansion.js';
 import { SettingsRequiredError } from './errors.js';
 import { computeSpentMs, isFrozenTaskRow } from './spent.js';
@@ -358,8 +358,16 @@ export async function assembleScheduleInput(
     // Never close the day for a habit that already has an occurrence on it (the day re-closes when
     // a habit with a later window is added or edited): taking its window away would delete that
     // occurrence now and re-create it once the day opens again.
+    // Only a row that still sits inside the habit's CURRENT preferred window counts: after the
+    // window was edited, a stale slot would otherwise be re-placed through the working hours first
+    // and moved again once the new window is inside.
+    const preferredOnEdge = edge != null && h.preferredStartMinute != null && h.preferredEndMinute != null
+      ? { start: atMinuteOfDay(edge.day, h.preferredStartMinute), end: atMinuteOfDay(edge.day, h.preferredEndMinute) }
+      : null;
     const hasRowOnEdge = edge != null && blocks.some((b) => b.habitId === h.id
-      && b.startsAt.getTime() >= edge.start && b.startsAt.getTime() < edge.end);
+      && b.startsAt.getTime() >= edge.start && b.startsAt.getTime() < edge.end
+      && (preferredOnEdge == null || preferredOnEdge.end <= preferredOnEdge.start
+        || (b.startsAt.getTime() >= preferredOnEdge.start && b.endsAt.getTime() <= preferredOnEdge.end)));
     if (edge && edgeClosed && !hasRowOnEdge) engineHabit = withoutEdgeDay(engineHabit, edge);
 
     // An occurrence whose start has passed is history — missed or done, the app has no
