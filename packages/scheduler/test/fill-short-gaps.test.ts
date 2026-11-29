@@ -475,7 +475,7 @@ describe('fill short gaps: properties over 1,500 random days', () => {
 describe('fill short gaps: a polled day makes no calendar writes (automatic tracking emulated)', () => {
   type Row = { task: string; idx: number; start: number; end: number };
 
-  function polledDay(seed: number, fill: boolean) {
+  function polledDay(seed: number, fill: boolean, rolling = false) {
     const { next, pick } = rng(seed);
     const fixed: FixedEvent[] = [];
     for (const day of [MON, TUE]) {
@@ -488,13 +488,14 @@ describe('fill short gaps: a polled day makes no calendar writes (automatic trac
     }
     const [min, max] = pick(CHUNKS.slice(0, 5));
     const specs = Array.from({ length: 1 + Math.floor(next() * 2) }, (_, j) => ({
-      id: `T${j}`, d: pick([45, 60, 90, 120, 150, 180, 240]) * M, prio: 1 + Math.floor(next() * 3),
+      id: `T${j}`, d: (rolling ? pick([600, 720, 900]) : pick([45, 60, 90, 120, 150, 180, 240])) * M, prio: 1 + Math.floor(next() * 3),
     }));
     const gap = pick([0, 5, 10, 15]) * M;
     const offset = pick([137_000, 61_000, 0, 222_000]);
 
     let rows: Row[] = [];
     let writes = 0;
+    let resizes = 0;
     let shortened = false;
     for (let now = t('08:00') + offset, first = true; now <= t('17:30'); now += 5 * M, first = false) {
       const frozen = rows.filter((r) => r.start <= now);
@@ -508,12 +509,16 @@ describe('fill short gaps: a polled day makes no calendar writes (automatic trac
         const mine = frozen.filter((r) => r.task === s.id);
         const left = s.d - mine.reduce((a, r) => a + r.end - r.start, 0);
         firstIdx.set(s.id, mine.length ? Math.max(...mine.map((r) => r.idx)) + 1 : 0);
-        if (left > 0) tasks.push({ id: s.id, title: s.id, priority: s.prio, durationMs: left, dueBy: t('23:59', TUE), minChunkMs: min * M, maxChunkMs: max * M });
+        // Rolling: the horizon is [now, now + 1 day], and an undated task's deadline is its end (core's fallback).
+        const dueBy = rolling ? now + 24 * 60 * M : t('23:59', TUE);
+        if (left > 0) tasks.push({ id: s.id, title: s.id, priority: s.prio, durationMs: left, dueBy, minChunkMs: min * M, maxChunkMs: max * M });
       }
       const pinned: ScheduledBlock[] = running.map((r) => ({ id: `task:${r.task}:${r.idx}`, sourceType: 'task', sourceId: r.task, title: r.task, start: r.start, end: r.end }));
+      const end = rolling ? now + 24 * 60 * M : t('23:59', TUE);
       const res = schedule({
-        workingWindows: [{ start: Math.max(t('09:00'), now), end: t('17:00') }, hours(TUE)],
-        horizon: { start: now, end: t('23:59', TUE) },
+        workingWindows: [{ start: Math.max(t('09:00'), now), end: t('17:00') }, { start: t('09:00', TUE), end: Math.min(t('17:00', TUE), end) }]
+          .filter((w) => w.end > w.start),
+        horizon: { start: now, end },
         fixedEvents: [...fixed, ...tails], pinnedBlocks: pinned, tasks, habits: [], blockBufferMs: gap,
         ...(fill ? { fillShortGaps: true } : {}),
       });
@@ -529,12 +534,13 @@ describe('fill short gaps: a polled day makes no calendar writes (automatic trac
         for (const d of desired) {
           const o = live.find((x) => x.task === d.task && x.idx === d.idx);
           if (!o || o.start !== d.start || o.end !== d.end) writes++;
+          if (o && o.start === d.start && o.end !== d.end) resizes++;
         }
         for (const o of live) if (!desired.some((d) => d.task === o.task && d.idx === o.idx)) writes++;
       }
       rows = [...frozen, ...desired];
     }
-    return { writes, shortened };
+    return { writes, resizes, shortened };
   }
 
   it('120 random days, off and on: 0 writes, hand-overs of shortened pieces included', () => {
@@ -546,5 +552,16 @@ describe('fill short gaps: a polled day makes no calendar writes (automatic trac
       if (r.shortened) withShortened++;
     }
     expect(withShortened).toBeGreaterThan(20);
+  });
+
+  it('a backlog that reaches the end of a rolling horizon: no piece is resized at every poll (no shortened piece into a slot the horizon end bounds)', () => {
+    // A 1-day horizon ending inside Tuesday's working hours, tasks too big to fit: the last piece
+    // would be shortened into [09:00, horizon end), a slot that grows with every poll.
+    // As the horizon end advances, work that did not fit before gets planned: those inserts are
+    // inherent (both modes). What must not happen is a piece resized in place at every poll.
+    for (let k = 0; k < 40; k++) {
+      expect(polledDay(800 + k, false, true).resizes, `off seed ${800 + k}`).toBe(0);
+      expect(polledDay(800 + k, true, true).resizes, `on seed ${800 + k}`).toBe(0);
+    }
   });
 });

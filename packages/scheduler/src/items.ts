@@ -20,6 +20,8 @@ export interface TaskPlacementOptions {
   fillShortGaps?: boolean;
   /** With `fillShortGaps`: slots starting at or before this time take full pieces only. */
   protectUntil?: number;
+  /** With `fillShortGaps`: the horizon end — no shortened piece into a slot it bounds. */
+  horizonEnd?: number;
 }
 
 /**
@@ -42,7 +44,7 @@ export function scheduleTask(
 ): ScheduleItemResult {
   const result = options.fillShortGaps
     ? placeTaskPieces(
-      free, task.durationMs, task.minChunkMs, task.maxChunkMs, task.dueBy, task.allowedWindows, gapMs, options.protectUntil,
+      free, task.durationMs, task.minChunkMs, task.maxChunkMs, task.dueBy, task.allowedWindows, gapMs, options.protectUntil, options.horizonEnd,
     )
     : placeItem(free, splitDuration(task.durationMs, task.maxChunkMs, task.minChunkMs), task.dueBy, task.allowedWindows, gapMs);
 

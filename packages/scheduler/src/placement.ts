@@ -150,7 +150,8 @@ export function slidingFrontier(frontier: number, placement: Placement, gapMs: n
  *     decision 2026-11-28, "equal parts" — a greedy re-cut changed them at every hand-over).
  *
  * A task that cannot be cut into [min, max] pieces at all ("min wins", or less than min in total)
- * is never shortened. Slots starting at or before `protectUntil` (the gap that starts at "now",
+ * is never shortened, and neither is a piece in a slot bounded by `horizonEnd` (it moves with every
+ * replan). Slots starting at or before `protectUntil` (the gap that starts at "now",
  * manual tracking, extended over the sliding chain — `slidingFrontier`) take full pieces only. The buffer is reserved around each piece exactly as in
  * `placeItem`; the fit never consults it.
  */
@@ -163,6 +164,7 @@ export function placeTaskPieces(
   candidateWindows?: Interval[],
   gapMs = 0,
   protectUntil?: number,
+  horizonEnd?: number,
 ): PlaceItemResult {
   let queue = splitDuration(durationMs, maxChunkMs, minChunkMs);
   if (!(durationMs >= minChunkMs && isCuttable(durationMs, minChunkMs, maxChunkMs))) {
@@ -204,6 +206,10 @@ export function placeTaskPieces(
         break;
       }
       if (!afterLatest || (frontier !== undefined && s.start <= frontier)) continue;
+      // Never into a slot the horizon end bounds (directly, or through a deadline at or past it —
+      // an undated task's deadline IS the horizon end): that bound moves forward with every
+      // replan, so the piece would grow at every poll. A full piece there is fine (fixed size).
+      if (horizonEnd !== undefined && Math.min(s.end, deadline) >= horizonEnd) continue;
       const p = shortenedPieceMs(s, target, rest, minChunkMs, maxChunkMs, deadline);
       if (p > 0) {
         const start = Math.ceil(s.start / GRID_MS) * GRID_MS;

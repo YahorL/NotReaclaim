@@ -190,7 +190,7 @@ export function schedule(input: ScheduleInput): ScheduleResult {
   for (const item of work) {
     const res =
       item.kind === 'task'
-        ? scheduleTask(free, confineTask(item.task, taskBound), gapMs, input.fillShortGaps ? { fillShortGaps: true, protectUntil: frontier } : {})
+        ? scheduleTask(free, confineTask(item.task, taskBound), gapMs, input.fillShortGaps ? { fillShortGaps: true, protectUntil: frontier, horizonEnd: input.horizon?.end } : {})
         // Habits may leave the working windows, but only as a fallback: they are
         // offered as the middle tier so a habit whose preference is booked out
         // lands in the user's day rather than at midnight.
