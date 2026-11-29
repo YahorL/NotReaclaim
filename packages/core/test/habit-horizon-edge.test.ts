@@ -253,6 +253,33 @@ describe('tasks keep off the partial last day while it is closed to habits', () 
     expect(w.google.taskCalls.delete - before.delete).toBe(0);
   });
 
+  it('…without letting a lower-priority dated task borrow the closed day: priority decides exactly as without the clip, so nothing is evicted when it opens', async () => {
+    // Friday 08:02 + 3 days: Monday is the partial day, closed until a daily habit's 22:00–22:30
+    // window is inside (Friday 22:30). U (undated, priority 1, 30 h) and D (dated, priority 3,
+    // 10 h, due Wednesday) both need more than Friday holds. Planning only D with Monday would give
+    // D Monday piece by piece through the day, and U would take it back at 22:32: D's pieces deleted.
+    const fri = '2026-01-09';
+    const evening = makeHabit({ id: 'E', title: 'E', priority: 2, chunkMs: 30 * M, perPeriod: 7, eligibleDays: [0, 1, 2, 3, 4, 5, 6], preferredStartMinute: 1320, preferredEndMinute: 1350 });
+    const tasks = [
+      makeTask({ id: 'U', title: 'U', priority: 1, durationMs: 30 * 60 * M, minChunkMs: 30 * M, maxChunkMs: 60 * M, dueBy: null }),
+      makeTask({ id: 'D', title: 'D', priority: 3, durationMs: 10 * 60 * M, minChunkMs: 30 * M, maxChunkMs: 60 * M, dueBy: new Date(at('17:00', '2026-01-14')) }),
+    ];
+    const w = world(tasks, { horizonDays: 3 }, [], [evening]);
+    const control = world(tasks, { horizonDays: 3 }, [], []);
+    await w.replan(at('08:02', fri));
+    await control.replan(at('08:02', fri));
+    const before = { ...w.google.taskCalls };
+    for (let now = at('08:32', fri); now <= at('23:32', fri); now += 30 * M) {
+      await w.replan(now);
+      await control.replan(now);
+    }
+    expect(w.google.taskCalls.delete - before.delete).toBe(0);
+    // Once the day is open, the tasks sit exactly where they do without the habit (no clip at all).
+    const times = (x: typeof w, id: string) => x.rowsOf(id).map((r) => `${r.startsAt.toISOString()}-${r.endsAt.toISOString()}`);
+    expect(times(w, 'U')).toEqual(times(control, 'U'));
+    expect(times(w, 'D')).toEqual(times(control, 'D'));
+  });
+
   it('re-closing does not move task pieces already on the day either', async () => {
     // The day opens at 17:00 and the backlog fills next Monday; then a habit with a 22:00 window is
     // activated and the day closes again — the pieces already there stay where they are.

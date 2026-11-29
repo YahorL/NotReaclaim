@@ -57,10 +57,13 @@ export async function computeDesiredSchedule(
  * Tasks keep off the horizon's closed partial last day (assemble.ts) so that habits and tasks are
  * placed there together once it opens. That clip must never cost a DATED task time it would
  * otherwise get — on a short horizon the partial day can be the only working day left. So when the
- * clipped plan leaves a dated task short, the dated tasks are planned again with that day (undated
- * ones stay off it: they never warn), and that plan is used if it leaves less dated time
- * unscheduled. Pure and deterministic; a task that ends up with a piece on the day keeps it at
- * the next replans (assemble no longer clips it), so the choice does not flip from poll to poll.
+ * clipped plan leaves a dated task short, the plan is made again with EVERY clipped task given the
+ * day back (undated ones too), and used if it leaves less dated time unscheduled. Giving it back to
+ * all of them lets priority decide exactly as without the clip: were only the dated tasks given
+ * the day, a lower-priority dated task could borrow it while it is closed and lose it to a
+ * higher-priority undated one the moment it opens (its pieces deleted). Pure and deterministic; a
+ * task that ends up with a piece on the day keeps it at the next replans (assemble no longer clips
+ * it), so the choice does not flip from poll to poll.
  */
 function withDatedEdgeFallback(input: AssembledScheduleInput, clipped: ScheduleResult): ScheduleResult {
   const undated = new Set(input.undatedTaskIds);
@@ -70,7 +73,7 @@ function withDatedEdgeFallback(input: AssembledScheduleInput, clipped: ScheduleR
   const short = datedShortMs(clipped);
   if (short === 0) return clipped;
   const unclipped = input.edgeUnclippedWindows!;
-  const tasks = input.tasks.map((t) => (!undated.has(t.id) && unclipped[t.id] ? { ...t, allowedWindows: unclipped[t.id] } : t));
+  const tasks = input.tasks.map((t) => (unclipped[t.id] ? { ...t, allowedWindows: unclipped[t.id] } : t));
   const alternative = schedule({ ...input, tasks });
   return datedShortMs(alternative) < short ? alternative : clipped;
 }
