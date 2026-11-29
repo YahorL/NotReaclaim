@@ -55,16 +55,42 @@ describe('pollAndReplan', () => {
     ]);
   });
 
-  it('propagates a sync failure and emits nothing', async () => {
+  // Was "propagates a sync failure and emits nothing" (the replan never ran). Changed on purpose
+  // 2026-11-29 (owner decision 2026-11-28: plan while Google is unreachable).
+  it('a sync failure no longer stops the replan: it is handed to onSyncFailed (or logged) and schedule.updated is emitted, no sync.completed', async () => {
     const { bus, events } = capture();
-    const sync = vi.fn(async () => {
-      throw new Error('sync failed');
-    });
+    const failure = new Error('sync failed');
+    const sync = vi.fn(async () => { throw failure; });
     const reconcile = vi.fn(async () => COUNTS);
+    const onSyncFailed = vi.fn();
+    const onSyncOk = vi.fn();
 
-    await expect(pollAndReplan({ sync, replan: reconcile, bus, now: () => NOW }, 'u1')).rejects.toThrow('sync failed');
+    await pollAndReplan({ sync, replan: reconcile, bus, now: () => NOW, onSyncFailed, onSyncOk }, 'u1');
 
-    expect(reconcile).not.toHaveBeenCalled();
-    expect(events).toEqual([]);
+    expect(onSyncFailed).toHaveBeenCalledWith('u1', failure);
+    expect(onSyncOk).not.toHaveBeenCalled();
+    expect(reconcile).toHaveBeenCalledWith('u1', NOW);
+    expect(events).toEqual([{ type: 'schedule.updated', userId: 'u1', counts: COUNTS }]);
+
+    const log = vi.fn();
+    await pollAndReplan({ sync, replan: reconcile, bus, now: () => NOW, log }, 'u1');
+    expect(log).toHaveBeenCalledWith(failure);
+  });
+
+  it('a sync that works tells onSyncOk (the probe) before the replan', async () => {
+    const { bus } = capture();
+    const order: string[] = [];
+    await pollAndReplan({
+      sync: async () => { order.push('sync'); return SYNC; },
+      replan: async () => { order.push('replan'); return COUNTS; },
+      onSyncOk: () => order.push('ok'), bus, now: () => NOW,
+    }, 'u1');
+    expect(order).toEqual(['sync', 'ok', 'replan']);
+  });
+
+  it('a replan failure still propagates (per-user isolation in the poll cycle)', async () => {
+    const { bus } = capture();
+    await expect(pollAndReplan({ sync: async () => SYNC, replan: async () => { throw new Error('db down'); }, bus, now: () => NOW }, 'u1'))
+      .rejects.toThrow('db down');
   });
 });

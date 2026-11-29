@@ -56,6 +56,15 @@ describe('UserRepository', () => {
     expect(ids).toHaveLength(1);
   });
 
+  it('listConnectedIds leaves out a connection known to be broken (the poller waits for the user to reconnect)', async () => {
+    const healthy = await repo.create({ email: 'healthy@example.com' });
+    await repo.update(healthy.id, { googleRefreshToken: 'enc-1' });
+    const broken = await repo.create({ email: 'revoked@example.com' });
+    await repo.update(broken.id, { googleRefreshToken: 'enc-2', googleAuthBrokenAt: new Date('2026-11-28T10:00:00.000Z') });
+
+    expect(await repo.listConnectedIds()).toEqual([healthy.id]);
+  });
+
   it('records and clears googleAuthBrokenAt', async () => {
     const user = await repo.create({ email: 'broken@example.com' });
     expect(user.googleAuthBrokenAt).toBeNull();

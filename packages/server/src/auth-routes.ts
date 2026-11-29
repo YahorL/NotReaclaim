@@ -53,6 +53,9 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
     return {
       connected: isGoogleConnected(user),
       brokenAt: user?.googleAuthBrokenAt?.toISOString() ?? null,
+      // Google could not be used lately (plans are made without it; changes wait): distinct from a
+      // broken connection, which needs the user to reconnect.
+      unreachableSince: unreachableSinceIso(deps, request.userId),
     };
   });
 
@@ -157,4 +160,9 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
     const user = await deps.repos.users.update(request.userId, { email: normalizeEmail(email) });
     return { id: user.id, email: user.email };
   });
+}
+
+function unreachableSinceIso(deps: AppDeps, userId: string): string | null {
+  const since = deps.googleReachability?.unreachableSince(userId) ?? null;
+  return since == null ? null : new Date(since).toISOString();
 }

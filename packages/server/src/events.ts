@@ -12,6 +12,9 @@ export type ServerEvent =
   | { type: 'task.changed'; userId: string; taskId: string; action: 'created' | 'updated' | 'deleted' }
   // Emitted only when the Google connection's health flips, so the UI can surface/clear the warning.
   | { type: 'google.status'; userId: string; broken: boolean }
+  // Emitted only when Google becomes unreachable for the user or answers again (plans are made
+  // without it meanwhile; google-reachability.ts), so the UI can show / clear its quiet note.
+  | { type: 'google.status'; userId: string; unreachable: boolean }
   // Emitted by a route straight after its own write succeeds (never on a 4xx, and independent
   // of the follow-up replan), so the user's other tabs refetch the lists that write touched.
   | { type: 'data.changed'; userId: string; resources: DataResource[] };

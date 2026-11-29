@@ -37,9 +37,13 @@ export function createUserRepository(prisma: PrismaClient) {
       return prisma.user.findUnique({ where: { googleId } });
     },
 
+    /**
+     * Users the poller syncs: a stored refresh token and a connection not known to be broken (a
+     * revoked grant waits for the user to reconnect — polling it would only fail every interval).
+     */
     async listConnectedIds(): Promise<string[]> {
       const rows = await prisma.user.findMany({
-        where: { googleRefreshToken: { not: null } },
+        where: { googleRefreshToken: { not: null }, googleAuthBrokenAt: null },
         select: { id: true },
       });
       return rows.map((r) => r.id);

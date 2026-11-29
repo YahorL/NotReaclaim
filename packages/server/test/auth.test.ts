@@ -66,18 +66,25 @@ describe('auth', () => {
     const token = await tokenFor(ctx.app, 'u1');
     const res = await ctx.app.inject({ method: 'GET', url: '/auth/google/status', headers: { authorization: `Bearer ${token}` } });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ connected: true, brokenAt: null });
+    expect(res.json()).toEqual({ connected: true, brokenAt: null, unreachableSince: null });
   });
 
   it('/auth/google/status reports a disconnected account and a broken one', async () => {
     const off = buildTestApp({ users: [{ id: 'u1', email: 'a@example.com', passwordHash: null, isAdmin: false, googleId: null, googleRefreshToken: null, googleAuthBrokenAt: null, autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0) } as never] });
     const offRes = await off.app.inject({ method: 'GET', url: '/auth/google/status', headers: { authorization: `Bearer ${await tokenFor(off.app, 'u1')}` } });
-    expect(offRes.json()).toEqual({ connected: false, brokenAt: null });
+    expect(offRes.json()).toEqual({ connected: false, brokenAt: null, unreachableSince: null });
 
     const brokenAt = new Date('2026-08-24T10:00:00.000Z');
     const broken = buildTestApp({ users: [{ id: 'u1', email: 'a@example.com', passwordHash: null, isAdmin: false, googleId: 'g-1', googleRefreshToken: 'enc', googleAuthBrokenAt: brokenAt, autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0) } as never] });
     const brokenRes = await broken.app.inject({ method: 'GET', url: '/auth/google/status', headers: { authorization: `Bearer ${await tokenFor(broken.app, 'u1')}` } });
-    expect(brokenRes.json()).toEqual({ connected: true, brokenAt: brokenAt.toISOString() });
+    expect(brokenRes.json()).toEqual({ connected: true, brokenAt: brokenAt.toISOString(), unreachableSince: null });
+  });
+
+  it('/auth/google/status reports since when Google could not be used (distinct from a broken connection)', async () => {
+    const since = Date.parse('2026-11-29T08:10:00.000Z');
+    const ctx = buildTestApp({ googleReachability: { unreachableSince: (userId) => (userId === 'u1' ? since : null) } });
+    const res = await ctx.app.inject({ method: 'GET', url: '/auth/google/status', headers: { authorization: `Bearer ${await tokenFor(ctx.app, 'u1')}` } });
+    expect(res.json()).toEqual({ connected: true, brokenAt: null, unreachableSince: new Date(since).toISOString() });
   });
 
   it('/auth/google/status requires auth', async () => {

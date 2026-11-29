@@ -180,3 +180,56 @@ describe('makeReplan logs the rows a replan skipped', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 });
+
+describe('makeReplan while Google cannot be used (owner decision 2026-11-28)', () => {
+  const DEFERRED = { ...COUNTS, googleDeferred: true as const, attachFailed: 3, pinnedFailed: 1 };
+  async function setup(opts: { reconcileResult?: typeof COUNTS | typeof DEFERRED } = {}) {
+    const { createGoogleReachability } = await import('../src/google-reachability.js');
+    const reachability = createGoogleReachability();
+    const reconcile = vi.fn(async () => opts.reconcileResult ?? COUNTS);
+    const planDeferred = vi.fn(async () => DEFERRED);
+    const planLocally = vi.fn(async () => COUNTS);
+    const warn = vi.fn();
+    const replan = makeReplan({ reconcile, planLocally, planDeferred, reachability, isConnected: async () => true, warn });
+    return { reachability, reconcile, planDeferred, planLocally, warn, replan };
+  }
+
+  it('a deferred reconcile starts the back-off: the next replans plan without Google at once, until it ends', async () => {
+    const s = await setup({ reconcileResult: DEFERRED });
+    expect(await s.replan('u1', NOW)).toEqual(DEFERRED);
+    expect(s.reachability.isBackedOff('u1', NOW + 1)).toBe(true);
+    await s.replan('u1', NOW + 1000);
+    expect(s.reconcile).toHaveBeenCalledTimes(1);
+    expect(s.planDeferred).toHaveBeenCalledWith('u1', NOW + 1000, expect.any(Function));
+    await s.replan('u1', NOW + 10 * 60_000); // past the back-off: Google is tried again
+    expect(s.reconcile).toHaveBeenCalledTimes(2);
+  });
+
+  it('a reconcile that used Google clears the back-off', async () => {
+    const s = await setup();
+    s.reachability.markUnusable('u1', NOW - 10 * 60_000);
+    await s.replan('u1', NOW);
+    expect(s.reconcile).toHaveBeenCalledTimes(1);
+    expect(s.reachability.unreachableSince('u1')).toBeNull();
+  });
+
+  it('a plan made without Google does not warn about the Google writes it skipped (one transition line instead) — a database refusal still warns', async () => {
+    const s = await setup({ reconcileResult: DEFERRED });
+    await s.replan('u1', NOW);
+    await s.replan('u1', NOW + 1000);
+    expect(s.warn).not.toHaveBeenCalled();
+    const t = await setup({ reconcileResult: { ...DEFERRED, createFailed: 1 } as never });
+    await t.replan('u1', NOW);
+    expect(t.warn).toHaveBeenCalledWith(expect.objectContaining({ failed: { createFailed: 1 } }), expect.any(String));
+  });
+
+  it('users without Google never touch the back-off', async () => {
+    const { createGoogleReachability } = await import('../src/google-reachability.js');
+    const reachability = createGoogleReachability();
+    const planLocally = vi.fn(async () => COUNTS);
+    const replan = makeReplan({ reconcile: vi.fn(), planLocally, planDeferred: vi.fn(), reachability, isConnected: async () => false });
+    await replan('u1', NOW);
+    expect(planLocally).toHaveBeenCalled();
+    expect(reachability.unreachableSince('u1')).toBeNull();
+  });
+});

@@ -1,6 +1,7 @@
 import type { RowFailure } from '@notreclaim/core';
 import type { ReconcileResult } from '@notreclaim/google';
 import { serialisePerUser } from './replan-queue.js';
+import type { GoogleReachability } from './google-reachability.js';
 
 /** One replan path; `report` is told about every row the apply skipped (see makeReplan). */
 export type ReplanPath = (userId: string, now: number, report: (failure: RowFailure) => void) => Promise<ReconcileResult>;
@@ -9,6 +10,13 @@ export interface ReplanRouterDeps {
   reconcile: ReplanPath;
   planLocally: ReplanPath;
   isConnected: (userId: string) => Promise<boolean>;
+  /**
+   * A connected user's replan made WITHOUT Google (core planDeferred: rows Google shows are held
+   * in place). Used while `reachability` backs the user off; absent → reconcile is always tried.
+   */
+  planDeferred?: ReplanPath;
+  /** Google's usability per user (google-reachability.ts): read for the back-off, updated by each result. */
+  reachability?: GoogleReachability;
   /** Clock read when a queued replan starts (see serialisePerUser). Defaults to Date.now. */
   clock?: () => number;
   /** Where a replan that skipped rows is reported (server.ts: the app's warn log). */
@@ -48,7 +56,7 @@ function toText(value: unknown): string {
  * What is safe to log of an error: its name, a capped message, and an HTTP status / DB code.
  * No tokens, no bodies beyond that. Total: any thrown value, whatever its shape, is described.
  */
-function describeError(error: unknown): Record<string, unknown> {
+export function describeError(error: unknown): Record<string, unknown> {
   if (!(error instanceof Error)) return { message: logMessage(error, undefined) };
   const { status, code } = error as { status?: unknown; code?: unknown };
   return {
@@ -96,16 +104,30 @@ export function makeReplan(deps: ReplanRouterDeps): (userId: string, now: number
       };
       let result: ReconcileResult;
       try {
-        result = (await deps.isConnected(userId))
-          ? await deps.reconcile(userId, now, report)
-          : await deps.planLocally(userId, now, report);
+        if (!(await deps.isConnected(userId))) {
+          result = await deps.planLocally(userId, now, report);
+        } else if (deps.planDeferred && deps.reachability?.isBackedOff(userId, now)) {
+          // Google was found unusable a moment ago: do not wait for it again (see the back-off).
+          result = await deps.planDeferred(userId, now, report);
+        } else {
+          result = await deps.reconcile(userId, now, report);
+          // A replan that used Google clears the back-off; one that could not starts it (once:
+          // reconcile's onUnusable may already have, with the cause).
+          if (result.googleDeferred) deps.reachability?.markUnusable(userId, now);
+          else deps.reachability?.markUsable(userId);
+        }
       } catch (err) {
         // Rows skipped before a fatal error would otherwise never be logged (the caller logs
         // only the fatal error). No counts exist for a failed run.
         if (firstPerKind.size > 0) warnSkipped('unavailable: the replan failed after skipping these rows');
         throw err;
       }
-      const failed = Object.fromEntries(FAILED_COUNTS.flatMap((k) => (result[k] ? [[k, result[k]]] : [])));
+      // A plan made without Google skips every Google write by design: those counts are the
+      // changes waiting for Google, announced once by the reachability log line, not per cycle.
+      // Only a database refusal (createFailed) still warns.
+      const failed = Object.fromEntries(FAILED_COUNTS
+        .filter((k) => !result.googleDeferred || k === 'createFailed')
+        .flatMap((k) => (result[k] ? [[k, result[k]]] : [])));
       const counts = result as ReconcileResult & Partial<Record<(typeof DEFERRED_COUNTS)[number], number>>;
       const deferred = Object.fromEntries(DEFERRED_COUNTS.flatMap((k) => (counts[k] ? [[k, counts[k]]] : [])));
       if (Object.keys(failed).length > 0) warnSkipped(failed, deferred);

@@ -24,6 +24,7 @@ import { registerScheduleRoutes } from './schedule-routes.js';
 import { registerCalendarRoutes } from './calendar-routes.js';
 import { registerCategoryRoutes } from './category-routes.js';
 import { registerSubtaskRoutes } from './subtask-routes.js';
+import type { GoogleReachability } from './google-reachability.js';
 import type { EventBus } from './events.js';
 import { createConnectionRegistry } from './connection-registry.js';
 import { registerWebSocket } from './ws.js';
@@ -77,6 +78,8 @@ export interface AppDeps {
    * warn-once helper shared with both replan paths). Optional: tests leave it out.
    */
   onTimezoneFallback?: (userId: string, storedTimezone: string) => void;
+  /** Whether Google is usable per user (google-reachability.ts), for GET /auth/google/status. Optional. */
+  googleReachability?: Pick<GoogleReachability, 'unreachableSince'>;
   config: { jwtSecret: string; googleRedirectUri: string; webClientUrl?: string; registrationMode: RegistrationMode };
   now: () => number;
   /** The MCP connector; unset (MCP_PUBLIC_URL unset) → no MCP/OAuth route and no host gate. */
