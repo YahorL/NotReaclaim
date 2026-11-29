@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect, useRef } from 'react';
+import { useMemo, useState, useEffect, useRef, type RefObject } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { DndContext, DragOverlay, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from '@dnd-kit/core';
@@ -373,10 +373,20 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   // Decision 2026-11-30: deleting a PAST task block removes it from the record (its time is planned
   // again), so it asks first; a block still to come is deleted at once (a running one has no ×).
   const [removeBlockId, setRemoveBlockId] = useState<string | null>(null);
+  // Focus after the dialog: back to the control that opened it while it still exists (Cancel);
+  // once the removal took it away with the tile or the card, the planner grid (review B, a11y).
+  const removeOpenerRef = useRef<HTMLElement | null>(null);
+  const removeRestore = useMemo((): RefObject<HTMLElement | null> => ({
+    get current() {
+      const opener = removeOpenerRef.current;
+      return opener && opener.isConnected ? opener : gridRef.current;
+    },
+  }), [gridRef]);
   const removeBlock = removeBlockId ? labeledBlocks.find((b) => b.id === removeBlockId) ?? null : null;
   const requestDeleteBlock = (id: string): 'asked' | 'deleted' => {
     const b = labeledBlocks.find((x) => x.id === id);
     if (b && b.taskId != null && Date.parse(b.endsAt) <= nowMs) {
+      removeOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setRemoveBlockId(id);
       return 'asked';
     }
@@ -394,6 +404,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
         setRemoveBlockId(null);
       }}
       onCancel={() => setRemoveBlockId(null)}
+      restoreTo={removeRestore}
     />
   ) : null;
 
@@ -452,7 +463,8 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       {/* Planned without Google (it could not be reached): the plan is saved here; say so calmly. */}
       {replan.isSuccess && replan.data?.googleDeferred && <GoogleUnreachableLine testId="replan-google-deferred" className="-mt-2 px-1" />}
     <div className={`flex min-h-0 flex-1 ${compact ? 'gap-2' : 'gap-5'}`}>
-      <div ref={gridRef} data-testid="planner-grid-pane" className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${rise(2)}`}>
+      {/* tabIndex -1: a programmatic focus target (after "Remove from record" took the opener away). */}
+      <div ref={gridRef} tabIndex={-1} data-testid="planner-grid-pane" className={`relative flex min-h-0 min-w-0 flex-1 flex-col outline-none ${rise(2)}`}>
         {/* Panel hidden: the card floats over the grid instead of taking a column — narrowing the
             grid would change the day count and could page the selected block out of view. */}
         {!compact && panelHidden && detailCard && (

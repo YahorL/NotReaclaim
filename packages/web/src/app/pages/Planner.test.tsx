@@ -429,12 +429,39 @@ describe('Planner block selection', () => {
       expect(screen.queryByTestId('block-detail-card')).toBeNull();
     });
 
+    it('focus: Cancel returns to the opener; after the removal (the opener is gone with the card) focus lands on the planner grid, never <body>', async () => {
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule: vi.fn(async () => past), deleteScheduledBlock }) });
+      await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
+      tap(tileOf('Write spec'));
+      const opener = screen.getByTestId('detail-delete');
+      opener.focus();
+      fireEvent.click(opener);
+      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+      expect(document.activeElement).toBe(opener);
+      opener.focus();
+      fireEvent.click(opener);
+      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove from record' }));
+      await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('b1'));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('planner-grid-pane')));
+    });
+
     it('the tile × asks the same confirmation', async () => {
       const deleteScheduledBlock = vi.fn(async () => undefined);
       renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule: vi.fn(async () => past), deleteScheduledBlock }) });
       await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
       fireEvent.click(within(tileOf('Write spec')!).getByRole('button', { name: /delete block/i, hidden: true }));
       fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove from record' }));
+      await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('b1'));
+    });
+
+    it('a PAST habit block is deleted at once, with no confirmation (habits are not part of "remove from record")', async () => {
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      const pastHabit = [{ ...past[0]!, taskId: null, habitId: 'h1', engineKey: 'habit:h1:0', title: 'Morning walk' }];
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule: vi.fn(async () => pastHabit), deleteScheduledBlock }) });
+      await waitFor(() => expect(tileOf('Morning walk')).toBeTruthy());
+      fireEvent.click(within(tileOf('Morning walk')!).getByRole('button', { name: /delete block/i, hidden: true }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
       await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('b1'));
     });
 
