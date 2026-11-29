@@ -109,6 +109,14 @@ describe('DELETE of a running Started block is refused; a past task block is rem
     expect(a.emitted).toContainEqual({ type: 'data.changed', userId: 'u1', resources: ['schedule', 'tasks'] });
   });
 
+  it('a PAST habit block: 204 and no replan (only task blocks leave the record; its day is no longer consumed by it)', async () => {
+    const a = await app([block({ id: 'x', taskId: null, habitId: 'h1', engineKey: 'habit:h1:0' })], '11:00');
+    expect((await a.send('DELETE', '/schedule/x')).statusCode).toBe(204);
+    expect(await a.row('x')).toBeNull();
+    await new Promise((r) => setImmediate(r));
+    expect(a.reconcileCalls).toEqual([]);
+  });
+
   it('a future, never-Started block: 204 and still no replan (unchanged until part 2)', async () => {
     const a = await app([block({ id: 'x', startsAt: iso('14:00'), endsAt: iso('15:00') })], '11:00');
     expect((await a.send('DELETE', '/schedule/x')).statusCode).toBe(204);
