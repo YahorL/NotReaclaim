@@ -96,7 +96,23 @@ Other rules:
   - Engine level: 120 seeded polled days with the freeze emulated, plus core level: 30 seeded
     polled days through compute + apply with a counting mirror. Both show **0 writes** after
     the first plan, hand-overs of shortened pieces included.
-  - On-time Start on the next piece, both modes: 0 writes on every seeded day.
+  - On-time Start on the next piece, both modes: 0 writes on every seeded day, for pieces that
+    start on the quarter hour.
+  - Start on a piece that does NOT start on the quarter hour writes about as often with the
+    setting off as on. It is a Start effect, not caused by this setting. Over 45 seeded days:
+    - automatic: 18 writes / 31 presses off, 22 / 34 on;
+    - manual: 26 / 31 off, 24 / 27 on.
+  - **Manual tracking, idle polls (not zero, as without the setting).** Un-started pieces slide
+    with every poll, and with the setting on there are more of them. Over 30 seeded days polled
+    every 5 minutes, Google writes were:
+    - off: 2,024 updates;
+    - on: 3,036 updates, 62 inserts and 60 deletes, from the piece count changing as the free
+      time ahead of a sliding piece shrinks.
+    - That is about +50 % manual-mode poll writes; automatic tracking stays at 0.
+  - **Switching the setting on, then off, with a Started part:**
+    - off: 4 updates and 1 delete;
+    - on again: 4 updates and 1 insert;
+    - no key collision, and the Started part never moved.
 
 ### B.6 Known limits
 
@@ -107,9 +123,12 @@ Other rules:
   press. This is pre-existing (`2026-11-28-replan-after-started-design.md` §2), not caused by
   this setting. It is more visible now because shortened and re-split pieces start on 5-minute
   marks.
-- **Manual mode.** A gap piece planned earlier is gone at the first replan at or after its
-  start unless it is Started first (§4.1 a). Un-started pieces keep sliding, as without the
-  setting.
+- **Manual mode.**
+  - A gap piece planned earlier is gone at the first replan at or after its start unless it is
+    Started first (§4.1 a).
+  - Un-started pieces keep sliding, as without the setting, and since there are more of them,
+    idle polls write about 50 % more to Google (B.5).
+  - The pieces may also be re-cut while they slide (occasional inserts and deletes).
 - **Early Start on a later part.** The rest re-flows (updates). It may also be re-cut into one
   piece more or fewer, which is a single create or delete.
 - **Lower priorities.** A higher-priority task can take a gap a lower-priority one used to get
