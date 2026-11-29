@@ -58,10 +58,17 @@ export function pickCurrentOrNext(blocks: readonly ScheduledBlock[], nowMs: numb
   const upcoming = taskBlocks
     .filter((b) => b.startedAt == null && Date.parse(b.startsAt) > nowMs)
     .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt))[0] ?? null;
+  // "Start next" never names the running task's own next part (decision 2026-11-30): pressing it
+  // would only end this part early and pull the next one forward.
+  const nextOther = running
+    ? taskBlocks
+      .filter((b) => b.startedAt == null && Date.parse(b.startsAt) > nowMs && b.taskId !== running.taskId)
+      .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt))[0] ?? null
+    : null;
   return {
     running,
     nextBlock: running ? null : upcoming,
-    startNext: running && mode === 'automatic' ? upcoming : null,
+    startNext: running && mode === 'automatic' ? nextOther : null,
   };
 }
 

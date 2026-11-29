@@ -28,6 +28,7 @@ import { TaskDrawer } from '../tasks/TaskDrawer';
 import { EventDrawer } from '../planner/EventDrawer';
 import { labelBlocksWithSubtasks } from '../planner/blockLabels';
 import { BlockDetailCard, type BlockDetail } from '../planner/BlockDetailCard';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { classifyBlock } from '../planner/weekModel';
 import { usePlannerFilters, isFilteredOut, ALL_SHOWN } from '../planner/usePlannerFilters';
 import { newBlockIds, dropInDelays, dropInDuration } from '../planner/replanDiff';
@@ -265,7 +266,8 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       const cls = classifyBlock(b);
       const endMs = Date.parse(b.endsAt);
       return { key: selectedKey, kind: cls.kind, source: null, title: b.title, startMs: Date.parse(b.startsAt), endMs,
-        pinned: cls.pinned, started: b.startedAt != null, running: isRunningBlock(b, nowMs, trackingMode), taskId: b.taskId, event: null };
+        pinned: cls.pinned, started: b.startedAt != null, running: isRunningBlock(b, nowMs, trackingMode), taskId: b.taskId, event: null,
+        past: b.taskId != null && endMs <= nowMs };
     }
     const ev = (calendar.data ?? []).find((x) => `e:${x.id}` === selectedKey);
     if (!ev) return null;
@@ -368,6 +370,33 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
     onDelete: onDeleteTask,
   };
 
+  // Decision 2026-11-30: deleting a PAST task block removes it from the record (its time is planned
+  // again), so it asks first; a block still to come is deleted at once (a running one has no ×).
+  const [removeBlockId, setRemoveBlockId] = useState<string | null>(null);
+  const removeBlock = removeBlockId ? labeledBlocks.find((b) => b.id === removeBlockId) ?? null : null;
+  const requestDeleteBlock = (id: string): 'asked' | 'deleted' => {
+    const b = labeledBlocks.find((x) => x.id === id);
+    if (b && b.taskId != null && Date.parse(b.endsAt) <= nowMs) {
+      setRemoveBlockId(id);
+      return 'asked';
+    }
+    deleteBlock.mutate(id);
+    return 'deleted';
+  };
+  const confirmRemove = removeBlockId ? (
+    <ConfirmDialog
+      title="Remove from record?"
+      message={`"${removeBlock?.title ?? 'This block'}" will no longer count as time done, and that time is planned again.`}
+      confirmLabel="Remove from record"
+      onConfirm={() => {
+        deleteBlock.mutate(removeBlockId);
+        if (selectedKey === `b:${removeBlockId}`) setSelectedKey(null);
+        setRemoveBlockId(null);
+      }}
+      onCancel={() => setRemoveBlockId(null)}
+    />
+  ) : null;
+
   const selectedTask = selectedDetail?.taskId ? tasks.find((t) => t.id === selectedDetail.taskId) ?? null : null;
   const selectedBlockId = selectedDetail && !selectedDetail.event ? selectedDetail.key.slice(2) : null;
   const detailCard = !compact && selectedDetail ? (
@@ -383,8 +412,10 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       onUnpin={selectedBlockId ? () => updateBlock.mutate({ id: selectedBlockId, patch: { pinned: false } }) : undefined}
       onStop={selectedBlockId ? () => stopBlock.mutate(selectedBlockId) : undefined}
       onDelete={() => {
-        if (selectedBlockId) deleteBlock.mutate(selectedBlockId);
-        else if (selectedDetail.event) deleteEvent.mutate(selectedDetail.event.id);
+        if (selectedBlockId) {
+          // A past task block asks first (Remove from record); the card closes once it is removed.
+          if (requestDeleteBlock(selectedBlockId) === 'asked') return;
+        } else if (selectedDetail.event) deleteEvent.mutate(selectedDetail.event.id);
         setSelectedKey(null);
       }}
     />
@@ -442,7 +473,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
           zone={zone}
           dayStartMinute={dayStartMinute}
           onCommit={(id, patch) => updateBlock.mutate({ id, patch })}
-          onDeleteBlock={(id) => deleteBlock.mutate(id)}
+          onDeleteBlock={(id) => { requestDeleteBlock(id); }}
           onCommitEvent={(id, patch) => updateEvent.mutate({ id, ...patch })}
           onEditEvent={openEventDrawer}
           onEditTask={openTaskDrawer}
@@ -517,6 +548,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
         </div>
       ) : null}
     </DragOverlay>
+    {confirmRemove}
     </DndContext>
   );
 }

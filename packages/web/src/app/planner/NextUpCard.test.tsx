@@ -120,7 +120,8 @@ describe('NextUpCard', () => {
   });
 
   describe('Start next while a piece runs (W1)', () => {
-    const autoPiece = block({ id: 'auto', title: 'Auto piece', startsAt: '2026-01-05T13:30:00.000Z', endsAt: '2026-01-05T14:45:00.000Z' });
+    // Another task than the next piece: "Start next" never names the running task's own next part (2026-11-30).
+    const autoPiece = block({ id: 'auto', taskId: 't-auto', title: 'Auto piece', startsAt: '2026-01-05T13:30:00.000Z', endsAt: '2026-01-05T14:45:00.000Z' });
     const settings = (requireStartToTrack: boolean) => vi.fn(async () => ({ requireStartToTrack } as never));
 
     it('automatic: keeps Now … Stop and adds a "Start next" row for the next piece', async () => {

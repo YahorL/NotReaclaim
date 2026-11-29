@@ -17,6 +17,8 @@ export interface BlockDetail {
   started: boolean;
   /** Being worked on now by the tracking mode's rule (isRunningBlock) — Stop applies. */
   running: boolean;
+  /** A task block that has ended: its Delete removes it from the record (decision 2026-11-30). */
+  past?: boolean;
   taskId: string | null;
   event: CalendarEvent | null;
 }
@@ -56,7 +58,8 @@ const ACTION = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-pil
  * Detail card for the selected planner block (spec §5.4), shown atop the side column. The primary
  * action opens the existing editor (TaskDrawer / EventDrawer) or the Habits page; Google meetings
  * have none — they are read-only here. One secondary action per the §3 matrix: Stop for a running
- * block, Unpin for a pinned one, else Delete. Google meetings get no secondary action.
+ * block, Unpin for a pinned one that was never Started, else Delete ("Remove from record" for a past
+ * task block). Google meetings get no secondary action.
  */
 export function BlockDetailCard({
   detail, zone, task = null, autoFocus = false, onClose, onOpenTask, onOpenEvent, onOpenHabits, onUnpin, onStop, onDelete, className = '',
@@ -74,10 +77,10 @@ export function BlockDetailCard({
     ? null
     : detail.running && onStop
       ? { label: 'Stop', testId: 'detail-stop', icon: <Icons.stop size={14} />, run: onStop, danger: true }
-      : detail.pinned && onUnpin
+      : detail.pinned && !detail.started && onUnpin
         ? { label: 'Unpin', testId: 'detail-unpin', icon: <Icons.pin size={14} />, run: onUnpin, danger: false }
         : onDelete
-          ? { label: 'Delete', testId: 'detail-delete', icon: <Icons.close size={14} />, run: onDelete, danger: true }
+          ? { label: detail.past ? 'Remove from record' : 'Delete', testId: 'detail-delete', icon: <Icons.close size={14} />, run: onDelete, danger: true }
           : null;
   const bucket = task ? priorityToBucket(task.priority) : null;
   const spent = task?.spentMs ?? 0;

@@ -239,6 +239,16 @@ describe('WeekGrid', () => {
     expect(taskBlock.style.borderColor).toBe('');
   });
 
+  it('a Started tile offers no Unpin, even when pinned (decision 2026-11-30); a pinned never-Started one still does', () => {
+    renderGrid({ events: [], blocks: [block({ pinned: true, startedAt: '2026-01-05T13:00:00.000Z' }), block({ id: 'b2', pinned: true, startsAt: '2026-01-06T13:00:00.000Z', endsAt: '2026-01-06T14:00:00.000Z' })] });
+    expect(screen.getAllByRole('button', { name: 'Unpin', hidden: true })).toHaveLength(1);
+  });
+
+  it('a running tile offers no × (Stop only, decision 2026-11-30); the others keep it', () => {
+    renderGrid({ events: [], onDeleteBlock: vi.fn(), runningKeys: new Set(['b:b1']), blocks: [block(), block({ id: 'b2', startsAt: '2026-01-06T13:00:00.000Z', endsAt: '2026-01-06T14:00:00.000Z' })] });
+    expect(screen.getAllByRole('button', { name: /delete block/i, hidden: true })).toHaveLength(1);
+  });
+
   it('delete on a task block calls onDeleteBlock with the block id', () => {
     const onDeleteBlock = vi.fn();
     renderGrid({ onDeleteBlock });

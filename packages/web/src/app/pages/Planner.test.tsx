@@ -408,6 +408,55 @@ describe('Planner block selection', () => {
     await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('b1'));
   });
 
+  describe('a PAST task block: × means "Remove from record", after a confirmation (decision 2026-11-30)', () => {
+    const past = [{ ...blocks[0]!, startsAt: '2026-01-07T09:00:00.000Z', endsAt: '2026-01-07T10:00:00.000Z' }];
+
+    it('the card says "Remove from record"; Cancel removes nothing, the confirm removes the block', async () => {
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule: vi.fn(async () => past), deleteScheduledBlock }) });
+      await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
+      tap(tileOf('Write spec'));
+      fireEvent.click(screen.getByTestId('detail-delete'));
+      expect(screen.getByTestId('detail-delete')).toBeTruthy(); // nothing happened yet: the card stays
+      const dialog = screen.getByRole('alertdialog');
+      expect(dialog).toHaveTextContent('Remove from record');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(deleteScheduledBlock).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('detail-delete'));
+      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove from record' }));
+      await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('b1'));
+      expect(screen.queryByTestId('block-detail-card')).toBeNull();
+    });
+
+    it('the tile × asks the same confirmation', async () => {
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule: vi.fn(async () => past), deleteScheduledBlock }) });
+      await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
+      fireEvent.click(within(tileOf('Write spec')!).getByRole('button', { name: /delete block/i, hidden: true }));
+      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove from record' }));
+      await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('b1'));
+    });
+
+    it('a future block is still deleted at once, with no confirmation', async () => {
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ deleteScheduledBlock }) });
+      await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
+      fireEvent.click(within(tileOf('Write spec')!).getByRole('button', { name: /delete block/i, hidden: true }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('b1'));
+    });
+  });
+
+  it('a Started block\'s card offers no Unpin (decision 2026-11-30)', async () => {
+    const startedEnded = [{ ...blocks[0]!, pinned: true, startedAt: '2026-01-07T09:00:00.000Z', startsAt: '2026-01-07T09:00:00.000Z', endsAt: '2026-01-07T10:00:00.000Z' }];
+    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule: vi.fn(async () => startedEnded) }) });
+    await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
+    tap(tileOf('Write spec'));
+    expect(screen.queryByTestId('detail-unpin')).toBeNull();
+    expect(screen.getByTestId('detail-delete')).toHaveTextContent('Remove from record');
+  });
+
   it('Unpin on a pinned block\'s card unpins it', async () => {
     const pinned = [{ ...blocks[0]!, pinned: true }];
     const updateScheduledBlock = vi.fn(async () => pinned[0]!);

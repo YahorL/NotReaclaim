@@ -132,8 +132,9 @@ describe('nextBoundaryMs', () => {
 
 describe('startNext: the next piece offered while one runs (W1)', () => {
   const running = block({ id: 'run', startsAt: '2026-06-11T11:30:00Z', endsAt: '2026-06-11T12:30:00Z' });
-  const later = block({ id: 'later', startsAt: '2026-06-11T16:00:00Z', endsAt: '2026-06-11T17:00:00Z' });
-  const soon = block({ id: 'soon', startsAt: '2026-06-11T13:00:00Z', endsAt: '2026-06-11T14:00:00Z' });
+  // Other tasks than the running one: "Start next" never names the running task's own next part.
+  const later = block({ id: 'later', taskId: 'task-2', startsAt: '2026-06-11T16:00:00Z', endsAt: '2026-06-11T17:00:00Z' });
+  const soon = block({ id: 'soon', taskId: 'task-3', startsAt: '2026-06-11T13:00:00Z', endsAt: '2026-06-11T14:00:00Z' });
 
   it('automatic: the block the bar would show as Next if nothing ran, alongside the running one', () => {
     const r = pickCurrentOrNext([later, running, soon], NOW, 'automatic');
@@ -146,6 +147,12 @@ describe('startNext: the next piece offered while one runs (W1)', () => {
     expect(pickCurrentOrNext([running], NOW, 'automatic').startNext).toBeNull();
     const startedSoon = { ...soon, startedAt: '2026-06-11T11:59:00Z' };
     expect(pickCurrentOrNext([running, startedSoon], NOW, 'automatic').startNext).toBeNull();
+  });
+
+  it('automatic: skips the running task\'s own next part (decision 2026-11-30) and offers the next other task', () => {
+    const ownNext = block({ id: 'own', startsAt: '2026-06-11T12:30:00Z', endsAt: '2026-06-11T13:00:00Z' }); // task-1, like `running`
+    expect(pickCurrentOrNext([running, ownNext, soon], NOW, 'automatic').startNext?.id).toBe('soon');
+    expect(pickCurrentOrNext([running, ownNext], NOW, 'automatic').startNext).toBeNull();
   });
 
   it('automatic, nothing running: no startNext (the primary Start covers it)', () => {

@@ -561,8 +561,10 @@ export function WeekGrid(props: WeekGridProps) {
                         onCommit={(patch) => { hold(it.key, Date.parse(patch.startsAt), Date.parse(patch.endsAt)); onCommit(blockId, patch); }}
                         onPreview={(s, e) => hold(it.key, s, e, false)}
                         describedBy={BLOCK_HELP_ID}
-                        onUnpin={it.pinned ? () => onCommit(blockId, { pinned: false }) : undefined}
-                        onDelete={onDeleteBlock ? () => onDeleteBlock(blockId) : undefined}
+                        // Decision 2026-11-30: a Started block is never unpinned, and a running one has
+                        // no × (Stop keeps the time worked).
+                        onUnpin={it.pinned && !it.started ? () => onCommit(blockId, { pinned: false }) : undefined}
+                        onDelete={onDeleteBlock && !runningKeys?.has(it.key) ? () => onDeleteBlock(blockId) : undefined}
                         onClick={(keyboard) => activate(it, keyboard)}
                         blockKey={it.key}
                         selected={selectedKey === it.key}

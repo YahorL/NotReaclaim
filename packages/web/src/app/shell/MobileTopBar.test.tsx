@@ -97,7 +97,8 @@ describe('MobileTopBar', () => {
 
   it('automatic: an icon button "Start next" sits beside Stop; manual has none (W1)', async () => {
     const startBlock = vi.fn(async () => ({} as never));
-    const running = block({ id: 'auto', title: 'Auto piece', startsAt: '2026-06-11T11:30:00Z', endsAt: '2026-06-11T12:30:00Z' });
+    // Another task than the next piece: "Start next" never names the running task's own next part (2026-11-30).
+    const running = block({ id: 'auto', taskId: 't-auto', title: 'Auto piece', startsAt: '2026-06-11T11:30:00Z', endsAt: '2026-06-11T12:30:00Z' });
     const api = fakeApiClient({ getSettings: async () => ({ requireStartToTrack: false } as never), getSchedule: async () => [running, block()], startBlock });
     const { unmount } = renderWithProviders(<MobileTopBar onNewTask={() => {}} now={nowFn} />, { api });
     const btn = await screen.findByRole('button', { name: 'Start next: Write docs' });

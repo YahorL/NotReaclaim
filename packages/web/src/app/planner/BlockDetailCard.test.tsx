@@ -53,11 +53,26 @@ describe('BlockDetailCard', () => {
     expect(screen.queryByTestId('detail-delete')).toBeNull();
   });
 
+  it('a Started block (pinned) that has ended: no Unpin (decision 2026-11-30) — "Remove from record" instead', () => {
+    const p = renderCard({ pinned: true, started: true, running: false, past: true });
+    expect(screen.queryByTestId('detail-unpin')).toBeNull();
+    expect(screen.getByTestId('detail-delete')).toHaveTextContent('Remove from record');
+    fireEvent.click(screen.getByTestId('detail-delete'));
+    expect(p.onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('a past never-Started task block: "Remove from record"; a future one keeps "Delete"', () => {
+    renderCard({ past: true });
+    expect(screen.getByTestId('detail-delete')).toHaveTextContent('Remove from record');
+  });
+
   it('running task: "Task · In progress" and Stop', () => {
     const p = renderCard({ pinned: true, started: true, running: true });
     expect(screen.getByTestId('detail-chip')).toHaveTextContent('Task · In progress');
     fireEvent.click(screen.getByTestId('detail-stop'));
     expect(p.onStop).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('detail-delete')).toBeNull();
+    expect(screen.queryByTestId('detail-unpin')).toBeNull();
   });
 
   it('habit: Open habits navigates to the Habits page', () => {

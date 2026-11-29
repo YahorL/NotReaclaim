@@ -176,7 +176,8 @@ describe('TopBar Next-task indicator', () => {
     const startBlock = vi.fn(async () => ({} as never));
     const api = fakeApiClient({
       getSettings: async () => ({ requireStartToTrack: false } as never),
-      getSchedule: async () => [block({ id: 'auto', title: 'Auto piece', startsAt: '2026-06-11T11:30:00Z', endsAt: '2026-06-11T12:30:00Z' }), block()],
+      // Another task than the next piece: "Start next" never names the running task's own next part (2026-11-30).
+      getSchedule: async () => [block({ id: 'auto', taskId: 't-auto', title: 'Auto piece', startsAt: '2026-06-11T11:30:00Z', endsAt: '2026-06-11T12:30:00Z' }), block()],
       startBlock,
     });
     renderWithProviders(<TopBar onNewTask={() => {}} now={nowFn} />, { api, initialEntries: ['/priorities'] });
