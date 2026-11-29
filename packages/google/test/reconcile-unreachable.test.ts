@@ -15,7 +15,7 @@ import { FakeGoogleClient, fakeScheduledBlockStore, fakeUserRepo, makeSettings, 
 const M = 60_000;
 const at = (hm: string, day = '05') => Date.parse(`2026-01-${day}T${hm}:00.000Z`); // 05 = Monday
 
-function world(opts: { tasks?: Task[]; habits?: Habit[]; requireStartToTrack?: boolean } = {}) {
+function world(opts: { tasks?: Task[]; habits?: Habit[]; requireStartToTrack?: boolean; fillShortGaps?: boolean; taskBufferMs?: number; meetings?: Array<[number, number]> } = {}) {
   const clock = { now: at('08:00') };
   const blocks = fakeScheduledBlockStore([], { realistic: true, snapshotReads: true, clock: () => clock.now });
   const client = new FakeGoogleClient();
@@ -26,11 +26,15 @@ function world(opts: { tasks?: Task[]; habits?: Habit[]; requireStartToTrack?: b
   const habits = opts.habits ?? [];
   const settings = makeSettings({
     horizonDays: 2, requireStartToTrack: opts.requireStartToTrack ?? false,
+    fillShortGaps: opts.fillShortGaps ?? false, taskBufferMs: opts.taskBufferMs ?? 0,
     workingHours: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, startMinute: 540, endMinute: 1020 })) as never,
   });
   const repos: SchedulingRepositories = {
     settings: { getByUserId: async () => settings },
-    calendarEvents: { listByUserInRange: async () => [] },
+    calendarEvents: { listByUserInRange: async () => (opts.meetings ?? []).map(([s, e], i) => ({
+      id: `m${i}`, userId: 'u1', googleCalendarId: 'primary', googleEventId: `m${i}`, title: 'Meeting', kind: 'event',
+      startsAt: new Date(s), endsAt: new Date(e), source: 'google', createdAt: new Date(0), updatedAt: new Date(0),
+    })) as never },
     tasks: { listByUser: async () => tasks },
     habits: { listByUser: async () => habits },
     scheduledBlocks: blocks,
@@ -355,6 +359,148 @@ describe('the unadopted-event memory is bounded', () => {
     const deletes = w.client.deletedEvents.length;
     await w.cycle('08:10');
     expect(w.client.deletedEvents).toHaveLength(deletes);
+    expect(w.deps.unadoptedEvents.has('u1')).toBe(false);
+  });
+});
+
+describe('with Fill short gaps on (rebase onto a66c281, 2026-11-29)', () => {
+  // Short gaps between meetings, so pieces get shortened and re-cut.
+  const meetings: Array<[number, number]> = [[at('10:00'), at('10:40')], [at('11:10'), at('12:00')], [at('13:20'), at('14:00')]];
+  const pieces = (minutes: number) => ({ minChunkMs: 30 * M, maxChunkMs: 60 * M, durationMs: minutes * M });
+  const setup = (requireStartToTrack: boolean) => world({
+    fillShortGaps: true, requireStartToTrack, taskBufferMs: 0, meetings,
+    tasks: [task('a', 3, 180, pieces(180)), task('b', 4, 90, pieces(90))],
+  });
+  const upcoming = (w: World) => w.blocks.all().filter((r) => r.endsAt.getTime() > w.clock.now)
+    .map((r) => `${r.taskId}@${hm(r)}`).sort();
+  const keys = (w: World) => w.blocks.all().map((r) => r.engineKey).sort();
+  const overlapsOnly = (w: World) => converged(w).filter((p) => p.startsWith('overlap'));
+
+  it.each([
+    ['automatic', false],
+    ['manual', true],
+  ])('%s tracking: the hold keeps every mirrored block (keys too) through the outage; no key growth across idle deferred cycles; recovery lands exactly on the plan a world with no outage has; then zero writes', async (_n, manual) => {
+    const outage = setup(manual);
+    const control = setup(manual);
+    for (const w of [outage, control]) await w.cycle('08:00');
+    expect(upcoming(outage)).toEqual(upcoming(control));
+    const before = mirroredSnapshot(outage);
+    outage.client.unreachable = new GoogleTimeoutError(15_000);
+
+    const step = async (time: string, change: (w: World) => void) => {
+      for (const w of [outage, control]) { change(w); await w.cycle(time); }
+      for (const [id, json] of before) expect(JSON.stringify(outage.blocks.all().find((r) => r.id === id)), `${time} ${id}`).toBe(json);
+      expect(overlapsOnly(outage), time).toEqual([]);
+    };
+    await step('08:10', (w) => { w.tasks.push(task('c', 1, 90, pieces(90))); });
+    // (a) idle deferred cycles: the same rows and keys, no write at all
+    const keysAfter = keys(outage);
+    const rowsAfter = JSON.stringify(outage.blocks.all());
+    await step('08:15', () => {});
+    await step('08:20', () => {});
+    expect(keys(outage)).toEqual(keysAfter);
+    expect(JSON.stringify(outage.blocks.all())).toBe(rowsAfter);
+    await step('08:30', (w) => { w.tasks.find((t) => t.id === 'a')!.durationMs = 240 * M; });
+    await step('08:40', (w) => { w.tasks.find((t) => t.id === 'b')!.durationMs = 60 * M; });
+
+    // Recovery.
+    outage.client.unreachable = null;
+    const snapshotBefore = new Map(outage.blocks.all().map((r) => [r.id, r]));
+    const writesBefore = outage.writes();
+    for (const w of [outage, control]) await w.cycle('08:50');
+    expect(upcoming(outage)).toEqual(upcoming(control));
+    // Fill short gaps is really at work here: shortened / evenly re-cut pieces (not 30 or 60 minutes).
+    expect(control.blocks.all().some((r) => ![30 * M, 60 * M].includes(r.endsAt.getTime() - r.startsAt.getTime()))).toBe(true);
+    expect(converged(outage)).toEqual([]);
+    // (d) the recovery writes are the minimal set: one update per mirrored row that moved, one
+    // insert per row that got its event, one delete per mirrored row that went — no extra write
+    // from the dependency order among a task's re-cut pieces.
+    const after = outage.blocks.all();
+    const moved = after.filter((r) => {
+      const was = snapshotBefore.get(r.id);
+      return was?.googleEventId && (was.startsAt.getTime() !== r.startsAt.getTime() || was.endsAt.getTime() !== r.endsAt.getTime() || was.title !== r.title);
+    }).length;
+    const inserted = after.filter((r) => r.googleEventId && !snapshotBefore.get(r.id)?.googleEventId).length;
+    const removed = [...snapshotBefore.values()].filter((r) => r.googleEventId && !after.some((x) => x.id === r.id)).length;
+    // A removed row that never got its event costs one speculative delete of its derived id
+    // (answered 404 when nothing is there): the B2c rule for a lost insert, unchanged.
+    const unsentRemoved = [...snapshotBefore.values()].filter((r) => !r.googleEventId && !after.some((x) => x.id === r.id)).length;
+    const w1 = outage.writes();
+    expect({ update: w1.update - writesBefore.update, insert: w1.insert - writesBefore.insert, delete: w1.delete - writesBefore.delete })
+      .toEqual({ update: moved, insert: inserted, delete: removed + unsentRemoved });
+    // Steady state.
+    const writes = outage.writes();
+    await outage.cycle('08:55');
+    expect(outage.writes()).toEqual(writes);
+  });
+
+  it('(b) manual tracking during working hours: un-started held pieces at the sliding frontier are not over-protected or mis-placed offline; recovery lands on the plan a world with no outage has', async () => {
+    const outage = setup(true);
+    const control = setup(true);
+    for (const w of [outage, control]) await w.cycle('08:50');
+    const before = mirroredSnapshot(outage);
+    outage.client.unreachable = new GoogleTimeoutError(15_000);
+    for (const time of ['09:10', '09:20', '09:35']) {
+      for (const w of [outage, control]) await w.cycle(time);
+      // Held rows stay exactly where Google shows them (their start has passed: online they would slide).
+      for (const [id, json] of before) {
+        const row = outage.blocks.all().find((r) => r.id === id);
+        if (row && row.endsAt.getTime() > outage.clock.now) expect(JSON.stringify(row), `${time} ${id}`).toBe(json);
+      }
+      expect(overlapsOnly(outage), time).toEqual([]);
+    }
+    outage.client.unreachable = null;
+    for (const w of [outage, control]) await w.cycle('09:40');
+    expect(converged(outage)).toEqual([]);
+    expect(upcoming(outage)).toEqual(upcoming(control));
+  });
+
+  it('(c) a mirrored habit occurrence with a task buffer: held until it begins, then running ± buffer and its tail; nothing overlaps or moves by a buffer offline; recovery converges', async () => {
+    const habit = {
+      id: 'h', userId: 'u1', title: 'H', priority: 2, chunkMs: 30 * M, perPeriod: 5, periodType: 'week', preferredStartMinute: 540, preferredEndMinute: 570,
+      eligibleDays: [1, 2, 3, 4, 5], status: 'active', createdAt: new Date(0), updatedAt: new Date(0),
+    } as unknown as Habit;
+    const w = world({ fillShortGaps: true, taskBufferMs: 10 * M, habits: [habit], tasks: [task('a', 3, 60, pieces(60))] });
+    await w.cycle('08:00');
+    const a0 = w.row('a')!;
+    w.client.unreachable = new GoogleTimeoutError(15_000);
+    w.tasks.push(task('c', 1, 60, pieces(60)));
+    for (const t of ['08:10', '09:05', '09:35', '09:45']) {
+      await w.cycle(t);
+      expect(converged(w).filter((p) => p.startsWith('overlap')), t).toEqual([]);
+      const a = w.blocks.all().find((r) => r.id === a0.id)!;
+      expect(hm(a), t).toBe(hm(a0)); // the mirrored task piece never moves offline
+    }
+    w.client.unreachable = null;
+    await w.cycle('09:50');
+    expect(converged(w)).toEqual([]);
+    const writes = w.writes();
+    await w.cycle('09:55');
+    expect(w.writes()).toEqual(writes);
+  });
+
+  it('(e) a re-cut during the outage that removes a piece whose insert landed: its derived event is removed on recovery', async () => {
+    const w = world({ fillShortGaps: true, meetings, tasks: [task('a', 3, 180, pieces(180))] });
+    w.deps.unadoptedEvents = new Map();
+    const insert = w.client.insertEvent.bind(w.client);
+    let calls = 0;
+    w.client.insertEvent = async (...args) => {
+      await insert(...args);
+      calls += 1;
+      if (calls === 3) { w.client.unreachable = new GoogleTimeoutError(15_000); throw new GoogleTimeoutError(15_000); }
+      return { googleEventId: args[3]?.id ?? 'x' };
+    };
+    await w.cycle('08:00');
+    w.client.insertEvent = insert;
+    const lost = w.blocks.all().filter((r) => r.taskId === 'a' && r.googleEventId == null);
+    expect(lost.length).toBeGreaterThan(0);
+    w.tasks.find((t) => t.id === 'a')!.durationMs = 60 * M; // the re-cut drops the later pieces
+    await w.cycle('08:10');
+    for (const r of lost) expect(w.blocks.all().some((x) => x.id === r.id)).toBe(false);
+    expect(w.deps.unadoptedEvents.get('u1')?.size).toBeGreaterThan(0);
+    w.client.unreachable = null;
+    await w.cycle('08:20');
+    expect(converged(w)).toEqual([]); // no orphan event left
     expect(w.deps.unadoptedEvents.has('u1')).toBe(false);
   });
 });
