@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import type { ScheduledBlock, Settings } from '@notreclaim/db';
-import { computeSpentMs } from '@notreclaim/core';
+import { computeSpentMs, planLocally } from '@notreclaim/core';
 import { buildTestApp, tokenFor } from './fakes.js';
 
 const iso = (hm: string) => new Date(`2026-01-05T${hm}:00.000Z`);
@@ -221,5 +221,34 @@ describe('a legacy UN-pinned Started block counts as pinned on the server too (r
     const res = await a.send('PATCH', '/tasks/t-x', { status: 'completed' });
     expect(res.statusCode).toBe(200);
     expect(await a.row('x')).toMatchObject({ startsAt: iso('09:00'), endsAt: iso('09:30'), pinned: true, startedAt: iso('09:00') });
+  });
+});
+
+describe('a deleted PAST habit occurrence × the weekly count (integration with main, 2026-11-30)', () => {
+  it('204 with no immediate replan; the next replan plans another occurrence this week (a deleted past one no longer counts)', async () => {
+    const wed = new Date('2026-01-07T12:00:00.000Z').getTime();
+    const habit = {
+      id: 'h1', userId: 'u1', title: 'Walk', priority: 2, chunkMs: 1_800_000, perPeriod: 1, periodType: 'week' as const,
+      preferredStartMinute: null, preferredEndMinute: null, eligibleDays: [1, 2, 3, 4, 5], status: 'active' as const,
+      createdAt: new Date(0), updatedAt: new Date(0),
+    };
+    const ctx = buildTestApp({
+      habits: [habit], now: () => wed,
+      settings: settings({ workingHours: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, startMinute: 540, endMinute: 1020 })) as unknown as Settings['workingHours'] }),
+      blocks: [block({ id: 'mon', taskId: null, habitId: 'h1', engineKey: 'habit:h1:x', startsAt: iso('09:00'), endsAt: iso('09:30') })],
+    });
+    const token = await tokenFor(ctx.app);
+    const res = await ctx.app.inject({ method: 'DELETE', url: '/schedule/mon', headers: { authorization: `Bearer ${token}` } });
+    expect(res.statusCode).toBe(204);
+    await new Promise((r) => setImmediate(r));
+    expect(ctx.reconcileCalls).toEqual([]);
+    const repos = {
+      settings: ctx.settings, calendarEvents: ctx.calendarEvents, scheduledBlocks: ctx.scheduledBlocks,
+      tasks: { listByUser: async () => [] }, habits: { listByUser: async () => [habit] }, categories: { listByUser: async () => [] },
+    };
+    await planLocally(repos, ctx.scheduledBlocks, 'u1', wed);
+    const thisWeek = (await ctx.scheduledBlocks.listByUserInRange('u1', new Date(wed), new Date('2026-01-12T00:00:00.000Z')))
+      .filter((b) => b.habitId === 'h1');
+    expect(thisWeek).toHaveLength(1);
   });
 });

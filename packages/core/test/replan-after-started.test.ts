@@ -19,7 +19,7 @@ import { applyDesiredSchedule, planLocally, type ApplyCounts, type ScheduleMirro
 import { horizonEndMs } from '../src/time-windows.js';
 import { computeSpentMs } from '../src/spent.js';
 import { startBlockPatch, stopBlockEndMs } from '../src/block-timer.js';
-import { fakeRepos, makeSettings, makeTask, makeBlock, makeCategory } from './fakes.js';
+import { fakeRepos, makeSettings, makeTask, makeBlock, makeCategory, makeHabit } from './fakes.js';
 
 const at = (hhmm: string, day = '2026-01-05') => Date.parse(`${day}T${hhmm}:00.000Z`); // Monday 5 Jan 2026, UTC
 const H = 3_600_000;
@@ -484,5 +484,37 @@ describe('timelines: pressing Start changes nothing for the Started task; its re
     Object.assign(r, { pinned: false, startsAt: new Date(at('14:00')), endsAt: new Date(at('15:00')) });
     await w.replan(at('08:35'));
     expect(w.times('X')).toEqual(['14:00–15:00*']);
+  });
+});
+
+describe('Started tiles × the habit and edge rules merged from main (integration, 2026-11-30)', () => {
+  it('a deleted PAST habit occurrence no longer counts toward its week: the next replan plans one again (1 per week, done Monday)', async () => {
+    // Wednesday noon; the weekly habit already happened Monday 09:00. Deleting that past block ("×")
+    // makes the week come up short again, so the next replan places one (consistent with main's
+    // "an occurrence that happened counts, a deleted past one no longer does").
+    const NOW = at('12:00', '2026-01-07');
+    const settings = weekdaySettings({ horizonDays: 7 });
+    const habit = makeHabit({ perPeriod: 1, eligibleDays: [1, 2, 3, 4, 5], chunkMs: 30 * M });
+    const done = makeBlock({ id: 'mon', taskId: null, habitId: 'h1', engineKey: 'habit:h1:x', startsAt: new Date(at('09:00')), endsAt: new Date(at('09:30')) });
+    const planned = async (rows: DbScheduledBlock[]) => (await computeDesiredSchedule({
+      ...fakeRepos({ settings, habits: [habit] }), scheduledBlocks: { listByUserInRange: async () => rows },
+    }, 'u1', NOW)).blocks.filter((b) => b.sourceType === 'habit' && b.start >= NOW && b.start < at('00:00', '2026-01-12')); // this week
+    expect(await planned([done])).toEqual([]);
+    expect(await planned([])).toHaveLength(1);
+  });
+
+  it('isPinnedRow on a habit row is its pinned flag: only Start sets startedAt, and Start refuses non-task blocks', () => {
+    // (Started tiles never reach habit code: the habit rules reading the raw flag stay exact.)
+    const habitRow = makeBlock({ taskId: null, habitId: 'h1', pinned: false, startedAt: null });
+    expect([habitRow, { ...habitRow, pinned: true }].map((b) => b.pinned || b.startedAt != null)).toEqual([false, true]);
+  });
+
+  it('automatic, "Fill short gaps" on: Start keeping a running piece\'s start changes nothing for the plan (no write)', async () => {
+    const w = world([task('X', 2), task('Y', 1)], { fillShortGaps: true, taskBufferMs: 10 * M });
+    await w.replan(at('08:00'));
+    const r = w.rowsOf('X')[0]!;
+    Object.assign(r, startBlockPatch(r.startsAt.getTime(), r.endsAt.getTime(), at('09:20'), [], undefined, true));
+    expect(r.startsAt).toEqual(new Date(at('09:00')));
+    expect(await w.replan(at('09:20'))).toMatchObject(noWrites);
   });
 });

@@ -39,7 +39,10 @@
   - The decision uses the row read under the lock, never the unlocked peek.
   - Any **past task block** (`endsAt <= now`) is removed together with its Google event and any unadopted derived event, announced, and **re-planned at once**.
   - **The clock is read under the lock** (review B), so a block that ended while the request waited behind a replan is judged past, not running.
-  - **A past habit block:** deleted with no replan, and the web shows no dialog. That occurrence no longer consumes its day, so at the next replan the habit may be planned again in what is left of that day. This matches the weekly-count rule coming from another branch: an occurrence that happened counts, a deleted past one no longer does.
+  - **A past habit block:** deleted with no replan, and the web shows no dialog.
+    - Main's weekly-count rule (since `a326402`) is that an occurrence that happened counts toward its week and a deleted past one no longer does.
+    - So the next replan (the delete triggers none) may plan another occurrence that week, on any eligible day from now on, what is left of today included.
+    - Tested in core (with and without the past row) and through the server (204, no replan, then `planLocally` plans one).
   - A future block is deleted with no replan, as before.
 - **Start:**
   - Automatic tracking:
@@ -58,6 +61,11 @@
 - `Planner`: × or Delete on a past task block opens `ConfirmDialog` ("Remove from record?"); confirming deletes the block, using the existing optimistic delete with rollback. A future block, or any habit block, is deleted at once.
 - **Focus:** Cancel returns focus to the control that opened the dialog. After the removal (the opener goes with the block) focus lands on the planner grid pane (`tabIndex -1`), never `<body>`.
 - `currentOrNext`: `startNext` skips blocks of the running task.
+
+### Interaction with main's habit and edge rules (rebased onto `a326402`)
+- **Habit rows never have `startedAt`.** Only Start sets it, and Start answers 400 for a non-task block. So `isPinnedRow` on a habit row is its `pinned` flag, and the habit rules that read the raw flag (the weekly count's "pinned and still ahead", the edge day's `hasRowOnEdge`) stay exact.
+- **Undated-last ordering and the dated edge fallback** changed no assertion in the Start or hand-over tests.
+- **Start keeping a running piece's start** creates no new placement. The piece is pinned, so "Fill short gaps" and the horizon-end guard never see it. Tested: with "Fill short gaps" on, the replan after such a Start writes nothing.
 
 ## 3. Before deploy: count the protected rows (read-only)
 
