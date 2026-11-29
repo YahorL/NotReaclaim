@@ -115,3 +115,28 @@ describe('a week polled every 20 minutes (automatic tracking)', () => {
     }, 60_000);
   }
 });
+
+describe('the week boundary is the user\'s, not UTC\'s', () => {
+  // New York: a Sunday evening there is already Monday in UTC, and a Monday 00:30 there is still
+  // Monday morning UTC of the same week.
+  const ny = (blocks: ScheduledBlock[]) => fakeRepos({ settings: weekdaySettings({ timezone: 'America/New_York', horizonDays: 3 }), categories: [makeCategory()], habits: [twice], blocks });
+  const local = (iso: string) => Date.parse(iso); // ISO with an explicit offset
+  const nyRow = (id: string, iso: string) => makeBlock({ id, taskId: null, habitId: 'h1', engineKey: `habit:h1:${id}`, startsAt: new Date(local(iso)), endsAt: new Date(local(iso) + 30 * M) });
+
+  it('Sunday evening in New York (Monday in UTC): Monday and Tuesday of the local week still count', async () => {
+    const done = [nyRow('mon', '2026-01-05T12:00:00-05:00'), nyRow('tue', '2026-01-06T12:00:00-05:00')];
+    const now = local('2026-01-11T20:00:00-05:00');
+    expect((await assembleScheduleInput(ny(done), 'u1', now)).habits[0]!.periodTargets![0]).toBe(0);
+  });
+
+  it('Monday 00:30 in New York: Sunday 23:00 there belongs to last week, although it is Monday in UTC', async () => {
+    const now = local('2026-01-12T00:30:00-05:00');
+    expect((await assembleScheduleInput(ny([nyRow('sun', '2026-01-11T23:00:00-05:00')]), 'u1', now)).habits[0]!.periodTargets![0]).toBe(2);
+  });
+
+  it('a DST week (clocks go forward on Sunday 8 March 2026): the local week still holds Monday and Tuesday', async () => {
+    const done = [nyRow('mon', '2026-03-02T12:00:00-05:00'), nyRow('tue', '2026-03-03T12:00:00-05:00')];
+    const now = local('2026-03-08T21:00:00-04:00');
+    expect((await assembleScheduleInput(ny(done), 'u1', now)).habits[0]!.periodTargets![0]).toBe(0);
+  });
+});
