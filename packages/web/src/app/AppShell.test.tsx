@@ -26,6 +26,22 @@ function makeApi(over: Parameters<typeof fakeApiClient>[0] = {}) {
 }
 
 describe('AppShell google banner', () => {
+  it('shows the quiet note while Google Calendar cannot be reached (Review B, 2026-11-29)', async () => {
+    renderWithProviders(<AppShell />, {
+      api: makeApi({ getGoogleStatus: async () => ({ connected: true, brokenAt: null, unreachableSince: '2026-11-29T08:10:00.000Z' }) }),
+    });
+    expect(await screen.findByTestId('google-unreachable-note')).toHaveTextContent("Google Calendar can't be reached");
+    expect(screen.queryByTestId('google-broken-banner')).toBeNull();
+  });
+
+  it('unreachable AND broken: only the red broken-connection banner', async () => {
+    renderWithProviders(<AppShell />, {
+      api: makeApi({ getGoogleStatus: async () => ({ connected: true, brokenAt: '2026-11-29T07:00:00.000Z', unreachableSince: '2026-11-29T08:10:00.000Z' }) }),
+    });
+    expect(await screen.findByTestId('google-broken-banner')).toBeInTheDocument();
+    expect(screen.queryByTestId('google-unreachable-note')).toBeNull();
+  });
+
   it('shows the broken-connection banner above the page when Google auth is broken', async () => {
     renderWithProviders(<AppShell />, {
       api: makeApi({ getGoogleStatus: async () => ({ connected: true, brokenAt: '2026-08-24T10:00:00.000Z' }) }),
