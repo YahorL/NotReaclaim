@@ -176,3 +176,75 @@ describe('a new block is not kept over a block Google refused to move', () => {
     expect(r.writes).toEqual(['update A', 'delete S', 'update P', 'create task:p:0', 'update new-1']);
   });
 });
+
+/**
+ * Re-review A: a never-mirrored row whose move is deferred stays at its OLD range, so that range
+ * is held too — for new blocks (phase 3) and for other never-mirrored moves. Deferral is decided
+ * to a fixpoint before any of those moves is written (a deferred row's range can defer another
+ * row, whose range can defer a third…; the held set only grows, so it ends), so the result does
+ * not depend on plan order. A range freed by a move that DID land is not held.
+ */
+describe('a deferred never-mirrored row holds its range too', () => {
+  const unmirrored = (id: string, from: string, to: string) => row({
+    id: id.toUpperCase(), taskId: id, engineKey: `task:${id}:0`, googleEventId: null, googleCalendarId: null,
+    startsAt: new Date(at(from)), endsAt: new Date(at(to)),
+  });
+
+  it('the reviewer\'s scenario: A (mirrored) refused at 09:00, B (un-mirrored, 10:00) deferred, new C not created over B', async () => {
+    const r = repo([row({}), unmirrored('b', '10:00', '11:00')]);
+    const c = await applyDesiredSchedule(r, 'u1', plan([['b', '09:00', '10:00'], ['c', '10:00', '11:00'], ['a', '11:00', '12:00']]), opts(google({ update: 403, insert: null }).mirror, at('08:00')));
+    expect(c).toMatchObject({ updateFailed: 1, updateDeferred: 1, createDeferred: 1, created: 0, updated: 0 });
+    expect(show(r)).toEqual(['a@09:00-10:00', 'b@10:00-11:00 (unmirrored)']);
+  });
+
+  it.each([
+    ['in plan order', [['b', '09:00', '10:00'], ['d', '10:00', '11:00'], ['e', '11:00', '12:00'], ['a', '13:00', '14:00']]],
+    ['against plan order (needs the fixpoint)', [['d', '10:00', '11:00'], ['b', '09:00', '10:00'], ['e', '11:00', '12:00'], ['a', '13:00', '14:00']]],
+  ] as const)('a chain: A refused holds 09:00 → B deferred holds 10:00 → D deferred holds 11:00 → new E not created (%s)', async (_name, steps) => {
+    const r = repo([row({}), unmirrored('b', '10:00', '11:00'), unmirrored('d', '11:00', '12:00')]);
+    const c = await applyDesiredSchedule(r, 'u1', plan(steps as unknown as Array<[string, string, string]>), opts(google({ update: 403, insert: null }).mirror, at('08:00')));
+    expect(c).toMatchObject({ updateFailed: 1, updateDeferred: 2, createDeferred: 1, created: 0 });
+    expect(show(r)).toEqual(['a@09:00-10:00', 'b@10:00-11:00 (unmirrored)', 'd@11:00-12:00 (unmirrored)']);
+  });
+
+  it('a range freed by a move that landed is not held: an un-mirrored row may move into it the same pass', async () => {
+    const r = repo([row({}), unmirrored('b', '13:00', '14:00')]);
+    const c = await applyDesiredSchedule(r, 'u1', plan([['b', '09:00', '10:00'], ['a', '11:00', '12:00']]), opts(google({ update: null, insert: null }).mirror, at('08:00')));
+    expect(c).toMatchObject({ updated: 2 });
+    expect(c).not.toHaveProperty('updateDeferred');
+    expect(show(r)).toEqual(['a@11:00-12:00', 'b@09:00-10:00']);
+  });
+});
+
+describe('test gaps (re-review A)', () => {
+  it('a C8 replacement\'s create waits like any new block while another row is refused: deleted 1, createDeferred 1; created next cycle', async () => {
+    // G (mirrored, beyond the horizon) answers "event gone"; its replacement wants 09:00, which A (refused) still holds.
+    const { MirrorEventGone } = await import('../src/apply.js');
+    const r = repo([row({}), row({ id: 'G', taskId: 'g', engineKey: 'task:g:0', googleEventId: 'g-g', startsAt: new Date(at('20:00')), endsAt: new Date(at('20:30')) })]);
+    const state = { refuse: true };
+    const mirror: ScheduleMirror = {
+      create: async () => ({ googleEventId: 'g-new', googleCalendarId: 'cal' }),
+      update: async (_b, existing) => {
+        if (existing.id === 'G') throw new MirrorEventGone('g-g', new Error('google 404'));
+        if (state.refuse) throw new Answer(403);
+        return undefined;
+      },
+      delete: async () => undefined,
+    };
+    const c1 = await applyDesiredSchedule(r, 'u1', plan([['g', '09:00', '09:30'], ['a', '10:00', '11:00']]), opts(mirror, at('08:00')));
+    expect(c1).toMatchObject({ deleted: 1, createDeferred: 1, created: 0, updateFailed: 1 });
+    expect(show(r)).toEqual(['a@09:00-10:00']);
+    state.refuse = false;
+    const c2 = await applyDesiredSchedule(r, 'u1', plan([['g', '09:00', '09:30'], ['a', '10:00', '11:00']]), opts(mirror, at('08:10')));
+    expect(c2).toMatchObject({ created: 1, updated: 1 });
+    expect(show(r)).toEqual(['a@10:00-11:00', 'g@09:00-09:30']);
+  });
+
+  it('a refused range that only TOUCHES the new block\'s range does not hold it: created', async () => {
+    const r = repo([row({})]); // A refused at 09:00–10:00
+    const c = await applyDesiredSchedule(r, 'u1', plan([['n', '10:00', '11:00'], ['a', '11:00', '12:00']]), opts(google({ update: 403, insert: null }).mirror, at('08:00')));
+    expect(c).toMatchObject({ created: 1, updateFailed: 1 });
+    expect(c).not.toHaveProperty('createDeferred');
+    expect(show(r)).toEqual(['a@09:00-10:00', 'n@10:00-11:00']);
+  });
+});

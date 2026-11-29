@@ -61,3 +61,57 @@ describe('reconcile: a new block is not kept over a block Google refuses to move
     expect(client.liveEvents('cal-auto').map((e) => e.id).sort()).toEqual([eventIdFor('block', n.id), 'g-a'].sort());
   });
 });
+
+describe('reconcile: a deferred never-mirrored row holds its range (re-review A)', () => {
+  it('A (mirrored) refused at 09:00, B (un-mirrored) at 10:00 wants 09:00, new C wants 10:00: no overlap in any cycle, no double count, recovery converges, idle cycles write nothing', async () => {
+    const blocks = fakeScheduledBlockStore([
+      makeScheduledBlock({ id: 'A', taskId: 'a', title: 'A', engineKey: 'task:a:0', googleEventId: 'g-a', googleCalendarId: 'cal-auto', startsAt: new Date(at('09:00')), endsAt: new Date(at('10:00')) }),
+      makeScheduledBlock({ id: 'B', taskId: 'b', title: 'B', engineKey: 'task:b:0', startsAt: new Date(at('10:00')), endsAt: new Date(at('11:00')) }),
+    ]);
+    const client = new FakeGoogleClient();
+    client.eventStore = { reserveDeletedIds: false, writeToDeleted: 'notFound' };
+    await client.insertEvent('t', 'cal-auto', { summary: 'A', startDateTime: new Date(at('09:00')).toISOString(), endDateTime: new Date(at('10:00')).toISOString() }, { id: 'g-a' });
+    const hour = { durationMs: 3_600_000, minChunkMs: 3_600_000, maxChunkMs: 3_600_000, dueBy: new Date(at('17:00')) };
+    const tasks = [makeTask({ id: 'b', title: 'B', priority: 0, ...hour }), makeTask({ id: 'c', title: 'C', priority: 1, ...hour }), makeTask({ id: 'a', title: 'A', priority: 2, ...hour })];
+    const deps = {
+      client, tokens: fakeTokenProvider(), users: fakeUserRepo([makeUser({ id: 'u1', autoScheduledCalendarId: 'cal-auto' })]),
+      scheduledBlocks: blocks, schedulingRepos: fakeSchedulingRepos({ settings: makeSettings(), tasks, blockStore: blocks }),
+    };
+    let refuseA = true; // Google refuses A's move (403, about that event); everything else is accepted
+    client.onUpdateEvent = (id) => { if (refuseA && id === 'g-a') throw new GoogleApiError(403, 'forbidden'); };
+    const rows = () => blocks.all().map((b) => `${b.taskId}@${b.startsAt.toISOString().slice(11, 16)}-${b.endsAt.toISOString().slice(11, 16)}${b.googleEventId ? '' : ' (unmirrored)'}`).sort();
+    const noOverlap = () => {
+      const all = blocks.all();
+      for (const x of all) for (const y of all) {
+        if (x.id < y.id && x.startsAt < y.endsAt && y.startsAt < x.endsAt) throw new Error(`overlap ${x.id}/${y.id}`);
+      }
+    };
+
+    expect(await reconcile(deps, 'u1', at('08:00'))).toMatchObject({ updateFailed: 1, updateDeferred: 1, createDeferred: 1, created: 0, updated: 0 });
+    expect(rows()).toEqual(['a@09:00-10:00', 'b@10:00-11:00 (unmirrored)']);
+    noOverlap();
+    for (const now of [at('08:20'), at('08:40')]) {
+      expect(await reconcile(deps, 'u1', now)).toMatchObject({ created: 0, deleted: 0, updated: 0, createDeferred: 1, updateDeferred: 1 });
+      noOverlap();
+    }
+    expect(blocks.all().map((b) => b.id).sort()).toEqual(['A', 'B']);
+
+    // 09:30: A has begun (frozen where it is); the plan works around it.
+    await reconcile(deps, 'u1', at('09:30'));
+    noOverlap();
+    const tracked = (task: string) => computeSpentMs(task, blocks.all(), false, at('10:00')) / 60_000;
+    expect({ a: tracked('a'), b: tracked('b'), c: tracked('c') }).toEqual({ a: 60, b: 0, c: 0 });
+
+    refuseA = false;
+    await reconcile(deps, 'u1', at('09:35'));
+    noOverlap();
+    const settled = rows();
+    const inserts = client.insertedEvents.length;
+    for (const now of [at('09:40'), at('09:45')]) {
+      expect(await reconcile(deps, 'u1', now)).toMatchObject({ created: 0, updated: 0, deleted: 0, attached: 0, pinnedSynced: 0 });
+    }
+    expect(rows()).toEqual(settled);
+    expect(client.insertedEvents).toHaveLength(inserts);
+    expect(settled.every((r) => !r.endsWith('(unmirrored)'))).toBe(true);
+  });
+});

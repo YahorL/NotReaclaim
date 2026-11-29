@@ -380,12 +380,15 @@ export async function applyDesiredSchedule(
   // row, no Google call — as before app first) and a never-mirrored row is not moved into it
   // (updateDeferred). New blocks over nothing are still saved app first. Moves run before any
   // create, so an update with no answer (a timeout) aborts before a new row exists.
-  /** Ranges still held by mirrored rows this pass failed (or skipped) to move or delete. */
-  const refused: Array<{ start: number; end: number }> = [];
-  const refuse = (row: DbScheduledBlock) => {
-    if (row.googleEventId) refused.push({ start: row.startsAt.getTime(), end: row.endsAt.getTime() });
-  };
-  const overlapsRefused = (start: number, end: number) => refused.some((r) => start < r.end && r.start < end);
+  /**
+   * Ranges still HELD by rows that stay where they are although the plan moves them: mirrored
+   * rows this pass failed (or skipped) to move or delete, and never-mirrored rows whose move this
+   * pass deferred (below). Touching ranges do not overlap.
+   */
+  const held: Array<{ start: number; end: number }> = [];
+  const hold = (row: DbScheduledBlock) => { held.push({ start: row.startsAt.getTime(), end: row.endsAt.getTime() }); };
+  const refuse = (row: DbScheduledBlock) => { if (row.googleEventId) hold(row); };
+  const overlapsHeld = (start: number, end: number) => held.some((r) => start < r.end && r.start < end);
   const toCreate: EngineScheduledBlock[] = [];
 
   /** A planned block whose row exists (matched by engine key): move, rename, or attach it. */
@@ -474,10 +477,27 @@ export async function applyDesiredSchedule(
     else if (mirror && match.googleEventId == null) neverMirrored.push([block, match]);
     else await applyMatch(block, match);
   }
+  // A never-mirrored row whose move would land on a held range is deferred (left where it is this
+  // pass; the next cycle plans it again) — and then HOLDS its current range, which may defer
+  // another such row, and so on. Decided to a fixpoint before any of these moves is written, so
+  // the outcome does not depend on plan order; the held set only grows, so it ends. A range freed
+  // by a move that landed is never held: a row may move into it the same pass.
+  const deferredIds = new Set<string>();
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [block, match] of neverMirrored) {
+      if (deferredIds.has(match.id)) continue;
+      const moves = match.startsAt.getTime() !== block.start || match.endsAt.getTime() !== block.end;
+      if (moves && overlapsHeld(block.start, block.end)) {
+        deferredIds.add(match.id);
+        hold(match);
+        grew = true;
+      }
+    }
+  }
   for (const [block, match] of neverMirrored) {
-    const moves = match.startsAt.getTime() !== block.start || match.endsAt.getTime() !== block.end;
-    if (moves && overlapsRefused(block.start, block.end)) {
-      updateDeferred += 1; // left where it is this pass; the next cycle plans it again
+    if (deferredIds.has(match.id)) {
+      updateDeferred += 1;
       continue;
     }
     await applyMatch(block, match);
@@ -507,9 +527,9 @@ export async function applyDesiredSchedule(
     }
   }
 
-  // Phase 3: the new blocks, app first — except over a range a refused row still holds.
+  // Phase 3: the new blocks, app first — except over a range a refused or deferred row still holds.
   for (const block of toCreate) {
-    if (overlapsRefused(block.start, block.end)) {
+    if (overlapsHeld(block.start, block.end)) {
       createDeferred += 1; // not kept this pass (no row, no Google call); planned again next cycle
       continue;
     }
