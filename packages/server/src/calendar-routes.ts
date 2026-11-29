@@ -57,11 +57,17 @@ export function registerCalendarRoutes(app: FastifyInstance, deps: AppDeps, afte
       // The app's edit wins (owner decision 2026-11-27): write the same values once more, AFTER
       // Google took the patch, so the row's updatedAt is later than any sync listing that could
       // predate the patch (upsertMany(listedAt) then never applies it). Only while the row still
-      // holds THIS request's write (compare-and-set on its updatedAt): if a newer edit landed
-      // meanwhile, that request re-writes for itself — re-writing here would put this older edit
-      // back over it while Google holds the newer one. A stale sync upsert in between also makes
-      // the set miss; the next listing (which carries the patch) brings the values back.
-      updated = (await deps.repos.calendarEvents.updateIfUnchanged(request.userId, id, updated.updatedAt, { title, startsAt, endsAt })) ?? updated;
+      // holds THIS request's write (its updatedAt stamp AND values), or exactly the pre-edit
+      // values — a sync listing taken before the patch reached Google put them back. A newer edit
+      // (other values) makes it miss: that request re-writes for itself; re-writing here would put
+      // this older edit back over it while Google holds the newer one. One atomic statement
+      // (CalendarEventRepository.rewriteOwnEdit). Residual: an "undo" edit B that restores the
+      // pre-edit values while this patch is in flight is taken for a stale listing (see the spec).
+      updated = (await deps.repos.calendarEvents.rewriteOwnEdit(request.userId, id, {
+        updatedAt: updated.updatedAt,
+        values: { title, startsAt, endsAt },
+        previous: { title: event.title, startsAt: event.startsAt, endsAt: event.endsAt },
+      })) ?? updated;
     }
     announce(request.userId);
     afterMutation(request.userId);

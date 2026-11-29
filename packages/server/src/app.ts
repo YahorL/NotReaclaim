@@ -49,7 +49,7 @@ export interface AppDeps {
     tasks: TaskRepository;
     habits: HabitRepository;
     scheduledBlocks: Pick<ScheduledBlockRepository, 'listByUserInRange' | 'update' | 'create' | 'delete' | 'findById'>;
-    calendarEvents: Pick<CalendarEventRepository, 'listByUserInRange' | 'create' | 'setGoogleIds' | 'clearGoogleIds' | 'findById' | 'update' | 'updateIfUnchanged' | 'delete'>;
+    calendarEvents: Pick<CalendarEventRepository, 'listByUserInRange' | 'create' | 'setGoogleIds' | 'clearGoogleIds' | 'findById' | 'update' | 'rewriteOwnEdit' | 'delete'>;
     categories: CategoryRepository;
     subtasks: SubtaskRepository;
     users: Pick<UserRepository, 'findById' | 'findByEmail' | 'findByGoogleId' | 'create' | 'update' | 'setGoogleAuthBroken'>;

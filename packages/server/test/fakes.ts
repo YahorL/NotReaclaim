@@ -2,7 +2,7 @@ import { NotFoundError, ConflictError } from '@notreclaim/db';
 import type {
   Settings, Task, TaskWithSubtasks, Habit, ScheduledBlock, CalendarEvent, User, Category, Subtask, TaskStatus,
   CreateTaskInput, UpdateTaskInput, CreateHabitInput, UpdateHabitInput, UpsertSettingsInput,
-  CreateScheduledBlockInput, UpdateScheduledBlockInput, CreateCalendarEventInput, UpdateCalendarEventInput,
+  CreateScheduledBlockInput, UpdateScheduledBlockInput, CreateCalendarEventInput, UpdateCalendarEventInput, EditValues,
   CreateCategoryInput, UpdateCategoryInput, CreateSubtaskInput, UpdateSubtaskInput,
 } from '@notreclaim/db';
 import type {
@@ -199,11 +199,16 @@ export function fakeCalendarEventRepo(seed: CalendarEvent[] = []) {
       Object.assign(row, data, { updatedAt: stamp() });
       return { ...row };
     },
-    /** Like the repository: a compare-and-set on the last-write stamp. */
-    async updateIfUnchanged(userId: string, id: string, expectedUpdatedAt: Date, data: UpdateCalendarEventInput): Promise<CalendarEvent | null> {
+    /** Like the repository: the row still holds this request's write (stamp AND values), or exactly the pre-edit values. */
+    async rewriteOwnEdit(
+      userId: string, id: string, expect: { updatedAt: Date; values: EditValues; previous: EditValues },
+    ): Promise<CalendarEvent | null> {
       const row = rows.find((r) => r.id === id && r.userId === userId);
-      if (!row || row.updatedAt.getTime() !== expectedUpdatedAt.getTime()) return null;
-      Object.assign(row, data, { updatedAt: stamp() });
+      const holds = (v: EditValues) => row != null && row.title === v.title
+        && row.startsAt.getTime() === v.startsAt.getTime() && row.endsAt.getTime() === v.endsAt.getTime();
+      const own = row != null && row.updatedAt.getTime() === expect.updatedAt.getTime() && holds(expect.values);
+      if (!row || !(own || holds(expect.previous))) return null;
+      Object.assign(row, expect.values, { updatedAt: stamp() });
       return { ...row };
     },
     async setGoogleIds(userId: string, id: string, googleCalendarId: string, googleEventId: string): Promise<CalendarEvent> {
@@ -219,7 +224,8 @@ export function fakeCalendarEventRepo(seed: CalendarEvent[] = []) {
       return row;
     },
     async findById(userId: string, id: string): Promise<CalendarEvent | null> {
-      return rows.find((r) => r.id === id && r.userId === userId) ?? null;
+      const row = rows.find((r) => r.id === id && r.userId === userId);
+      return row ? { ...row } : null; // a snapshot, like a row off the wire
     },
     async delete(userId: string, id: string): Promise<void> {
       const before = rows.length;

@@ -101,7 +101,7 @@ function harness(opts: TestAppOptions & { onGoogle?: (googleEventId: string) => 
     if (e.type === 'data.changed') trace.push(`emit data.changed [${e.resources.join(',')}] | replans=${ctx.reconcileCalls.length}`);
   });
   traceCalls(ctx.scheduledBlocks, 'blocks', ['listByUserInRange', 'findById', 'create', 'update', 'delete'], trace);
-  traceCalls(ctx.calendarEvents, 'events', ['create', 'findById', 'update', 'updateIfUnchanged', 'setGoogleIds', 'clearGoogleIds', 'delete'], trace);
+  traceCalls(ctx.calendarEvents, 'events', ['create', 'findById', 'update', 'rewriteOwnEdit', 'setGoogleIds', 'clearGoogleIds', 'delete'], trace);
   const send = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: Record<string, unknown>) => {
     const token = await tokenFor(ctx.app);
     return ctx.app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, ...(payload ? { payload } : {}) });
@@ -494,17 +494,18 @@ describe('PATCH /calendar/events/:id: order', () => {
       'google.patchEvent primary/g1 Renamed 2026-01-05T09:00:00.000Z..2026-01-05T10:30:00.000Z | blocks=[] events=[e1:Renamed] announced=0 replans=0',
       // After a successful patch: the same merged values again, so the row's updatedAt is later
       // than any sync listing that could predate the patch — only while the row still holds
-      // this request's write (compare-and-set; Review B).
-      'events.updateIfUnchanged e1',
+      // this request's write, or the pre-edit values a stale listing put back (Review B).
+      'events.rewriteOwnEdit e1',
       'emit data.changed [calendarEvents,schedule] | replans=0',
     ]);
     expect(h.reconcileCalls).toHaveLength(1);
   });
 
-  // Review B: the re-write is a compare-and-set on this request's own write, so it cannot tell a
-  // stale sync upsert from a newer app edit and leaves the row alone either way. The upsert's
-  // values then stay until the next listing, which carries the patch and is newer than the row.
-  it('a stale sync upsert landing between the update and the patch is NOT re-written over (the set misses; the next listing restores the patched values)', async () => {
+  // Re-review B: a listing taken after this request's write but before its patch reached Google
+  // still shows the PRE-EDIT values; its upsert (let through by the guard: the row was written
+  // before the listing) lands between the patch and the re-write. The re-write recognises the
+  // pre-edit values and puts the edit back at once.
+  it('a stale sync upsert landing between the update and the patch is re-written over at once (the row holds the pre-edit values)', async () => {
     let ctx!: ReturnType<typeof harness>;
     const h = harness({
       settings: settings(), calendarEvents: [event()],
@@ -515,8 +516,55 @@ describe('PATCH /calendar/events/:id: order', () => {
       },
     });
     ctx = h;
-    await h.send('PATCH', '/calendar/events/e1', { title: 'Renamed', startsAt: '2026-01-05T09:00:00Z' });
-    expect(await h.raw.events.findById('u1', 'e1')).toMatchObject({ title: 'Standup', startsAt: T('2026-01-05T10:00:00.000Z') });
+    const res = await h.send('PATCH', '/calendar/events/e1', { title: 'Renamed', startsAt: '2026-01-05T09:00:00Z' });
+    expect(res.json()).toMatchObject({ title: 'Renamed', startsAt: '2026-01-05T09:00:00.000Z' });
+    expect(await h.raw.events.findById('u1', 'e1')).toMatchObject({ title: 'Renamed', startsAt: T('2026-01-05T09:00:00.000Z') });
+  });
+
+  /** PATCHes whose Google calls answer in a chosen order (each held until released). */
+  function overlapping() {
+    const gates = new Map<string, () => void>();
+    const googleTitles: string[] = [];
+    const h = harness({
+      settings: settings(), calendarEvents: [event()],
+      patchEvent: async (_t, _c, _id, ev) => {
+        googleTitles.push(ev.summary);
+        await new Promise<void>((resolve) => gates.set(ev.summary, resolve));
+      },
+    });
+    const send = (title: string) => h.send('PATCH', '/calendar/events/e1', { title });
+    const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
+    const answer = async (title: string) => { gates.get(title)!(); await settle(); };
+    return { h, send, settle, answer, googleTitles, row: () => h.raw.events.findById('u1', 'e1') };
+  }
+
+  it('A then B, Google answers A FIRST (after B is written): A misses (B is newer), B re-writes itself — row B', async () => {
+    const o = overlapping();
+    const a = o.send('A'); await o.settle();
+    const b = o.send('B'); await o.settle();
+    await o.answer('A'); await o.answer('B');
+    await Promise.all([a, b]);
+    expect(o.googleTitles).toEqual(['A', 'B']);
+    expect(await o.row()).toMatchObject({ title: 'B' });
+  });
+
+  it('three overlapping edits answered out of order: the last write wins in the row', async () => {
+    const o = overlapping();
+    const a = o.send('A'); await o.settle();
+    const b = o.send('B'); await o.settle();
+    const c = o.send('C'); await o.settle();
+    await o.answer('C'); await o.answer('A'); await o.answer('B');
+    await Promise.all([a, b, c]);
+    expect(await o.row()).toMatchObject({ title: 'C' });
+  });
+
+  it('an edit, then a DELETE while its patch is in flight: the re-write never resurrects the row', async () => {
+    const o = overlapping();
+    const a = o.send('A'); await o.settle();
+    expect((await o.h.send('DELETE', '/calendar/events/e1')).statusCode).toBe(204);
+    await o.answer('A');
+    expect((await a).statusCode).toBe(200);
+    expect(await o.row()).toBeNull();
   });
 
   it('two overlapping edits (A, then B while A\'s Google call is pending; Google answers A last): A does not re-write over B — row and Google both say B', async () => {

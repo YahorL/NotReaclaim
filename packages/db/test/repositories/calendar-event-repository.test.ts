@@ -304,23 +304,51 @@ describe('CalendarEventRepository.upsertMany with listedAt (the app\'s edit wins
   });
 });
 
-describe('CalendarEventRepository.updateIfUnchanged (the PATCH route re-writes only its own write)', () => {
-  it('writes when the row still carries the expected updatedAt, and moves updatedAt forward', async () => {
-    const user = await users.create({ email: 'cas-hit@example.com' });
-    const row = await repo.create(user.id, { title: 'A', startsAt: new Date('2026-01-01T09:00:00.000Z'), endsAt: new Date('2026-01-01T09:30:00.000Z') });
-    await prisma.calendarEvent.update({ where: { id: row.id }, data: { updatedAt: new Date(1000) } });
-    const out = await repo.updateIfUnchanged(user.id, row.id, new Date(1000), { title: 'A', startsAt: row.startsAt, endsAt: row.endsAt });
-    expect(out).toMatchObject({ id: row.id, title: 'A' });
+describe('CalendarEventRepository.rewriteOwnEdit (the PATCH route re-writes its edit once Google took it)', () => {
+  const t = (iso: string) => new Date(`2026-01-01T${iso}:00.000Z`);
+  const orig = { title: 'Orig', startsAt: t('09:00'), endsAt: t('09:30') };
+  const edit = { title: 'A', startsAt: t('10:00'), endsAt: t('10:30') };
+  async function rowWith(email: string, values: typeof orig, stamp: number) {
+    const user = await users.create({ email });
+    const row = await repo.create(user.id, values);
+    await prisma.calendarEvent.update({ where: { id: row.id }, data: { updatedAt: new Date(stamp) } });
+    return { user, row };
+  }
+  const read = async (userId: string, id: string) => {
+    const r = await repo.findById(userId, id);
+    return r && { title: r.title, startsAt: r.startsAt, endsAt: r.endsAt };
+  };
+
+  it('own write: the row still carries this request\'s stamp AND values → written again (updatedAt moves forward)', async () => {
+    const { user, row } = await rowWith('own@example.com', edit, 1000);
+    const out = await repo.rewriteOwnEdit(user.id, row.id, { updatedAt: new Date(1000), values: edit, previous: orig });
+    expect(out).toMatchObject(edit);
     expect(out!.updatedAt.getTime()).toBeGreaterThan(1000);
   });
 
-  it("does nothing (null) when a newer write changed the row, or for another user's row", async () => {
-    const user = await users.create({ email: 'cas-miss@example.com' });
-    const other = await users.create({ email: 'cas-other@example.com' });
-    const row = await repo.create(user.id, { title: 'B', startsAt: new Date('2026-01-01T09:00:00.000Z'), endsAt: new Date('2026-01-01T09:30:00.000Z') });
-    await prisma.calendarEvent.update({ where: { id: row.id }, data: { updatedAt: new Date(2000) } });
-    expect(await repo.updateIfUnchanged(user.id, row.id, new Date(1000), { title: 'A' })).toBeNull();
-    expect(await repo.updateIfUnchanged(other.id, row.id, new Date(2000), { title: 'A' })).toBeNull();
-    expect((await repo.findById(user.id, row.id))!.title).toBe('B');
+  it('the same-millisecond tie: the stamp matches but a newer write changed the values → not written', async () => {
+    const { user, row } = await rowWith('tie@example.com', { ...edit, title: 'B' }, 1000);
+    expect(await repo.rewriteOwnEdit(user.id, row.id, { updatedAt: new Date(1000), values: edit, previous: orig })).toBeNull();
+    expect(await read(user.id, row.id)).toMatchObject({ title: 'B' });
+  });
+
+  it('reverted: a stale listing put the PRE-EDIT values back (newer stamp) → this edit is written again', async () => {
+    const { user, row } = await rowWith('reverted@example.com', orig, 5000);
+    expect(await repo.rewriteOwnEdit(user.id, row.id, { updatedAt: new Date(1000), values: edit, previous: orig })).toMatchObject(edit);
+    expect(await read(user.id, row.id)).toEqual(edit);
+  });
+
+  it('a newer edit (other values, newer stamp) → not written', async () => {
+    const { user, row } = await rowWith('newer@example.com', { ...edit, title: 'B' }, 5000);
+    expect(await repo.rewriteOwnEdit(user.id, row.id, { updatedAt: new Date(1000), values: edit, previous: orig })).toBeNull();
+    expect(await read(user.id, row.id)).toMatchObject({ title: 'B' });
+  });
+
+  it("another user's row, or a deleted one → null", async () => {
+    const { user, row } = await rowWith('cas-owner@example.com', edit, 1000);
+    const other = await users.create({ email: 'cas-intruder@example.com' });
+    expect(await repo.rewriteOwnEdit(other.id, row.id, { updatedAt: new Date(1000), values: edit, previous: orig })).toBeNull();
+    await repo.delete(user.id, row.id);
+    expect(await repo.rewriteOwnEdit(user.id, row.id, { updatedAt: new Date(1000), values: edit, previous: orig })).toBeNull();
   });
 });

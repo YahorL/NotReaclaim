@@ -17,6 +17,9 @@ export interface UpsertCalendarEventInput {
   endsAt: Date;
 }
 
+/** The fields an app edit writes (PATCH /calendar/events/:id). */
+export interface EditValues { title: string; startsAt: Date; endsAt: Date }
+
 /** `kind` is fixed at creation. */
 export type UpdateCalendarEventInput = Partial<Omit<CreateCalendarEventInput, 'kind'>>;
 
@@ -37,14 +40,29 @@ export function createCalendarEventRepository(prisma: PrismaClient) {
     },
 
     /**
-     * Write `data` only while the row still carries `expectedUpdatedAt` — i.e. no other write
-     * happened since the caller's own (compare-and-set on the last-write stamp). Null when it did,
-     * or for another user's row. Prisma moves `updatedAt` forward on a write that applies.
+     * The PATCH route's re-write of its own edit, once Google has taken it: ONE atomic
+     * conditional update that writes `values` again only while the row holds
+     *  - this request's own write — its `updatedAt` stamp AND its values (the values close the
+     *    same-millisecond tie: a newer write in the same millisecond shares the stamp); or
+     *  - exactly the PRE-EDIT values (`previous`): a sync listing taken before the patch reached
+     *    Google put them back.
+     * A newer edit with other values makes it miss (that request re-writes for itself). Null when
+     * nothing was written (also for another user's or a deleted row). `updatedAt` moves forward.
      */
-    async updateIfUnchanged(
-      userId: string, id: string, expectedUpdatedAt: Date, data: UpdateCalendarEventInput,
+    async rewriteOwnEdit(
+      userId: string, id: string, expect: { updatedAt: Date; values: EditValues; previous: EditValues },
     ): Promise<CalendarEvent | null> {
-      const { count } = await prisma.calendarEvent.updateMany({ where: { id, userId, updatedAt: expectedUpdatedAt }, data });
+      const { values, previous } = expect;
+      const { count } = await prisma.calendarEvent.updateMany({
+        where: {
+          id, userId,
+          OR: [
+            { updatedAt: expect.updatedAt, title: values.title, startsAt: values.startsAt, endsAt: values.endsAt },
+            { title: previous.title, startsAt: previous.startsAt, endsAt: previous.endsAt },
+          ],
+        },
+        data: values,
+      });
       return count === 0 ? null : prisma.calendarEvent.findFirst({ where: { id, userId } });
     },
 
