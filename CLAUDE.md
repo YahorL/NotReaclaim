@@ -22,7 +22,7 @@ NotReclaim — a self-hosted Reclaim.ai-style auto-scheduler. Tasks/habits are a
 
 ```sh
 npm run build                     # prisma generate, then every workspace in dependency order (works from a clean tree)
-npm run typecheck                 # tsc over src+test of db, core, google, server (scheduler has none; web's build type-checks web)
+npm run typecheck                 # tsc over src+test of scheduler, db, core, google, server (web's build type-checks web)
 npm test                          # all workspace test suites (vitest)
 npm test -w @notreclaim/web       # one package
 npm test -w @notreclaim/web -- src/app/pages/Planner.test.tsx   # one file

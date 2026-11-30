@@ -196,7 +196,7 @@ describe('splitDuration min wins over max on a conflict', () => {
 
   it('ignores a degenerate min (≤ 0 or non-finite) exactly like the max-only split', () => {
     for (const min of [0, -15, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-      for (const [d, max] of [[35, 30], [90, 30], [50, 30], [20, 30], [0, 30]]) {
+      for (const [d, max] of [[35, 30], [90, 30], [50, 30], [20, 30], [0, 30]] as [number, number][]) {
         expect(splitDuration(d, max, min), `d=${d} max=${max} min=${min}`).toEqual(oldSplit(d, max));
       }
     }
