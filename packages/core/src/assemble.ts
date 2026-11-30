@@ -10,6 +10,7 @@ import { mergeIntervals, intersectIntervals } from '@notreclaim/scheduler';
 import type {
   Settings,
   SettingsRepository,
+  NotHereSlotRepository,
   CalendarEventRepository,
   HabitRepository,
   ScheduledBlockRepository,
@@ -34,6 +35,11 @@ export interface SchedulingRepositories {
   habits: Pick<HabitRepository, 'listByUser'>;
   scheduledBlocks: Pick<ScheduledBlockRepository, 'listByUserInRange'>;
   categories: Pick<CategoryRepository, 'listByUser'>;
+  /**
+   * "Not here" markers (2026-12-01): future tiles the user removed with ×. Optional: absent means
+   * none, and the input is then exactly what it was before markers existed.
+   */
+  notHere?: Pick<NotHereSlotRepository, 'listLive'>;
 }
 
 const SCHEDULABLE_TASK_STATUSES: TaskStatus[] = ['pending', 'scheduled'];
@@ -280,6 +286,10 @@ export async function assembleScheduleInput(
   // the task pieces are placed there together, once — a habit landing on pieces already planned
   // there would push them along.
   const allHabits = await repos.habits.listByUser(userId);
+  // "Not here" (2026-12-01): a task's pieces never overlap a range removed with × again (other work
+  // may use it); a habit skips the eligible day such an occurrence was on.
+  const notHere = repos.notHere ? await repos.notHere.listLive(userId, new Date(now)) : [];
+  const notHereFor = (key: 'taskId' | 'habitId', id: string) => notHere.filter((m) => m[key] === id);
   const edge = horizonEdgeDay(timezone, horizonEnd.getTime());
   const edgeClosed = edge != null && allHabits.some((h) =>
     h.status === 'active'
@@ -305,6 +315,8 @@ export async function assembleScheduleInput(
     const resolvedId =
       t.categoryId && expandedByCategoryId.has(t.categoryId) ? t.categoryId : defaultCategoryId;
     let allowedWindows = resolvedId ? expandedByCategoryId.get(resolvedId)! : workingWindows;
+    const cuts = notHereFor('taskId', t.id); // a past range cuts nothing: the windows start at now
+    if (cuts.length > 0) allowedWindows = withoutRanges(allowedWindows, cuts.map((m) => ({ start: m.startsAt.getTime(), end: m.endsAt.getTime() })));
     // Clip windows to [notBefore, horizonEnd]: the engine has no notBefore field;
     // window confinement in assemble is the sole enforcement of "schedule after".
     if (t.notBefore) {
@@ -371,6 +383,7 @@ export async function assembleScheduleInput(
       && (preferredOnEdge == null || preferredOnEdge.end <= preferredOnEdge.start
         || (b.startsAt.getTime() >= preferredOnEdge.start && b.endsAt.getTime() <= preferredOnEdge.end)));
     if (edge && edgeClosed && !hasRowOnEdge) engineHabit = withoutEdgeDay(engineHabit, edge);
+    for (const m of notHereFor('habitId', h.id)) engineHabit = withoutDayOf(engineHabit, m.startsAt.getTime());
 
     // An occurrence whose start has passed is history — missed or done, the app has no
     // habit-completion concept — so its day is retired instead of being re-planned at
@@ -454,4 +467,37 @@ export async function assembleScheduleInput(
     timezoneFallbackFrom: zoneValid ? null : settings.timezone,
     ...(Object.keys(edgeUnclippedWindows).length > 0 ? { edgeUnclippedWindows } : {}),
   };
+}
+
+/** `windows` with every range in `cuts` taken out (touching edges stay: [a, b) ranges). */
+function withoutRanges(windows: Interval[], cuts: Interval[]): Interval[] {
+  const merged = mergeIntervals(cuts);
+  const out: Interval[] = [];
+  for (const w of windows) {
+    let start = w.start;
+    for (const c of merged) {
+      if (c.end <= start || c.start >= w.end) continue;
+      if (c.start > start) out.push({ start, end: c.start });
+      start = Math.max(start, c.end);
+    }
+    if (start < w.end) out.push({ start, end: w.end });
+  }
+  return out;
+}
+
+/**
+ * The habit without the eligible day containing `time` (a "not here" occurrence): its allowed
+ * window for that day and the preferred windows inside it. Allowed windows are day-granular
+ * (expandHabit), so the window containing `time` is that whole day; none matches for a past day.
+ */
+function withoutDayOf<H extends EngineHabit>(engineHabit: H, time: number): H {
+  const day = engineHabit.allowedWindows?.find((w) => w.start <= time && time < w.end);
+  if (!day) return engineHabit;
+  const trimmed: H = { ...engineHabit, allowedWindows: engineHabit.allowedWindows!.filter((w) => w !== day) };
+  if (engineHabit.preferredWindows) {
+    const preferred = engineHabit.preferredWindows.filter((w) => w.end <= day.start || w.start >= day.end);
+    if (preferred.length > 0) trimmed.preferredWindows = preferred;
+    else delete trimmed.preferredWindows;
+  }
+  return trimmed;
 }
