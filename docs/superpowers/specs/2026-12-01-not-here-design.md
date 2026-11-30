@@ -1,0 +1,83 @@
+# "Not here": × on a future tile — design
+
+**Status:** being built on `feat/not-here` (base `fb9b416`). This is part 2 of the Started-tiles design (`2026-11-30-started-tiles-design.md` §5).
+
+## Owner decision (2026-11-30)
+
+× on a planned **future** tile or habit occurrence means **"not here"**. The app remembers the slot, plans that time somewhere else (a habit skips that day), and offers Undo. Past blocks ("Remove from record") and running blocks (no ×) stay as built in part 1.
+
+## Representation: a small table, not a column
+
+The design note proposed one nullable column on `ScheduledBlock` that would keep the deleted row as an invisible marker. Checked against `fb9b416`, that column would have to be skipped or respected by every reader of block rows:
+
+- **Planning:** assemble (busy time, coverage, spent, the hold rule, the weekly habit count, the edge day); apply (its three phases, the sweep, key handling, dependency-ordered moves, `held`); the pinned pass; drift; deferred planning (`hold.ts`).
+- **Google:** pending deletes.
+- **Server and web:** the manual sweep, `GET /schedule`, stats, MCP `get_calendar`, the unscheduled banner.
+
+A missed reader would show a marker as a tile, count it as time, or sweep or re-key it.
+
+**Chosen: a separate table `NotHereSlot`**:
+- `id`;
+- `userId` → `User`;
+- `taskId` → `Task` or `habitId` → `Habit` (exactly one set; both cascade on delete);
+- `startsAt`, `endsAt` (the removed tile's range);
+- `createdAt`.
+
+Only assemble reads it, through one optional repository on `SchedulingRepositories` (absent means no markers). Only the DELETE route and Undo write it. Every existing reader of block rows stays untouched. The owner was told "one new database field"; this small table is the equivalent with the smaller blast radius. The migration is additive: `20261201000000_not_here_slots`.
+
+## Semantics
+
+**What is remembered.** The removed tile's time range, for its task or habit only.
+
+**Task.** The task's pieces may not overlap the remembered range. Its windows have the range cut out in assemble, before the notBefore and edge-day clipping, so the dated edge fallback sees the cut too.
+- Other tasks and habits may use that time. A marker is not busy time.
+- If the cut makes a dated task impossible to place, it shows as unscheduled like any other shortage.
+- With "Fill short gaps" on, the same cut windows are used.
+
+**Habit.** "Skips that day": the eligible day containing the occurrence is taken out of that habit's allowed and preferred windows.
+- The week may place the occurrence on another eligible day with room.
+- If there is none, the week's target shrinks with its capacity, so no "missed" warning is raised for a day the user skipped.
+- The skipped occurrence does not count as happened.
+
+**Hand-placed (pinned) future task block.** Same as an auto tile: it is removed and its slot remembered. Its time then goes elsewhere.
+
+**Started blocks.** A future Started block is "running" and cannot be deleted (part 1). Markers still apply to a held task: they restrict where its later time may go.
+
+**How long a marker lives.**
+- A task marker has no effect once its range is past; a habit marker, once its day is past (`expandHabit` emits no windows for past days).
+- Markers that ended more than a day ago are deleted whenever a new marker is created for the user.
+- There are at most 200 live markers per user; the oldest are dropped first.
+
+**Repeated ×.** × on the replacement tile adds another marker. The task then avoids both ranges.
+
+**Undo.** Removes the marker and re-plans at once. The toast promises only "put back in the plan". The engine is deterministic, so with nothing else changed the time usually returns to the same slot, but that is not guaranteed.
+
+## Routes
+
+**`DELETE /schedule/:id`** on a task or habit block that starts after now (never Started):
+- The row and its Google event are removed as today (`removeBlockAndEvent`, pending deletes as built).
+- A `NotHereSlot` is recorded after the row delete.
+- The usual after-mutation replan runs at once (today a future delete does not replan).
+- The answer is **200 `{ notHere: { id } }`**.
+- Past blocks (remove from record) and app events are unchanged. Running Started blocks are still refused.
+
+**`DELETE /schedule/not-here/:id`** (Undo): removes the marker, announces `data.changed [schedule]` and re-plans. 204; 404 for an unknown or another user's marker. The path is under `/schedule`, so it is already proxied by Vite and Caddy.
+
+**MCP:** no tool. No delete-block tool exists, and none is added.
+
+## Web
+
+- × on a future task or habit tile: no confirmation. The tile is removed optimistically, and the toast says **"Moved elsewhere"** with an **Undo** button (shown for 8 s).
+- The detail card's action for a future block is **"Not here"**.
+- The tile's × is labelled "Not here — plan this elsewhere".
+- **Tile action matrix:**
+  - running: Stop, no ×;
+  - past task block: "Remove from record", with confirmation;
+  - past habit block: deleted at once;
+  - future task or habit block: "Not here" + Undo;
+  - app event: Delete (unchanged).
+
+## Zero-churn and safety
+
+- An idle replan after a "not here" writes nothing: the cut windows are the same on every replan.
+- With no markers, assemble's output is byte-identical to `fb9b416`. Proven over generated inputs against a build of main's core.

@@ -26,6 +26,8 @@ export { createInviteCodeRepository } from './repositories/invite-code-repositor
 export type { InviteCodeRepository, CreateInviteCodeInput } from './repositories/invite-code-repository.js';
 export { createPendingGoogleDeleteRepository } from './repositories/pending-google-delete-repository.js';
 export type { PendingGoogleDeleteRepository, PendingDeleteRef, EnqueueOptions } from './repositories/pending-google-delete-repository.js';
+export { createNotHereSlotRepository, NOT_HERE_GRACE_MS } from './repositories/not-here-slot-repository.js';
+export type { NotHereSlotRepository, CreateNotHereSlotInput } from './repositories/not-here-slot-repository.js';
 export { createOAuthRepository } from './repositories/oauth-repository.js';
 export type { OAuthRepository, TokenInput, RedeemResult, RotateResult } from './repositories/oauth-repository.js';
 
@@ -42,6 +44,7 @@ export type {
   ScheduledBlock,
   CalendarSyncState,
   PendingGoogleDelete,
+  NotHereSlot,
   InviteCode,
   OAuthGrant,
   OAuthAuthCode,

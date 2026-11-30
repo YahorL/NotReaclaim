@@ -50,6 +50,7 @@ model User {
   oauthGrants         OAuthGrant[]
   oauthAuthCodes      OAuthAuthCode[]
   pendingGoogleDeletes PendingGoogleDelete[]
+  notHereSlots         NotHereSlot[]
 }
 
 model Settings {
@@ -131,6 +132,7 @@ model Task {
   user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   category        Category?        @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   scheduledBlocks ScheduledBlock[]
+  notHereSlots    NotHereSlot[]
   subtasks        Subtask[]
 }
 
@@ -179,6 +181,7 @@ model Habit {
 
   user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   scheduledBlocks ScheduledBlock[]
+  notHereSlots    NotHereSlot[]
 }
 
 model ScheduledBlock {
@@ -235,6 +238,25 @@ model PendingGoogleDelete {
 
   @@unique([userId, googleCalendarId, googleEventId])
   @@index([userId, createdAt])
+}
+
+/// "Not here" (2026-12-01): a future tile the user removed with ×. Its task's pieces may not overlap
+/// the range again; for a habit, that occurrence's eligible day is skipped. Read only by planning
+/// (core assemble); never a tile. Exactly one of taskId / habitId is set.
+model NotHereSlot {
+  id        String   @id @default(uuid())
+  userId    String
+  taskId    String?
+  habitId   String?
+  startsAt  DateTime @db.Timestamptz
+  endsAt    DateTime @db.Timestamptz
+  createdAt DateTime @default(now()) @db.Timestamptz
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task  Task?  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  habit Habit? @relation(fields: [habitId], references: [id], onDelete: Cascade)
+
+  @@index([userId, endsAt])
 }
 
 model InviteCode {
