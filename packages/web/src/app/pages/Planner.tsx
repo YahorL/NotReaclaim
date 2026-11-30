@@ -4,7 +4,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { DndContext, DragOverlay, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from '@dnd-kit/core';
 import type { CalendarEvent, ScheduledBlock, Task } from '../../api/types';
 import { ApiError } from '../../api/client';
-import { queryKeys, useScheduleQuery, useCalendarEventsQuery, useSchedulePreviewQuery, useReplanMutation, useUpdateScheduledBlockMutation, useDeleteScheduledBlockMutation, useDeleteCalendarEventMutation, useUpdateCalendarEventMutation, useCreateScheduledBlockMutation, useTasksQuery, useHabitsQuery, useCategoriesQuery, useUpdateTaskMutation, useDeleteTaskMutation, useSettingsQuery, useStopBlockMutation, usePendingPlannerWrites } from '../../api/queries';
+import { queryKeys, useScheduleQuery, useCalendarEventsQuery, useSchedulePreviewQuery, useReplanMutation, useUpdateScheduledBlockMutation, useDeleteScheduledBlockMutation, useDeleteCalendarEventMutation, useUpdateCalendarEventMutation, useCreateScheduledBlockMutation, useTasksQuery, useHabitsQuery, useCategoriesQuery, useUpdateTaskMutation, useDeleteTaskMutation, useSettingsQuery, useStopBlockMutation, usePendingPlannerWrites, useUndoNotHereMutation } from '../../api/queries';
+import { useToast } from '../shell/ToastProvider';
 import { dayColumns, daysThatFit, shiftDays, dayAnchor, rangeLabel, weekdayLabel } from '../planner/weekModel';
 import { toIso } from '../lib/time';
 import { isOverlayOpen } from '../lib/overlay';
@@ -49,6 +50,9 @@ const NO_BLOCKS: ScheduledBlock[] = [];
 const NO_EVENTS: CalendarEvent[] = [];
 
 const DRAWER_DESKTOP_CLASS = `${DESKTOP_DRAWER_SLOT} z-50`;
+
+/** How long the "Moved elsewhere — Undo" toast stays (long enough to reach its button). */
+export const NOT_HERE_TOAST_MS = 8000;
 
 export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   const nowMs = now();
@@ -110,6 +114,8 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   const replan = useReplanMutation();
   const updateBlock = useUpdateScheduledBlockMutation();
   const deleteBlock = useDeleteScheduledBlockMutation();
+  const undoNotHere = useUndoNotHereMutation();
+  const toast = useToast();
   const deleteEvent = useDeleteCalendarEventMutation();
   const updateEvent = useUpdateCalendarEventMutation();
   const updateTask = useUpdateTaskMutation();
@@ -267,7 +273,8 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       const endMs = Date.parse(b.endsAt);
       return { key: selectedKey, kind: cls.kind, source: null, title: b.title, startMs: Date.parse(b.startsAt), endMs,
         pinned: cls.pinned, started: b.startedAt != null, running: isRunningBlock(b, nowMs, trackingMode), taskId: b.taskId, event: null,
-        past: b.taskId != null && endMs <= nowMs };
+        past: b.taskId != null && endMs <= nowMs,
+        future: (b.taskId != null || b.habitId != null) && Date.parse(b.startsAt) > nowMs };
     }
     const ev = (calendar.data ?? []).find((x) => `e:${x.id}` === selectedKey);
     if (!ev) return null;
@@ -389,6 +396,14 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       removeOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setRemoveBlockId(id);
       return 'asked';
+    }
+    if (b && (b.taskId != null || b.habitId != null) && Date.parse(b.startsAt) > nowMs) {
+      // "Not here" (2026-12-01): no confirmation — the server remembers the slot (under the block's
+      // id) and plans the time elsewhere; Undo forgets it and re-plans.
+      deleteBlock.mutate(id, {
+        onSuccess: () => toast.show('Moved elsewhere', { durationMs: NOT_HERE_TOAST_MS, action: { label: 'Undo', onClick: () => undoNotHere.mutate(id) } }),
+      });
+      return 'deleted';
     }
     deleteBlock.mutate(id);
     return 'deleted';

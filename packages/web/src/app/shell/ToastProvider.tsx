@@ -12,6 +12,8 @@ export interface ToastOptions {
   icon?: ToastIcon;
   /** How long it stays (default TOAST_MS). Longer messages (warnings) ask for more. */
   durationMs?: number;
+  /** One button in the toast (e.g. Undo): pressing it runs `onClick` and dismisses the toast. */
+  action?: { label: string; onClick: () => void };
 }
 
 export interface ToastApi {
@@ -33,7 +35,7 @@ export function useToast(): ToastApi {
   return useContext(ToastContext);
 }
 
-interface Current { key: number; text: string; icon: ToastIcon | null; durationMs: number }
+interface Current { key: number; text: string; icon: ToastIcon | null; durationMs: number; action: ToastOptions['action'] | null }
 
 /**
  * Shell-level toast: one at a time (newest replaces), auto-cleared after 2.4s, in an
@@ -50,7 +52,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     if (timer.current) clearTimeout(timer.current);
     seq.current += 1;
     const durationMs = opts?.durationMs ?? TOAST_MS;
-    setCurrent({ key: seq.current, text, icon: opts?.icon ?? null, durationMs });
+    setCurrent({ key: seq.current, text, icon: opts?.icon ?? null, durationMs, action: opts?.action ?? null });
     timer.current = setTimeout(() => { timer.current = null; setCurrent(null); }, durationMs);
   }, []);
 
@@ -76,6 +78,21 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     >
       {Icon && <Icon size={15} />}
       {current.text}
+      {current.action && (
+        <button
+          type="button"
+          // The region is pointer-events-none (it must never block the page); the button opts back in.
+          className="pointer-events-auto ml-2 rounded-pill px-2 py-0.5 font-medium text-accent underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          onClick={() => {
+            const run = current.action!.onClick;
+            if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+            setCurrent(null);
+            run();
+          }}
+        >
+          {current.action.label}
+        </button>
+      )}
     </span>
   );
 

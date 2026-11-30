@@ -565,6 +565,8 @@ export function WeekGrid(props: WeekGridProps) {
                         // no × (Stop keeps the time worked).
                         onUnpin={it.pinned && !it.started ? () => onCommit(blockId, { pinned: false }) : undefined}
                         onDelete={onDeleteBlock && !runningKeys?.has(it.key) ? () => onDeleteBlock(blockId) : undefined}
+                        // "Not here" (2026-12-01): × on a tile still to come plans its time elsewhere.
+                        deleteLabel={it.startMs > nowMs ? 'Not here — plan this elsewhere' : 'Delete block'}
                         onClick={(keyboard) => activate(it, keyboard)}
                         blockKey={it.key}
                         selected={selectedKey === it.key}

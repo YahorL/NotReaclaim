@@ -45,6 +45,11 @@ describe('BlockDetailCard', () => {
     expect(screen.queryByTestId('detail-unpin')).toBeNull();
   });
 
+  it('a FUTURE task or habit block: "Not here" (2026-12-01)', () => {
+    renderCard({ future: true });
+    expect(screen.getByTestId('detail-delete')).toHaveTextContent('Not here');
+  });
+
   it('pinned task: "Task · Pinned" and Unpin instead of Delete', () => {
     const p = renderCard({ pinned: true });
     expect(screen.getByTestId('detail-chip')).toHaveTextContent('Task · Pinned');

@@ -249,6 +249,12 @@ describe('WeekGrid', () => {
     expect(screen.getAllByRole('button', { name: /delete block/i, hidden: true })).toHaveLength(1);
   });
 
+  it('a FUTURE task tile\'s × is labelled "Not here"; a past one keeps "Delete block" (2026-12-01)', () => {
+    renderGrid({ events: [], onDeleteBlock: vi.fn(), blocks: [block(), block({ id: 'b2', startsAt: '2026-01-08T13:00:00.000Z', endsAt: '2026-01-08T14:00:00.000Z' })] });
+    expect(screen.getAllByRole('button', { name: /not here/i, hidden: true })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /delete block/i, hidden: true })).toHaveLength(1);
+  });
+
   it('delete on a task block calls onDeleteBlock with the block id', () => {
     const onDeleteBlock = vi.fn();
     renderGrid({ onDeleteBlock });

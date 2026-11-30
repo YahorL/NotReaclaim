@@ -21,7 +21,25 @@ function renderToasts() {
   );
 }
 
+function ActionTrigger({ onUndo }: { onUndo: () => void }) {
+  const { show } = useToast();
+  return <button type="button" onClick={() => show('Moved elsewhere', { action: { label: 'Undo', onClick: onUndo }, durationMs: 8000 })}>trigger</button>;
+}
+
 describe('ToastProvider', () => {
+  it('a toast with an action shows a real button; pressing it runs the action and dismisses the toast', () => {
+    vi.useFakeTimers();
+    const onUndo = vi.fn();
+    render(<ToastProvider><ActionTrigger onUndo={onUndo} /></ToastProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'trigger' }));
+    const toast = screen.getByTestId('toast');
+    expect(toast).toHaveTextContent('Moved elsewhere');
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(onUndo).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('toast')).toBeNull();
+  });
+
+
   it('always mounts an empty polite live region', () => {
     renderToasts();
     const region = screen.getByTestId('toast-region');

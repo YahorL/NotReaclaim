@@ -19,6 +19,8 @@ export interface BlockDetail {
   running: boolean;
   /** A task block that has ended: its Delete removes it from the record (decision 2026-11-30). */
   past?: boolean;
+  /** A task block or habit occurrence still to come: its Delete is "Not here" (2026-12-01). */
+  future?: boolean;
   taskId: string | null;
   event: CalendarEvent | null;
 }
@@ -80,7 +82,7 @@ export function BlockDetailCard({
       : detail.pinned && !detail.started && onUnpin
         ? { label: 'Unpin', testId: 'detail-unpin', icon: <Icons.pin size={14} />, run: onUnpin, danger: false }
         : onDelete
-          ? { label: detail.past ? 'Remove from record' : 'Delete', testId: 'detail-delete', icon: <Icons.close size={14} />, run: onDelete, danger: true }
+          ? { label: detail.past ? 'Remove from record' : detail.future ? 'Not here' : 'Delete', testId: 'detail-delete', icon: <Icons.close size={14} />, run: onDelete, danger: true }
           : null;
   const bucket = task ? priorityToBucket(task.priority) : null;
   const spent = task?.spentMs ?? 0;

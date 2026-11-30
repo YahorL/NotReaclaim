@@ -4,6 +4,7 @@ import { focusManager } from '@tanstack/react-query';
 import type { ScheduledBlock, CalendarEvent, SchedulePreview, Task, Category, Habit } from '../../api/types';
 import { renderWithProviders, fakeApiClient } from '../../test/fakes';
 import { Planner, REPLAN_MIN_SPIN_MS } from './Planner';
+import { ToastProvider } from '../shell/ToastProvider';
 import { ApiError } from '../../api/client';
 import { installMatchMedia, type FakeMatchMedia } from '../../test/matchMedia';
 
@@ -465,11 +466,27 @@ describe('Planner block selection', () => {
       await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('b1'));
     });
 
-    it('a future block is still deleted at once, with no confirmation', async () => {
+    it('a FUTURE block: × means "Not here" — no confirmation, removed, toast "Moved elsewhere" with Undo (2026-12-01)', async () => {
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      const undoNotHere = vi.fn(async () => undefined);
+      renderWithProviders(<ToastProvider><Planner now={() => NOW} /></ToastProvider>, { api: makeApi({ deleteScheduledBlock, undoNotHere }) });
+      await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
+      fireEvent.click(within(tileOf('Write spec')!).getByRole('button', { name: /not here/i, hidden: true }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('b1'));
+      const toast = await screen.findByTestId('toast');
+      expect(toast).toHaveTextContent('Moved elsewhere');
+      fireEvent.click(within(toast).getByRole('button', { name: 'Undo' }));
+      await waitFor(() => expect(undoNotHere).toHaveBeenCalledWith('b1'));
+    });
+
+    it('the card of a FUTURE block offers "Not here"', async () => {
       const deleteScheduledBlock = vi.fn(async () => undefined);
       renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ deleteScheduledBlock }) });
       await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
-      fireEvent.click(within(tileOf('Write spec')!).getByRole('button', { name: /delete block/i, hidden: true }));
+      tap(tileOf('Write spec'));
+      expect(screen.getByTestId('detail-delete')).toHaveTextContent('Not here');
+      fireEvent.click(screen.getByTestId('detail-delete'));
       expect(screen.queryByRole('alertdialog')).toBeNull();
       await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('b1'));
     });

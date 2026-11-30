@@ -38,6 +38,8 @@ export interface ApiClient {
   getSchedule(from?: string, to?: string): Promise<ScheduledBlock[]>;
   updateScheduledBlock(id: string, patch: UpdateScheduledBlockInput): Promise<ScheduledBlock | RemovedBlock>;
   deleteScheduledBlock(id: string): Promise<void>;
+  /** Undo of "not here" (DELETE /schedule/not-here/:id): `id` is the removed block's id. */
+  undoNotHere(id: string): Promise<void>;
   getCalendarEvents(from?: string, to?: string): Promise<CalendarEvent[]>;
   updateCalendarEvent(id: string, patch: UpdateCalendarEventInput): Promise<CalendarEvent>;
   deleteCalendarEvent(id: string): Promise<void>;
@@ -118,6 +120,7 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
     getSchedule: (from, to) => request('GET', `/schedule${rangeQuery(from, to)}`),
     updateScheduledBlock: (id, patch) => request('PATCH', `/schedule/${id}`, patch),
     deleteScheduledBlock: (id) => request('DELETE', `/schedule/${id}`),
+    undoNotHere: (id) => request('DELETE', `/schedule/not-here/${id}`),
     getCalendarEvents: (from, to) => request('GET', `/calendar/events${rangeQuery(from, to)}`),
     getSchedulePreview: () => request('GET', '/schedule/preview'),
     replan: () => request('POST', '/schedule/replan'),

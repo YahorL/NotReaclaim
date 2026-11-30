@@ -407,6 +407,11 @@ export function useDeleteScheduledBlockMutation() {
   ));
 }
 
+// Undo of "not here": the server forgets the slot and re-plans (schedule.updated refreshes too).
+export function useUndoNotHereMutation() {
+  return useApiMutation((api, id: string) => api.undoNotHere(id), [queryKeys.scheduleRoot]);
+}
+
 // Optimistic: patch every cached calendar-event LIST so a dragged event stays where it
 // was dropped while the PATCH is in flight (same shape as the block-move mutation).
 // Moving an event changes the busy map, so the server re-plans around it.
