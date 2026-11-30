@@ -110,6 +110,24 @@ export async function mirrorAppEventEdit(
 }
 
 /**
+ * A delete the routes did not even try: Google is marked unreachable for the user
+ * (google-reachability.ts, set by a replan that could not use it, cleared by one that could). The
+ * event is recorded as a pending delete at once (pending-deletes.ts) instead of waiting up to a
+ * token refresh and a 15 s timeout per delete during an outage (review 2026-11-30). Never logged.
+ */
+export class GoogleSkippedWhileUnreachable extends Error {
+  constructor() {
+    super('Google is marked unreachable for this user: the call was not made');
+    this.name = 'GoogleSkippedWhileUnreachable';
+  }
+}
+
+type MaybeReachability = Partial<Pick<AppDeps, 'googleReachability'>>;
+function markedUnreachable(deps: MaybeReachability, userId: string): boolean {
+  return deps.googleReachability?.unreachableSince(userId) != null;
+}
+
+/**
  * Best-effort removal of a row's mirrored Google event. A row without BOTH Google ids (or no
  * row at all) returns at once — it never even looks up an access token. Resolves true when there
  * is nothing left in Google for it (no ids, removed, or 404/410); false → the caller records a
@@ -117,7 +135,7 @@ export async function mirrorAppEventEdit(
  */
 export async function removeMirroredEvent(
   app: FastifyInstance,
-  deps: Pick<AppDeps, 'google' | 'now'>,
+  deps: Pick<AppDeps, 'google' | 'now'> & MaybeReachability,
   userId: string,
   row: { googleEventId: string | null; googleCalendarId: string | null } | null | undefined,
   onFailure: { fields: Record<string, unknown>; message: string },
@@ -125,6 +143,7 @@ export async function removeMirroredEvent(
   const googleEventId = row?.googleEventId;
   const googleCalendarId = row?.googleCalendarId;
   if (!googleEventId || !googleCalendarId) return true;
+  if (markedUnreachable(deps, userId)) return false; // recorded by the caller, no call (see GoogleSkippedWhileUnreachable)
   return bestEffortGoogleWrite(
     app, deps, userId, onFailure,
     (accessToken) => deleteTolerantly(deps, accessToken, googleCalendarId, googleEventId),
@@ -149,9 +168,12 @@ async function deleteTolerantly(deps: Pick<AppDeps, 'google'>, accessToken: stri
 export type PrefetchedToken = { accessToken: string } | { error: unknown };
 
 export async function prefetchAccessToken(
-  deps: Pick<AppDeps, 'google' | 'now'>,
+  deps: Pick<AppDeps, 'google' | 'now'> & MaybeReachability,
   userId: string,
 ): Promise<PrefetchedToken> {
+  // Every caller removes events: while Google is marked unreachable none is tried (no token
+  // lookup either); each one is recorded as a pending delete instead.
+  if (markedUnreachable(deps, userId)) return { error: new GoogleSkippedWhileUnreachable() };
   try {
     return { accessToken: await deps.google.tokens.getAccessToken(userId, deps.now()) };
   } catch (error) {
@@ -184,7 +206,7 @@ export async function removeMirroredEventWithToken(
     await deleteTolerantly(deps, token.accessToken, googleCalendarId, googleEventId);
     return true;
   } catch (err) {
-    app.log.warn({ err, ...onFailure.fields }, onFailure.message);
+    if (!(err instanceof GoogleSkippedWhileUnreachable)) app.log.warn({ err, ...onFailure.fields }, onFailure.message);
     return false;
   }
 }

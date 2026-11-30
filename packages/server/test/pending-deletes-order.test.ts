@@ -201,4 +201,40 @@ describe('every site records a pending delete only AFTER its row delete committe
     expect(pending.ids()).toEqual([]);
     expect(warn.mock.calls.some(([, m]) => m === 'google: pending event deletes not recorded')).toBe(true);
   });
+
+  it.each(sites.map((s) => [s.name, s] as const))('%s: while Google is marked unreachable for the user, no token lookup and no Google call — recorded at once, no warn line', async (_n, site) => {
+    let lookups = 0;
+    let calls = 0;
+    const { h, send } = harness({
+      ...site,
+      opts: {
+        ...site.opts,
+        googleReachability: { unreachableSince: () => Date.parse('2026-01-04T23:00:00.000Z') },
+        getAccessToken: async () => { lookups += 1; return 'access-1'; },
+        deleteEvent: async () => { calls += 1; },
+      },
+    });
+    await h.app.ready();
+    const warn = vi.spyOn(h.app.log, 'warn');
+    const res = await send();
+    expect(res.statusCode).toBeLessThan(300);
+    expect(await site.rowExists(h)).toBe(false);
+    expect({ lookups, calls }).toEqual({ lookups: 0, calls: 0 });
+    expect(h.pendingDeletes.ids()).toEqual(site.recorded);
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('Google answering normally (not marked unreachable): the route still calls it and records nothing', () => {
+  it.each(sites.map((s) => [s.name, s] as const))('%s', async (_n, site) => {
+    let calls = 0;
+    const { h, send } = harness({
+      ...site,
+      opts: { ...site.opts, googleReachability: { unreachableSince: () => null }, deleteEvent: async () => { calls += 1; } },
+    });
+    const res = await send();
+    expect(res.statusCode).toBeLessThan(300);
+    expect(calls).toBeGreaterThan(0);
+    expect(h.pendingDeletes.ids()).toEqual([]);
+  });
 });
