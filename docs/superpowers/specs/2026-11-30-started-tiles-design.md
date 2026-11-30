@@ -91,7 +91,9 @@ The count is the number of un-pinned Started blocks still running or ahead. The 
 - **Pause after an explicit Stop:** not built. It needs a stop marker.
 - **The legacy un-pinned flag stays on old rows.** It is harmless, since planning ignores it for Started rows.
 
-## 5. Part 2 (next batch, not built): "not here"
+## 5. Part 2: "not here" — built 2026-12-01, see `2026-12-01-not-here-design.md`
+
+(As built it uses a small `NotHereSlot` table instead of keeping the block row as a marker; the outline below is the original idea.)
 
 - **Future planned tiles:** × removes the tile and its Google event, and the app remembers the slot. The block is kept as an invisible marker until its end, using one new nullable column.
 - **Effect:** the task's time is planned elsewhere, never back in that slot. A habit occurrence skips that day (the day counts as used). An Undo toast clears the marker.

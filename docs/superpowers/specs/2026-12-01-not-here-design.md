@@ -1,6 +1,6 @@
 # "Not here": × on a future tile — design
 
-**Status:** being built on `feat/not-here` (base `fb9b416`). This is part 2 of the Started-tiles design (`2026-11-30-started-tiles-design.md` §5).
+**Status:** built on `feat/not-here` (base `fb9b416`). This is part 2 of the Started-tiles design (`2026-11-30-started-tiles-design.md` §5).
 
 ## Owner decision (2026-11-30)
 
@@ -56,18 +56,20 @@ Only assemble reads it, through one optional repository on `SchedulingRepositori
 
 **`DELETE /schedule/:id`** on a task or habit block that starts after now (never Started):
 - The row and its Google event are removed as today (`removeBlockAndEvent`, pending deletes as built).
-- A `NotHereSlot` is recorded after the row delete.
-- The usual after-mutation replan runs at once (today a future delete does not replan).
-- The answer is **200 `{ notHere: { id } }`**.
-- Past blocks (remove from record) and app events are unchanged. Running Started blocks are still refused.
+- A `NotHereSlot` is recorded after the row delete, in the same locked section. The marker takes the removed block's id, so the client undoes it by the id it already knows.
+- The usual after-mutation replan runs at once (before, a future delete did not replan).
+- The answer stays **204**. A first draft answered 200 with the marker id; giving the marker the block's id kept the route's contract and every existing test of its mechanics.
+- Unchanged: past blocks (remove from record), habit occurrences that have begun (204, nothing remembered), and app events. Running Started blocks are still refused.
 
-**`DELETE /schedule/not-here/:id`** (Undo): removes the marker, announces `data.changed [schedule]` and re-plans. 204; 404 for an unknown or another user's marker. The path is under `/schedule`, so it is already proxied by Vite and Caddy.
+**`DELETE /schedule/not-here/:id`** (Undo; `id` = the removed block's id): removes the marker under the user lock, announces `data.changed [schedule]` and re-plans. 204; 404 for an unknown or another user's marker. The path is under `/schedule`, so it is already proxied by Vite and Caddy.
+
+Planning reads the markers everywhere it plans: `planLocally`, Google `reconcile` and deferred planning (`holdingRepos` spreads the repositories), and `/schedule/preview` (the route passes `deps.repos`).
 
 **MCP:** no tool. No delete-block tool exists, and none is added.
 
 ## Web
 
-- × on a future task or habit tile: no confirmation. The tile is removed optimistically, and the toast says **"Moved elsewhere"** with an **Undo** button (shown for 8 s).
+- × on a future task or habit tile: no confirmation. The tile is removed optimistically; once the delete succeeds, the toast says **"Moved elsewhere"** with an **Undo** button (shown for 8 s; toasts gained an optional action button).
 - The detail card's action for a future block is **"Not here"**.
 - The tile's × is labelled "Not here — plan this elsewhere".
 - **Tile action matrix:**
@@ -80,4 +82,12 @@ Only assemble reads it, through one optional repository on `SchedulingRepositori
 ## Zero-churn and safety
 
 - An idle replan after a "not here" writes nothing: the cut windows are the same on every replan.
-- With no markers, assemble's output is byte-identical to `fb9b416`. Proven over generated inputs against a build of main's core.
+- With no markers, assemble's output is byte-identical to `fb9b416`. Proven over 2000 generated inputs (random tasks, habits, blocks; both tracking modes; "Fill short gaps" on and off; three time zones): 0 differences between a build of main's core and this core, with the repository absent and with an empty marker list. The same harness with one real marker reports 1462 differences, so it does detect a change.
+- Tested end to end: through `planLocally` (× then Undo), through `reconcile` (an idle poll after a marker writes nothing), and in core.
+
+## Known limits
+
+- **Undo is offered only in the 8-second toast.** After that a marker can be undone only by waiting for it to expire, or by deleting and re-creating the task or habit. A "show skipped slots" view would be a follow-up.
+- **A toast with a button disappears on its own.** Keyboard users must reach it within 8 s (it is the last thing announced).
+- **The client clock decides which × a tile shows** (past vs future). Near the boundary the server decides from its own clock; the outcome is still correct, only the toast differs.
+- **No MCP tool** exposes "not here".
