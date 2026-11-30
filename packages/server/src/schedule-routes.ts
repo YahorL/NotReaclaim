@@ -306,6 +306,31 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
    * re-plans. 404 for an unknown marker or another user's. The time usually comes back to the same
    * slot (the plan is deterministic), but nothing promises it.
    */
+  /**
+   * Skipped slots (2026-12-02): the user's "not here" markers whose slot is still ahead, with the
+   * task's or habit's title, soonest first — Undo after the toast has gone. Planning also reads
+   * markers that ended under a day ago (a habit's skipped day); the list leaves those out.
+   */
+  app.get('/schedule/not-here', guard, async (request) => {
+    const { userId } = request;
+    const now = deps.now();
+    const [markers, tasks, habits] = await Promise.all([
+      deps.repos.notHere.listLive(userId, new Date(now)),
+      deps.repos.tasks.listByUser(userId),
+      deps.repos.habits.listByUser(userId),
+    ]);
+    const titles = new Map<string, string>([...tasks, ...habits].map((x) => [x.id, x.title]));
+    return markers
+      .filter((m) => m.endsAt.getTime() > now)
+      .flatMap((m) => {
+        const title = titles.get(m.taskId ?? m.habitId ?? '');
+        return title === undefined ? [] : [{
+          id: m.id, taskId: m.taskId, habitId: m.habitId, title, startsAt: m.startsAt, endsAt: m.endsAt, createdAt: m.createdAt,
+        }];
+      })
+      .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime() || a.id.localeCompare(b.id));
+  });
+
   app.delete('/schedule/not-here/:id', guard, async (request, reply) => {
     const { id } = idParamSchema.parse(request.params);
     const { userId } = request;
