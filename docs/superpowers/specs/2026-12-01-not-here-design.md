@@ -43,6 +43,20 @@ Only assemble reads it, through one optional repository on `SchedulingRepositori
 
 **Started blocks.** A future Started block is "running" and cannot be deleted (part 1). Markers still apply to a held task: they restrict where its later time may go.
 
+**× on a piece of a held task** (a Started piece of the task is running; review 2026-11-30).
+- A held task plans no more than its pieces already planned ahead. Without a fix, the removed hour waited for the Started piece to end and the toast was wrong.
+- **Rule:** a marker stays in the held budget while it is still ahead and no row of the task was created at or after it. The replan that re-places the time creates that row, so from then on the row carries the time and the marker no longer counts.
+- **Why this is correct:**
+  - Right after ×: budget = rows + removed piece = the budget before.
+  - Once replaced: rows alone.
+  - Two quick × count both.
+  - × on the replacement counts only the newer marker.
+  - If no room is found, the marker keeps counting, so the hour stays reported unscheduled.
+  - It is bounded by `remaining`, so time freed by a late Start still waits for the block to end (tested).
+- **Residual:** a replacement placed only in part (one of two pieces fits) stops the marker counting, so the unplaced part waits for the hold to end.
+
+**Keys.** The marker keeps the removed piece's engine key (`NotHereSlot.engineKey`). That index stays reserved (`skipChunkIndexes`), so the task's other pieces are never renumbered into it. Before this, an untouched later piece was deleted and re-created in the same slot: one Google delete and one insert of an identical event. Tested in core and through `reconcile`: one insert for the moved hour, no write to the untouched piece.
+
 **How long a marker lives.**
 - A task marker has no effect once its range is past; a habit marker, once its day is past (`expandHabit` emits no windows for past days).
 - Markers that ended more than a day ago are deleted whenever a new marker is created for the user.
@@ -60,6 +74,7 @@ Only assemble reads it, through one optional repository on `SchedulingRepositori
 - The usual after-mutation replan runs at once (before, a future delete did not replan).
 - The answer stays **204**. A first draft answered 200 with the marker id; giving the marker the block's id kept the route's contract and every existing test of its mechanics.
 - Unchanged: past blocks (remove from record), habit occurrences that have begun (204, nothing remembered), and app events. Running Started blocks are still refused.
+- **If saving the marker fails** (the row is already gone): one warn line, and the delete still answers 204, announced and re-planned. Losing the marker only means the time may come back to that slot at the next replan (review 2026-11-30).
 
 **`DELETE /schedule/not-here/:id`** (Undo; `id` = the removed block's id): removes the marker under the user lock, announces `data.changed [schedule]` and re-plans. 204; 404 for an unknown or another user's marker. The path is under `/schedule`, so it is already proxied by Vite and Caddy.
 
@@ -85,7 +100,14 @@ Planning reads the markers everywhere it plans: `planLocally`, Google `reconcile
 - With no markers, assemble's output is byte-identical to `fb9b416`. Proven over 2000 generated inputs (random tasks, habits, blocks; both tracking modes; "Fill short gaps" on and off; three time zones): 0 differences between a build of main's core and this core, with the repository absent and with an empty marker list. The same harness with one real marker reports 1462 differences, so it does detect a change.
 - Tested end to end: through `planLocally` (× then Undo), through `reconcile` (an idle poll after a marker writes nothing), and in core.
 
+**A failed Undo** (404: no marker was saved or it was dropped; 500; no answer) shows a warning toast, "Couldn't put it back in the plan." (review 2026-11-30).
+
+**Database.** CHECK `not_here_slot_one_source` (exactly one of taskId / habitId) is raw SQL in the migration, like `scheduled_block_one_source`. Apart from it, `prisma migrate diff` matches the migration.
+
 ## Known limits
+
+- **Two × presses in quick succession give only one Undo** (the second toast replaces the first). The first marker can then be undone only by waiting for it to expire.
+- **A replacement placed only in part** stops the held budget from counting the rest (see "× on a piece of a held task").
 
 - **Undo is offered only in the 8-second toast.** After that a marker can be undone only by waiting for it to expire, or by deleting and re-creating the task or habit. A "show skipped slots" view would be a follow-up.
 - **A toast with a button disappears on its own.** Keyboard users must reach it within 8 s (it is the last thing announced).
