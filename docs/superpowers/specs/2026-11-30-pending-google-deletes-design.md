@@ -50,9 +50,9 @@ The server's `pending-deletes.ts` (`recordPendingDeletes`) and google's `recordP
 `drainPendingDeletes` (google `pending-deletes.ts`), in reconcile's **healthy** path, after drift and before the lock, where the in-memory memory was flushed:
 
 1. entries older than **30 days** (`PENDING_DELETE_MAX_AGE_MS`) are dropped, with one report;
-2. at most **25** (`PENDING_DELETE_DRAIN_PER_CYCLE`), oldest first:
+2. at most **25** (`PENDING_DELETE_DRAIN_PER_CYCLE`), fewest failed attempts first, then oldest (`listToTry`, head-of-line review 2026-11-30):
    - success, 404 or 410 → done;
-   - Google unusable (`isGoogleUnusable`: no answer, 401, 429, a usage limit, 5xx) or a non-Google error → stop; `attempts` + 1 on that entry; the rest wait;
+   - Google unusable (`isGoogleUnusable`: no answer, 401, 429, a usage limit, 5xx) or a non-Google error → `attempts` + 1 on that entry, kept. Is it the entry or Google? The next entry is tried: if it gets an answer, the failure was about that entry and the drain goes on; a second such failure IN A ROW stops the drain (Google), and the rest wait. A failed entry sinks behind the untried ones on later cycles, so one entry Google keeps failing on (a 5xx about that event, say) no longer holds everything behind it for 30 days;
    - any other 4xx → a definite refusal about that one event: dropped, reported.
 
 A failing store (a database error in the drain or in reconcile's recording) never fails the replan: that step is skipped for the cycle and reported once (`onPendingStoreError` → warn `google: pending event deletes skipped this cycle (store failed)`). Deferred replans (back-off, broken grant, Google unusable) never drain. Mutation-triggered replans drain too. At most **1,000** entries per user (`PENDING_DELETE_MAX_PER_USER`): beyond it the oldest are dropped, reported.
@@ -60,6 +60,10 @@ A failing store (a database error in the drain or in reconcile's recording) neve
 Every drop (age, bound, refusal) is ONE warn line `google: pending event deletes dropped unconfirmed` with `{ userId, reason, dropped, events: ['calendarId/eventId', …] }` (ids only; a speculative one is marked). Nothing is logged per cycle.
 
 This **replaces** the in-memory `unadoptedEvents` map (`rememberUnadoptedEvents`, `UNADOPTED_*`) and the "left behind" warn lines of `google-delete-loop.ts` / `owner-delete.ts` / `unadopted-events.ts`. The single-row route warn lines (`google write-back failed: … not removed remotely`) stay: they report the failed attempt itself.
+
+### Routes while Google is marked unreachable (review 2026-11-30)
+
+While step 1's reachability state marks Google unreachable for the user (`google-reachability.ts` `unreachableSince` ≠ null: set by a replan that could not use Google, cleared by one that could), the routes do not try the delete at all: no token lookup and no Google call (`prefetchAccessToken` answers `GoogleSkippedWhileUnreachable`, `removeMirroredEvent` returns early), no warn line — the event is recorded at once. This saves a token refresh and a 15 s timeout per delete during an outage. The mark is the reachability state, not only the 2-minute back-off window: it stays until a replan uses Google again, so a route right after Google came back records instead of deleting, and the replan that follows (or the next poll) drains it.
 
 ### The inbound sync guard
 
@@ -77,12 +81,18 @@ The drain uses the current token: an old account's events answer 404 → done (t
 
 No pending count was added (optional, no UI uses it).
 
+## Interactions with other batches (merged before this one, checked 2026-11-30)
+
+- **Started tiles.** `DELETE /schedule/:id` refuses a running/ahead Started block and unpin refuses a Started block before any delete: nothing is recorded. A past task block that the route removes from the record goes through `removeBlockAndEvent`: recorded after its delete, then the task is re-planned. Start's hand-overs (manual tracking, the press moment) and completion (targets by `isPinnedRow`, a legacy un-pinned Started piece included) remove short pieces through `endRunningPieces` → `removeBlockAndEvent`: recorded after their delete. The pinned pass creating an event for a legacy un-pinned Started row neither reads nor writes the list. (`server/test/pending-deletes-started.test.ts`; google `pending-deletes.test.ts` (e).)
+- **Churn clean-up (habits).** The first replan after deploy may sweep surplus habit occurrences. A MIRRORED one is swept Google first: when Google refuses for now, or cannot be used, the row is kept (and held while deferred) and retried by the next cycle — it is never a pending delete, because its row still exists. An UNSENT one swept while Google cannot be used is recorded as a speculative pending delete (`unadoptedLeft`). A definite refusal (4xx) of an unsent row's derived-id delete is reported as an orphan by apply and not recorded (step 1's rule). (google `pending-deletes.test.ts` (f).)
+- A past UNMIRRORED row removed from the record leaves any event a lost insert may have left (the derived-id clean-up only looks at rows ending after now) — unchanged from before.
+
 ## Tests
 
 - db: `pending-google-delete-repository.test.ts` (Postgres).
 - core: `planDeferred` tells its callback after the lock, awaits it, and tells nothing when the delete fails.
 - google: `pending-deletes.test.ts` — restart (fresh process deps over the same stores) after an outage with a mirrored block, a never-sent block whose insert landed and an app event moved in Google → everything gone, no read-only copy, steady state; an outage mid-drain; a broken grant then a reconnect; 30-day retention; the bound; 25 per cycle; re-link; never imported/pinned/adopted. `reconcile-unreachable.test.ts` keeps the earlier unadopted cases on the table; `sync.test.ts` the guard (incremental and full resync).
-- server: `pending-deletes-order.test.ts` — per site, both failure orders: the row delete fails → nothing recorded; at recording time the row is already gone, and a failed recording keeps the delete and the answer. `pending-deletes.test.ts` for the helpers.
+- server: `pending-deletes-order.test.ts` — per site: recorded when Google refuses for now; both failure orders; while marked unreachable no token lookup, no call, recorded at once; answering normally nothing recorded. Both failure orders: the row delete fails → nothing recorded; at recording time the row is already gone, and a failed recording keeps the delete and the answer. `pending-deletes.test.ts` for the helpers; `pending-deletes-started.test.ts` for Started tiles.
 
 Existing assertions changed on purpose: the owner-delete and unadopted-event "one warn line with the count left" cases now assert no warn line and the entries left recorded.
 
