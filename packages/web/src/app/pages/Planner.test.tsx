@@ -504,6 +504,26 @@ describe('Planner block selection', () => {
       expect(screen.getByTestId('toast')).toHaveAttribute('data-icon', 'warning');
     });
 
+    it('after the toast: × lands in "Skipped (n)" under the summary row, in settings.timezone, undoable from there (2026-12-02)', async () => {
+      const skipped = { id: 'b1', taskId: 't1', habitId: null, title: 'Write spec', startsAt: '2026-01-07T13:00:00.000Z', endsAt: '2026-01-07T14:00:00.000Z', createdAt: '2026-01-07T12:00:00.000Z' };
+      const getNotHere = vi.fn().mockResolvedValueOnce([]).mockResolvedValue([skipped]);
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      const undoNotHere = vi.fn(async () => undefined);
+      const getSettings = vi.fn(async () => ({ requireStartToTrack: false, timezone: 'America/New_York', dayStartMinute: 0 }));
+      const getSchedule = vi.fn(async () => blocks);
+      renderWithProviders(<ToastProvider><Planner now={() => NOW} /></ToastProvider>, { api: makeApi({ getSchedule, getNotHere, deleteScheduledBlock, undoNotHere, getSettings }) });
+      // Settings landed: the grid re-anchors in New York (its range starts at NY midnight, 05:00Z).
+      await waitFor(() => expect((getSchedule.mock.calls as unknown[][]).some((c) => c[0] === '2026-01-07T05:00:00.000Z')).toBe(true));
+      await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
+      expect(screen.queryByTestId('skipped-slots')).toBeNull(); // nothing skipped yet: no row
+      fireEvent.click(within(tileOf('Write spec')!).getByRole('button', { name: /not here/i, hidden: true }));
+      const toggle = await screen.findByRole('button', { name: 'Skipped (1)' });
+      expect(screen.getByTestId('planner-summary').nextElementSibling).toBe(screen.getByTestId('skipped-slots'));
+      fireEvent.click(toggle);
+      fireEvent.click(screen.getByRole('button', { name: 'Undo: Write spec, Wed, Jan 7 · 8:00 AM – 9:00 AM' }));
+      await waitFor(() => expect(undoNotHere).toHaveBeenCalledWith('b1'));
+    });
+
     it('the card of a FUTURE block offers "Not here"', async () => {
       const deleteScheduledBlock = vi.fn(async () => undefined);
       renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ deleteScheduledBlock }) });

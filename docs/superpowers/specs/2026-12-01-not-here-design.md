@@ -106,7 +106,7 @@ Planning reads the markers everywhere it plans: `planLocally`, Google `reconcile
 
 ## Known limits
 
-- **Two × presses in quick succession give only one Undo** (the second toast replaces the first). The first marker can then be undone only by waiting for it to expire.
+- ~~**Two × presses in quick succession give only one Undo**~~ (the second toast replaces the first). Closed by `2026-12-02-skipped-slots-design.md`: every skipped slot still ahead can be undone from the planner's "Skipped (n)" list.
 - **A replacement placed only in part** stops the held budget from counting the rest (see "× on a piece of a held task").
 
 - **Undo is offered only in the 8-second toast.** After that a marker can be undone only by waiting for it to expire, or by deleting and re-creating the task or habit. A "show skipped slots" view would be a follow-up.

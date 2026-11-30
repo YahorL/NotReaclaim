@@ -11,6 +11,7 @@ import { dayColumns, daysThatFit, shiftDays, dayAnchor, rangeLabel, weekdayLabel
 import { toIso } from '../lib/time';
 import { isOverlayOpen } from '../lib/overlay';
 import { useTimezone } from '../settings/useTimezone';
+import { SkippedSlots, SKIPPED_UNDO_FAILED_TEXT } from '../planner/SkippedSlots';
 import { useElementWidth } from '../planner/useElementWidth';
 import { useCompactWidth, usePointerCoarse } from '../lib/useMediaQuery';
 import { saveErrorText } from '../lib/saveError';
@@ -55,7 +56,7 @@ const DRAWER_DESKTOP_CLASS = `${DESKTOP_DRAWER_SLOT} z-50`;
 /** How long the "Moved elsewhere — Undo" toast stays (long enough to reach its button). */
 export const NOT_HERE_TOAST_MS = 8000;
 /** Said when Undo of "not here" fails (no marker, a server error, or no answer). */
-export const UNDO_FAILED_TEXT = "Couldn't put it back in the plan.";
+export const UNDO_FAILED_TEXT = SKIPPED_UNDO_FAILED_TEXT;
 
 export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   const nowMs = now();
@@ -484,6 +485,8 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
         />
         {!compact && <NextUpCard now={now} className={`w-[330px] shrink-0 ${rise(1)}`} />}
       </div>
+      {/* "Skipped (n)": the "not here" slots still ahead, each undoable after the toast has gone. */}
+      <SkippedSlots now={now} zone={zone} onEmptied={() => gridRef.current?.focus()} className={compact ? '' : '-mt-2'} />
       {replan.isError && <p className="-mt-2 shrink-0 px-1 text-[13px] text-danger">Re-plan failed. Try again.</p>}
       {/* Planned without Google (it could not be reached): the plan is saved here; say so calmly. */}
       {replan.isSuccess && replan.data?.googleDeferred && <GoogleUnreachableLine testId="replan-google-deferred" className="-mt-2 px-1" />}

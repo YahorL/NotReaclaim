@@ -2,12 +2,16 @@ import { useRef } from 'react';
 import { useMutation, useMutationState, useQuery, useQueryClient, type Mutation, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { useApi } from './ApiProvider';
 import { ApiError, type ApiClient } from './client';
-import type { CreateTaskInput, UpdateTaskInput, CreateHabitInput, UpdateHabitInput, SettingsInput, UpdateScheduledBlockInput, CreateCategoryInput, UpdateCategoryInput, CreateSubtaskInput, UpdateSubtaskInput, CreateCalendarEventInput, UpdateCalendarEventInput, CreateScheduledBlockInput, ScheduledBlock } from './types';
+import type { CreateTaskInput, UpdateTaskInput, CreateHabitInput, UpdateHabitInput, SettingsInput, UpdateScheduledBlockInput, CreateCategoryInput, UpdateCategoryInput, CreateSubtaskInput, UpdateSubtaskInput, CreateCalendarEventInput, UpdateCalendarEventInput, CreateScheduledBlockInput, ScheduledBlock, SkippedSlot } from './types';
 
 export const queryKeys = {
   scheduleRoot: ['schedule'] as const,
   schedule: (from?: string, to?: string) => ['schedule', { from, to }] as const,
   schedulePreview: () => ['schedule', 'preview'] as const,
+  /** Under the schedule root on purpose: every schedule event (× and Undo answer `data.changed
+   *  [schedule]`, a replan `schedule.updated`) refreshes the list with no resource of its own.
+   *  Cached as `{ slots }`, not an array — see `useSkippedSlotsQuery`. */
+  skippedSlots: () => ['schedule', 'notHere'] as const,
   calendarEventsRoot: ['calendarEvents'] as const,
   calendarEvents: (from?: string, to?: string) => ['calendarEvents', { from, to }] as const,
   tasksRoot: ['tasks'] as const,
@@ -377,6 +381,22 @@ export function useSchedulePreviewQuery() {
   });
 }
 
+/**
+ * The user's skipped ("not here") slots still ahead. Cached wrapped as `{ slots }`: every ARRAY
+ * under the schedule root is taken for a block list — optimistic block writes rewrite it and
+ * `writeBlockRow` adds rows to it — and an object is passed over, as the preview entry is.
+ */
+export function useSkippedSlotsQuery() {
+  const api = useApi();
+  const refetch = refetchUnlessWriting(useQueryClient(), queryKeys.scheduleRoot);
+  return useQuery({
+    queryKey: queryKeys.skippedSlots(),
+    queryFn: async (): Promise<{ slots: SkippedSlot[] }> => ({ slots: await api.getNotHere() }),
+    refetchOnWindowFocus: refetch,
+    refetchOnReconnect: refetch,
+  });
+}
+
 export function useReplanMutation() {
   return useApiMutation((api) => api.replan(), [queryKeys.scheduleRoot]);
 }
@@ -408,8 +428,10 @@ export function useDeleteScheduledBlockMutation() {
 }
 
 // Undo of "not here": the server forgets the slot and re-plans (schedule.updated refreshes too).
+// Refreshed on failure too: a 404 means the marker is gone (undone elsewhere, or its slot passed),
+// and the skipped-slots list must not keep offering it.
 export function useUndoNotHereMutation() {
-  return useApiMutation((api, id: string) => api.undoNotHere(id), [queryKeys.scheduleRoot]);
+  return useApiMutation((api, id: string) => api.undoNotHere(id), [queryKeys.scheduleRoot], undefined, undefined, [queryKeys.scheduleRoot]);
 }
 
 // Optimistic: patch every cached calendar-event LIST so a dragged event stays where it

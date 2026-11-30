@@ -138,6 +138,21 @@ export interface UnscheduledItem {
   remainingMs: number;        // work time that could not be placed
 }
 
+/**
+ * A "not here" marker whose slot is still ahead (GET /schedule/not-here), soonest first. Its id is
+ * the removed block's id; Undo is `DELETE /schedule/not-here/:id`.
+ */
+export interface SkippedSlot {
+  id: string;
+  taskId: string | null;
+  habitId: string | null;
+  /** The task's or habit's current title. */
+  title: string;
+  startsAt: string;           // ISO
+  endsAt: string;             // ISO
+  createdAt: string;          // ISO
+}
+
 export interface SchedulePreview {
   blocks: PreviewBlock[];
   unscheduled: UnscheduledItem[];

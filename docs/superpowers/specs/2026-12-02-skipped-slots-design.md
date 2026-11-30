@@ -1,6 +1,6 @@
 # Skipped slots: Undo "not here" later — design
 
-**Status:** being built on `feat/skipped-slots` (base `4b51073`). Owner pick (2026-12-01): Undo beyond the 8-second toast. It is a follow-up to `2026-12-01-not-here-design.md`.
+**Status:** built on `feat/skipped-slots` (base `4b51073`). Owner pick (2026-12-01): Undo beyond the 8-second toast. It is a follow-up to `2026-12-01-not-here-design.md`.
 
 There is no database change: `NotHereSlot` already holds the task or habit, the range, `createdAt` and `engineKey`.
 
@@ -17,7 +17,7 @@ There is no database change: `NotHereSlot` already holds the task or habit, the 
 - Planning keeps reading markers that ended under a day ago (a habit marker skips its whole day). The list shows only slots still ahead, because once a slot has passed, undoing it would only change "later that day" for a habit. The list and planning therefore differ for at most a day, deliberately.
 - **Route ordering:** a static path under `/schedule`, next to the Undo route `DELETE /schedule/not-here/:id`. There is no `GET /schedule/:id`, so nothing shadows it. No Vite or Caddy change is needed (the `/schedule` prefix is already proxied).
 
-**Events:** no new resource. × answers `data.changed [schedule, tasks]` and Undo answers `data.changed [schedule]`; the replan emits `schedule.updated`. The web's list query lives under the schedule root (`['schedule', 'notHere']`), so the existing 1:1 mapping refreshes it.
+**Events:** no new resource. × answers `data.changed [schedule, tasks]` and Undo answers `data.changed [schedule]`; the replan emits `schedule.updated`. The web's list query lives under the schedule root (`['schedule', 'notHere']`), so the existing 1:1 mapping refreshes it. It is cached as `{ slots }`, not a bare array: every array under the schedule root is taken for a block list (optimistic block writes rewrite it, `writeBlockRow` adds rows to it), and an object is passed over, as the preview entry is.
 
 **MCP:** nothing.
 
@@ -31,12 +31,13 @@ There is no database change: `NotHereSlot` already holds the task or habit, the 
 - **Opening it** shows a plain list, a disclosure rather than a floating popover: `aria-expanded` / `aria-controls`, Tab order as written, no focus trap needed.
 - **Each entry:**
   - the task or habit name;
-  - the skipped day and time in `settings.timezone` ("Mon, Dec 1 · 9:00 – 10:00 AM");
+  - the skipped day and time in `settings.timezone` ("Mon, Jan 5 · 9:00 AM – 10:00 AM"; a slot across midnight names the end's day too: "Mon, Jan 5 · 11:30 PM – Tue, Jan 6 · 12:30 AM");
   - an **Undo** button, with an accessible name that includes the name and the time.
 - **Above the list:** "Undo puts it back in the plan — it may land in the same slot if that time is still free."
 - **After Undo:**
-  - success: the entry disappears (optimistic, then the refetch) and a short toast says "Put back in the plan";
-  - failure: the warning toast "Couldn't put it back in the plan." (as for the toast's Undo), and the entry comes back.
+  - success: the entry disappears (optimistic, then the refetch) and a short toast says "Put back in the plan"; focus moves to the "Skipped (n)" button while entries remain; with none left the row goes and focus moves to the planner grid;
+  - failure: the warning toast "Couldn't put it back in the plan." (as for the toast's Undo), and the entry comes back. The list is refetched on failure too, so a 404 (already undone elsewhere, or passed) does not leave a dead entry; the toast's own Undo shares this. Two Undos in a row each hear their own answer.
+- **Closing:** the list starts closed again after it has emptied for good (not while an Undo is only pending).
 - **When a slot passes** while the page is open, its entry is hidden (filtered by the clock on render, with a re-render at the next end). The server stops listing it at the next refetch.
 - **The 8-second toast stays.** Two quick × presses: both are now undoable from the list, which closes that known limit.
 

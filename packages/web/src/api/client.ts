@@ -1,5 +1,5 @@
 import type {
-  Task, Habit, Settings, ScheduledBlock, RemovedBlock, SchedulePreview, ReconcileResult, CalendarEvent,
+  Task, Habit, Settings, ScheduledBlock, RemovedBlock, SchedulePreview, SkippedSlot, ReconcileResult, CalendarEvent,
   TaskStatus, CreateTaskInput, UpdateTaskInput, CreateHabitInput, UpdateHabitInput, SettingsInput,
   UpdateScheduledBlockInput, Category, CreateCategoryInput, UpdateCategoryInput,
   Subtask, CreateSubtaskInput, UpdateSubtaskInput,
@@ -40,6 +40,8 @@ export interface ApiClient {
   deleteScheduledBlock(id: string): Promise<void>;
   /** Undo of "not here" (DELETE /schedule/not-here/:id): `id` is the removed block's id. */
   undoNotHere(id: string): Promise<void>;
+  /** The user's skipped ("not here") slots still ahead, soonest first. */
+  getNotHere(): Promise<SkippedSlot[]>;
   getCalendarEvents(from?: string, to?: string): Promise<CalendarEvent[]>;
   updateCalendarEvent(id: string, patch: UpdateCalendarEventInput): Promise<CalendarEvent>;
   deleteCalendarEvent(id: string): Promise<void>;
@@ -121,6 +123,7 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
     updateScheduledBlock: (id, patch) => request('PATCH', `/schedule/${id}`, patch),
     deleteScheduledBlock: (id) => request('DELETE', `/schedule/${id}`),
     undoNotHere: (id) => request('DELETE', `/schedule/not-here/${id}`),
+    getNotHere: () => request('GET', '/schedule/not-here'),
     getCalendarEvents: (from, to) => request('GET', `/calendar/events${rangeQuery(from, to)}`),
     getSchedulePreview: () => request('GET', '/schedule/preview'),
     replan: () => request('POST', '/schedule/replan'),

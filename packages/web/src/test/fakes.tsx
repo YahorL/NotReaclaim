@@ -52,6 +52,7 @@ export function fakeApiClient(overrides: Partial<ApiClient> = {}): ApiClient {
     updateScheduledBlock: notImplemented('updateScheduledBlock'),
     deleteScheduledBlock: notImplemented('deleteScheduledBlock'),
     undoNotHere: notImplemented('undoNotHere'),
+    getNotHere: notImplemented('getNotHere'),
     getCalendarEvents: notImplemented('getCalendarEvents'),
     updateCalendarEvent: notImplemented('updateCalendarEvent'),
     deleteCalendarEvent: notImplemented('deleteCalendarEvent'),
