@@ -53,4 +53,16 @@ describe('PendingGoogleDeleteRepository', () => {
     await repo.removeEvents(u.id, 'cal', ['other']);
     expect(await repo.listOldest(u.id, 10)).toEqual([]);
   });
+
+  it('listToTry: fewest failed attempts first, then oldest — an entry Google keeps failing sinks behind the others', async () => {
+    const u = await users.create({ email: 'pe@example.com' });
+    await repo.enqueue(u.id, [{ calendarId: 'cal', eventId: 'stuck' }], { now: at(0) });
+    await repo.enqueue(u.id, [{ calendarId: 'cal', eventId: 'later' }], { now: at(5) });
+    await repo.enqueue(u.id, [{ calendarId: 'cal', eventId: 'latest' }], { now: at(9) });
+    const [stuck] = await repo.listToTry(u.id, 1);
+    expect(stuck!.googleEventId).toBe('stuck');
+    await repo.recordAttempt(u.id, [stuck!.id]);
+    expect((await repo.listToTry(u.id, 10)).map((r) => r.googleEventId)).toEqual(['later', 'latest', 'stuck']);
+    expect((await repo.listToTry(u.id, 2)).map((r) => r.googleEventId)).toEqual(['later', 'latest']);
+  });
 });

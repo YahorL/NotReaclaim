@@ -241,22 +241,78 @@ describe('a broken grant, then a reconnect', () => {
 });
 
 describe('an outage in the middle of a drain', () => {
-  it('the first answer that Google cannot take more stops it; the rest stay (attempts counted on the one tried); the next healthy cycle finishes', async () => {
+  it('two answers in a row that Google cannot take more stop it (Google, not the entry); the rest stay, attempts counted on the two tried; the next healthy cycle finishes', async () => {
     const w = world([task('a', 3, 60)]);
     await w.cycle('08:00');
-    for (const [i, id] of ['e1', 'e2', 'e3'].entries()) {
+    for (const [i, id] of ['e1', 'e2', 'e3', 'e4'].entries()) {
       await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: id }], at('08:00') + i);
     }
     const del = w.client.deleteEvent.bind(w.client);
     w.client.deleteEvent = async (t, cal, id) => {
-      if (id === 'e2') throw new GoogleTimeoutError(15_000);
+      if (id !== 'e1') throw new GoogleTimeoutError(15_000); // Google goes away after e1
       return del(t, cal, id);
     };
     await w.cycle('08:10');
-    expect(w.pending.all().map((e) => [e.googleEventId, e.attempts])).toEqual([['e2', 1], ['e3', 0]]);
+    expect(w.pending.all().map((e) => [e.googleEventId, e.attempts])).toEqual([['e2', 1], ['e3', 1], ['e4', 0]]);
     w.client.deleteEvent = del;
     await w.cycle('08:20');
     expect(w.pending.all()).toEqual([]);
+  });
+});
+
+describe('one entry Google keeps failing on does not hold the others back (head-of-line, review 2026-11-30)', () => {
+  it('a 5xx on one entry followed by an answer on the next: it is that entry — the drain goes on; the entry sinks behind the others', async () => {
+    const w = world([task('a', 3, 60)]);
+    await w.cycle('08:00');
+    await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: 'stuck' }], at('08:00'));
+    for (const [i, id] of ['e1', 'e2'].entries()) await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: id }], at('08:01') + i);
+    const del = w.client.deleteEvent.bind(w.client);
+    const tried: string[] = [];
+    w.client.deleteEvent = async (t, cal, id) => {
+      if (['stuck', 'e1', 'e2', 'e3'].includes(id)) tried.push(id);
+      if (id === 'stuck') throw new GoogleApiError(503, 'backend error');
+      return del(t, cal, id);
+    };
+    await w.cycle('08:10');
+    expect(w.pending.all().map((e) => [e.googleEventId, e.attempts])).toEqual([['stuck', 1]]);
+    // Recorded later: still tried BEFORE the entry that failed.
+    await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: 'e3' }], at('08:15'));
+    tried.length = 0;
+    await w.cycle('08:20');
+    expect(tried).toEqual(['e3', 'stuck']);
+    expect(w.pending.all().map((e) => [e.googleEventId, e.attempts])).toEqual([['stuck', 2]]);
+  });
+
+  it('failures separated by an answer are not "in a row": the drain goes through', async () => {
+    const w = world([task('a', 3, 60)]);
+    await w.cycle('08:00');
+    for (const [i, id] of ['x1', 'ok1', 'x2', 'ok2'].entries()) {
+      await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: id }], at('08:00') + i);
+    }
+    const del = w.client.deleteEvent.bind(w.client);
+    w.client.deleteEvent = async (t, cal, id) => {
+      if (id.startsWith('x')) throw new GoogleApiError(503, 'backend error');
+      return del(t, cal, id);
+    };
+    await w.cycle('08:10');
+    expect(w.pending.all().map((e) => [e.googleEventId, e.attempts])).toEqual([['x1', 1], ['x2', 1]]);
+  });
+
+  it('two stuck entries at the head stop the first cycle, but the next cycle tries the others first: nothing waits behind them for 30 days', async () => {
+    const w = world([task('a', 3, 60)]);
+    await w.cycle('08:00');
+    for (const [i, id] of ['s1', 's2', 'e1', 'e2', 'e3'].entries()) {
+      await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: id }], at('08:00') + i);
+    }
+    const del = w.client.deleteEvent.bind(w.client);
+    w.client.deleteEvent = async (t, cal, id) => {
+      if (id.startsWith('s')) throw new GoogleApiError(429, 'rate limited');
+      return del(t, cal, id);
+    };
+    await w.cycle('08:10');
+    expect(w.pending.all().map((e) => e.googleEventId)).toEqual(['s1', 's2', 'e1', 'e2', 'e3']); // stopped: two in a row
+    await w.cycle('08:20');
+    expect(w.pending.all().map((e) => [e.googleEventId, e.attempts])).toEqual([['s1', 2], ['s2', 2]]);
   });
 });
 
@@ -323,7 +379,7 @@ describe('the pending-delete store failing never fails the replan', () => {
   it('a store that cannot be read: the healthy cycle still plans and sends; the failure is reported', async () => {
     const w = world([task('a', 3, 60)]);
     const errors: unknown[] = [];
-    w.pending.listOldest = async () => { throw new Error('db down'); };
+    w.pending.listToTry = async () => { throw new Error('db down'); };
     w.pending.takeOlderThan = async () => { throw new Error('db down'); };
     const deps = { ...w.processDepsFor(), onPendingStoreError: (e: unknown) => errors.push(e) };
     w.clock.now = at('08:00');

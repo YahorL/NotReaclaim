@@ -531,7 +531,8 @@ describe('the pending-delete drain is gentle (re-review, 2026-11-29)', () => {
       return del(token, cal, id);
     };
     await w.cycle('08:10');
-    expect(w.pending.all().map((e) => [e.googleEventId, e.attempts])).toEqual([['later', 1], ['untried', 0]]);
+    // The usage limit on 'later' is followed by an answer on 'untried': it was that entry (head-of-line rule).
+    expect(w.pending.all().map((e) => [e.googleEventId, e.attempts])).toEqual([['later', 1]]);
     expect(w.dropped).toEqual([{ reason: 'refused', events: ['cal-auto/refused'] }]);
   });
 });

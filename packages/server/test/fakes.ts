@@ -485,6 +485,9 @@ export function fakePendingDeleteRepo(opts: { onEnqueue?: (userId: string, refs:
     async listOldest(userId: string, limit: number) {
       return oldestFirst().filter((x) => x.userId === userId).slice(0, limit).map((x) => ({ ...x }));
     },
+    async listToTry(userId: string, limit: number) {
+      return oldestFirst().filter((x) => x.userId === userId).sort((a, b) => a.attempts - b.attempts).slice(0, limit).map((x) => ({ ...x }));
+    },
     async remove(userId: string, ids: readonly string[]) {
       rows = rows.filter((x) => !(x.userId === userId && ids.includes(x.id)));
     },

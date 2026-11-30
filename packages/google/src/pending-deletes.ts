@@ -22,7 +22,7 @@ export type PendingDropReason = 'age' | 'bound' | 'refused';
 /** Told once per drop, with `calendarId/eventId` only (no title, no token). */
 export type OnPendingDropped = (info: { reason: PendingDropReason; events: string[] }) => void;
 
-export type PendingDeleteStore = Pick<PendingGoogleDeleteRepository, 'enqueue' | 'listOldest' | 'remove' | 'recordAttempt' | 'takeOlderThan'>;
+export type PendingDeleteStore = Pick<PendingGoogleDeleteRepository, 'enqueue' | 'listToTry' | 'remove' | 'recordAttempt' | 'takeOlderThan'>;
 
 const labels = (rows: readonly PendingGoogleDelete[]) =>
   rows.map((r) => `${r.googleCalendarId}/${r.googleEventId}${r.speculative ? ' (speculative)' : ''}`);
@@ -54,12 +54,16 @@ export async function recordPendingDeletes(
 
 /**
  * One healthy cycle's drain: drop (and report) entries past PENDING_DELETE_MAX_AGE_MS, then try
- * at most PENDING_DELETE_DRAIN_PER_CYCLE of the rest, oldest first.
+ * at most PENDING_DELETE_DRAIN_PER_CYCLE of the rest — fewest failed attempts first, then oldest
+ * (listToTry), so an entry Google keeps failing on sinks behind the others.
  * - success, 404 or 410 → done (removed);
- * - an answer that Google cannot take more (isGoogleUnusable: no answer, 401, 429, a usage
- *   limit, 5xx) → stop and keep it and the rest for the next healthy cycle;
- * - any other 4xx is a definite refusal about that one event → dropped and reported;
- * - anything else (not a Google answer) → stop and keep.
+ * - any other 4xx that is not a usage limit is a definite refusal about that one event → dropped
+ *   and reported;
+ * - an answer that Google cannot take more (isGoogleUnusable: no answer, 401, 429, a usage limit,
+ *   5xx) or a non-Google error → `attempts` + 1, kept. Is it the entry or Google? The next entry
+ *   is tried: if that one gets an answer, it was the entry and the drain goes on; a SECOND such
+ *   failure in a row stops the drain (Google), the rest wait for the next healthy cycle
+ *   (head-of-line review, 2026-11-30).
  * Only the entries' own ids are ever deleted: their rows are gone, and row ids are never reused.
  */
 export async function drainPendingDeletes(
@@ -70,25 +74,28 @@ export async function drainPendingDeletes(
 ): Promise<void> {
   const store = deps.pendingDeletes;
   report(deps.onPendingDropped, 'age', await store.takeOlderThan(userId, new Date(now - PENDING_DELETE_MAX_AGE_MS)));
-  const batch = await store.listOldest(userId, PENDING_DELETE_DRAIN_PER_CYCLE);
+  const batch = await store.listToTry(userId, PENDING_DELETE_DRAIN_PER_CYCLE);
   const done: string[] = [];
   const refused: PendingGoogleDelete[] = [];
-  let stoppedAt: string | null = null;
+  const failed: string[] = [];
+  let failuresInARow = 0;
   for (const entry of batch) {
     try {
       await deps.client.deleteEvent(accessToken, entry.googleCalendarId, entry.googleEventId);
       done.push(entry.id);
+      failuresInARow = 0;
     } catch (err) {
-      if (err instanceof GoogleApiError && (err.status === 404 || err.status === 410)) { done.push(entry.id); continue; }
+      if (err instanceof GoogleApiError && (err.status === 404 || err.status === 410)) { done.push(entry.id); failuresInARow = 0; continue; }
       if (!isGoogleUnusable(err) && err instanceof GoogleApiError && err.status >= 400 && err.status < 500) {
         refused.push(entry);
+        failuresInARow = 0;
         continue;
       }
-      stoppedAt = entry.id;
-      break;
+      failed.push(entry.id);
+      if (++failuresInARow >= 2) break; // two in a row: Google, not the entry
     }
   }
   await store.remove(userId, [...done, ...refused.map((r) => r.id)]);
-  if (stoppedAt) await store.recordAttempt(userId, [stoppedAt]);
+  await store.recordAttempt(userId, failed);
   report(deps.onPendingDropped, 'refused', refused);
 }

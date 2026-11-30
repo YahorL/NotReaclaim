@@ -53,6 +53,16 @@ export function createPendingGoogleDeleteRepository(prisma: PrismaClient) {
       return prisma.pendingGoogleDelete.findMany({ where: { userId }, orderBy: OLDEST_FIRST, take: limit });
     },
 
+    /**
+     * The order a drain tries entries in: fewest failed attempts first, then oldest. An entry
+     * Google keeps failing on sinks behind the others instead of holding them back.
+     */
+    listToTry(userId: string, limit: number): Promise<PendingGoogleDelete[]> {
+      return prisma.pendingGoogleDelete.findMany({
+        where: { userId }, orderBy: [{ attempts: 'asc' }, ...OLDEST_FIRST], take: limit,
+      });
+    },
+
     async remove(userId: string, ids: readonly string[]): Promise<void> {
       if (ids.length === 0) return;
       await prisma.pendingGoogleDelete.deleteMany({ where: { userId, id: { in: [...ids] } } });
