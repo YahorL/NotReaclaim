@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { ScheduledBlock, Task } from '@notreclaim/db';
+import type { Habit, ScheduledBlock, Task } from '@notreclaim/db';
 import type { SchedulingRepositories } from '@notreclaim/core';
 import { reconcile, type ReconcileDeps } from '../src/reconcile.js';
 import { syncPrimaryCalendar } from '../src/sync.js';
@@ -28,9 +28,10 @@ const M = 60_000;
 const DAY = 24 * 60 * M;
 const at = (hm: string, day = '05') => Date.parse(`2026-01-${day}T${hm}:00.000Z`); // 05 = Monday
 
-function world(tasks: Task[]) {
+function world(tasks: Task[], seed: { habits?: Habit[]; blocks?: ScheduledBlock[] } = {}) {
+  const habits = seed.habits ?? [];
   const clock = { now: at('08:00') };
-  const blocks = fakeScheduledBlockStore([], { realistic: true, snapshotReads: true, clock: () => clock.now });
+  const blocks = fakeScheduledBlockStore(seed.blocks ?? [], { realistic: true, snapshotReads: true, clock: () => clock.now });
   const client = new FakeGoogleClient();
   client.eventStore = { reserveDeletedIds: true, writeToDeleted: 'notFound' };
   client.eventClock = () => clock.now;
@@ -43,7 +44,7 @@ function world(tasks: Task[]) {
     settings: { getByUserId: async () => settings },
     calendarEvents: { listByUserInRange: async () => [] },
     tasks: { listByUser: async () => tasks },
-    habits: { listByUser: async () => [] },
+    habits: { listByUser: async () => habits },
     scheduledBlocks: blocks,
     categories: { listByUser: async () => [] },
   };
@@ -416,5 +417,74 @@ describe('the pending-delete store failing never fails the replan', () => {
     await w.cycle('08:10');
     expect(w.row('b')).toBeUndefined();
     expect(w.pending.all().map((e) => e.googleEventId)).toEqual([eventIdFor('block', b0.id)]);
+  });
+});
+
+describe('pending deletes × main\'s other batches', () => {
+  it('(f) surplus habit occurrences the sweep removes: a MIRRORED one stays a row while Google refuses for now or is away (nothing recorded), and goes with its event once Google answers', async () => {
+    const habit = {
+      id: 'h', userId: 'u1', title: 'H', priority: 2, chunkMs: 30 * M, perPeriod: 2, periodType: 'week', preferredStartMinute: 600, preferredEndMinute: 660,
+      eligibleDays: [1, 2, 3, 4, 5], status: 'active', createdAt: new Date(0), updatedAt: new Date(0),
+    } as unknown as Habit;
+    const w = world([], { habits: [habit] });
+    await w.cycle('08:00');
+    const occurrences = () => w.blocks.all().filter((b) => b.habitId === 'h');
+    expect(occurrences()).toHaveLength(2);
+    expect(occurrences().every((b) => b.googleEventId)).toBe(true);
+    habit.perPeriod = 1; // one occurrence is now surplus
+    const del = w.client.deleteEvent.bind(w.client);
+    w.client.deleteEvent = async () => { throw new GoogleApiError(503, 'backend error'); };
+    await w.cycle('08:10'); // the sweep's Google delete fails: the row is kept, retried next cycle
+    expect(occurrences()).toHaveLength(2);
+    expect(w.pending.all()).toEqual([]);
+    w.client.unreachable = new GoogleTimeoutError(15_000);
+    await w.cycle('08:20'); // deferred: mirrored rows are held, nothing is swept
+    expect(occurrences()).toHaveLength(2);
+    expect(w.pending.all()).toEqual([]);
+    w.client.unreachable = null;
+    w.client.deleteEvent = del;
+    await w.cycle('08:30');
+    expect(occurrences()).toHaveLength(1);
+    expect(w.pending.all()).toEqual([]);
+    expect(converged(w)).toEqual([]);
+  });
+
+  it('(f) an UNSENT surplus occurrence swept while Google is away: its derived id is recorded (speculative) and drained on recovery', async () => {
+    const habit = {
+      id: 'h', userId: 'u1', title: 'H', priority: 2, chunkMs: 30 * M, perPeriod: 2, periodType: 'week', preferredStartMinute: 600, preferredEndMinute: 660,
+      eligibleDays: [1, 2, 3, 4, 5], status: 'active', createdAt: new Date(0), updatedAt: new Date(0),
+    } as unknown as Habit;
+    const w = world([], { habits: [habit] });
+    w.client.unreachable = new GoogleTimeoutError(15_000);
+    await w.cycle('08:00'); // planned, unsent
+    const before = w.blocks.all().filter((b) => b.habitId === 'h').map((b) => b.id);
+    habit.perPeriod = 1;
+    await w.cycle('08:10');
+    const gone = before.filter((id) => !w.blocks.all().some((b) => b.id === id));
+    expect(gone).toHaveLength(1);
+    expect(w.pending.all().map((e) => `${e.googleEventId}${e.speculative ? '?' : ''}`)).toEqual([`${eventIdFor('block', gone[0]!)}?`]);
+    w.client.unreachable = null;
+    await w.cycle('08:20');
+    expect(w.pending.all()).toEqual([]);
+    expect(converged(w)).toEqual([]);
+  });
+
+  it('(e) the pinned pass sending a legacy UN-pinned Started row creates its event; the pending list is neither read nor written for it', async () => {
+    const started = {
+      id: 'legacy', userId: 'u1', taskId: 'a', habitId: null, title: 'A', startsAt: new Date(at('09:00')), endsAt: new Date(at('10:00')),
+      pinned: false, engineKey: null, googleEventId: null, googleCalendarId: null, startedAt: new Date(at('07:55')),
+      createdAt: new Date(0), updatedAt: new Date(0),
+    } as ScheduledBlock;
+    const w = world([task('a', 3, 60)], { blocks: [started] });
+    await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: 'other-removed' }], at('07:00'));
+    const writes: string[] = [];
+    const enqueue = w.pending.enqueue.bind(w.pending);
+    w.pending.enqueue = async (...args) => { writes.push('enqueue'); return enqueue(...args); };
+    await w.cycle('08:00');
+    const row = w.blocks.all().find((b) => b.id === 'legacy')!;
+    expect(row.googleEventId).toBe(eventIdFor('block', 'legacy'));
+    expect(w.client.liveEvent('cal-auto', row.googleEventId!)).toBeTruthy();
+    expect(writes).toEqual([]);
+    expect(w.pending.all()).toEqual([]); // only the unrelated entry, drained
   });
 });
