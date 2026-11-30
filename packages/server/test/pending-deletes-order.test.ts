@@ -140,12 +140,19 @@ const sites: Site[] = [
 ];
 
 function harness(site: Site, pendingDeletes = fakePendingDeleteRepo()) {
+  // Fresh rows per test: the fake repositories update seeded objects in place, and a block a
+  // previous test Started would change what Start does (it keeps an already-Started block).
+  const copy = <T extends object>(xs: T[] | undefined) => xs?.map((x) => ({ ...x }));
+  const opts: TestAppOptions = {
+    ...site.opts, blocks: copy(site.opts.blocks), tasks: copy(site.opts.tasks), habits: copy(site.opts.habits),
+    calendarEvents: copy(site.opts.calendarEvents),
+  };
   const h = buildTestApp({
     settings: settings(), tasks: [task()], users: [user()], accessToken: 'access-1',
     // Google cannot take the delete now: every site leaves it recorded.
     deleteEvent: async () => { throw new GoogleApiError(503, 'backend error'); },
     pendingDeletes,
-    ...site.opts,
+    ...Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== undefined)),
   });
   const send = async () => {
     const res = await h.app.inject({
