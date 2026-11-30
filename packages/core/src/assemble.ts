@@ -68,6 +68,14 @@ export type AssembledScheduleInput = ScheduleInput & {
    * does not (the clip must never cost a dated task time it would otherwise get).
    */
   edgeUnclippedWindows?: Record<string, Interval[]>;
+  /**
+   * Habits whose occurrence on the closed partial last day is held back for it (they are eligible
+   * that day and nothing else took it), by the index of the period holding that day. `tight`: the
+   * week needs exactly the days it has left before that day (habit-polish §1). Used by
+   * `computeDesiredSchedule` for the tight-week reserve and to not report one missed occurrence
+   * of that period, since the day will offer it one once it opens (habit-polish §3).
+   */
+  edgeHeldBack?: Record<string, { periodIndex: number; tight: boolean }>;
 };
 
 /** The piece index of a `task:<taskId>:<index>` engine key of that task; null for any other key. */
@@ -381,6 +389,7 @@ export async function assembleScheduleInput(
   }
 
   const habits: EngineHabit[] = [];
+  const edgeHeldBack: Record<string, { periodIndex: number; tight: boolean }> = {};
   for (const h of allHabits) {
     if (h.status !== 'active') continue;
     // Feed the habit's current auto placements back in so a replan keeps the ones the
@@ -403,6 +412,9 @@ export async function assembleScheduleInput(
       && b.startsAt.getTime() >= edge.start && b.startsAt.getTime() < edge.end
       && (preferredOnEdge == null || preferredOnEdge.end <= preferredOnEdge.start
         || (b.startsAt.getTime() >= preferredOnEdge.start && b.endsAt.getTime() <= preferredOnEdge.end)));
+    const eligibleOnEdge = edge != null && engineHabit.allowedWindows.some((w) => w.start === edge.start);
+    const heldBack = edge != null && edgeClosed && !hasRowOnEdge && eligibleOnEdge
+      && !notHereFor('habitId', h.id).some((m) => m.startsAt.getTime() >= edge.start && m.startsAt.getTime() < edge.end);
     if (edge && edgeClosed && !hasRowOnEdge) engineHabit = withoutEdgeDay(engineHabit, edge);
     for (const m of notHereFor('habitId', h.id)) engineHabit = withoutDayOf(engineHabit, m.startsAt.getTime());
 
@@ -464,7 +476,14 @@ export async function assembleScheduleInput(
           Math.min(w.end, p.end) - Math.max(w.start, p.start) >= h.chunkMs &&
           !consumed.some((t) => t >= w.start && t < w.end),
       ).length;
-      return Math.max(0, Math.min(h.perPeriod - occurrences[i]!, capacity + ineligibilityShortfall));
+      const needed = h.perPeriod - occurrences[i]!;
+      // `tight`: the week needs exactly the days it has left before the closed last day, so every
+      // one of them gets an occurrence — possibly in a worse slot than the closed day could offer
+      // (computeDesiredSchedule's tight-week reserve, habit-polish §1).
+      if (heldBack && edge!.start >= p.start && edge!.start < p.end) {
+        edgeHeldBack[h.id] = { periodIndex: i, tight: needed >= 1 && needed === capacity };
+      }
+      return Math.max(0, Math.min(needed, capacity + ineligibilityShortfall));
     });
     habits.push(engineHabit);
   }
@@ -487,6 +506,7 @@ export async function assembleScheduleInput(
     undatedTaskIds,
     timezoneFallbackFrom: zoneValid ? null : settings.timezone,
     ...(Object.keys(edgeUnclippedWindows).length > 0 ? { edgeUnclippedWindows } : {}),
+    ...(Object.keys(edgeHeldBack).length > 0 ? { edgeHeldBack } : {}),
   };
 }
 
