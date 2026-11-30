@@ -47,6 +47,24 @@ describe('NotHereSlotRepository', () => {
     expect((await repo.remove(u.id, 'block-123')).id).toBe('block-123');
   });
 
+  it('keeps the removed piece\'s engine key (its index stays reserved for that task)', async () => {
+    const u = await users.create({ email: 'n4@example.com' });
+    const t = await task(u.id);
+    const m = await repo.create(u.id, { taskId: t.id, engineKey: `task:${t.id}:1`, startsAt: at(9), endsAt: at(10) }, { now: at(8) });
+    expect(m.engineKey).toBe(`task:${t.id}:1`);
+    expect((await repo.create(u.id, { taskId: t.id, startsAt: at(11), endsAt: at(12) }, { now: at(8) })).engineKey).toBeNull();
+  });
+
+  it('the database refuses a marker with neither or both of taskId / habitId (CHECK not_here_slot_one_source)', async () => {
+    const u = await users.create({ email: 'n5@example.com' });
+    const t = await task(u.id);
+    const h = await habits.create(u.id, { title: 'Walk', priority: 2, chunkMs: 1_800_000, perPeriod: 3, eligibleDays: [1, 2, 3] });
+    const base = { userId: u.id, startsAt: at(9), endsAt: at(10) };
+    await expect(prisma.notHereSlot.create({ data: base })).rejects.toThrow(/not_here_slot_one_source/);
+    await expect(prisma.notHereSlot.create({ data: { ...base, taskId: t.id, habitId: h.id } })).rejects.toThrow(/not_here_slot_one_source/);
+    expect(await prisma.notHereSlot.count()).toBe(0);
+  });
+
   it('remove is scoped by user (NotFoundError otherwise); markers go with their task, habit or user', async () => {
     const a = await users.create({ email: 'na@example.com' });
     const b = await users.create({ email: 'nb@example.com' });

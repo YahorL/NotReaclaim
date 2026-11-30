@@ -242,12 +242,14 @@ model PendingGoogleDelete {
 
 /// "Not here" (2026-12-01): a future tile the user removed with ×. Its task's pieces may not overlap
 /// the range again; for a habit, that occurrence's eligible day is skipped. Read only by planning
-/// (core assemble); never a tile. Exactly one of taskId / habitId is set.
+/// (core assemble); never a tile. Exactly one of taskId / habitId is set (CHECK not_here_slot_one_source, raw SQL in the migration).
 model NotHereSlot {
   id        String   @id @default(uuid())
   userId    String
   taskId    String?
   habitId   String?
+  /// The removed piece's engine key: its index stays reserved for the task (no other piece is renumbered).
+  engineKey String?
   startsAt  DateTime @db.Timestamptz
   endsAt    DateTime @db.Timestamptz
   createdAt DateTime @default(now()) @db.Timestamptz

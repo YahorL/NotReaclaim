@@ -468,7 +468,7 @@ export function fakeNotHereRepo(seed: NotHereSlot[] = []) {
     async create(userId: string, data: CreateNotHereSlotInput, opts: { now?: Date; maxPerUser?: number } = {}) {
       createCalls.push({ userId, data, opts });
       const row: NotHereSlot = {
-        id: data.id ?? `nh-${++n}`, userId, taskId: data.taskId ?? null, habitId: data.habitId ?? null,
+        id: data.id ?? `nh-${++n}`, userId, taskId: data.taskId ?? null, habitId: data.habitId ?? null, engineKey: data.engineKey ?? null,
         startsAt: data.startsAt, endsAt: data.endsAt, createdAt: opts.now ?? new Date(),
       };
       rows.push(row);

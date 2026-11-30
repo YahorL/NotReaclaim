@@ -422,7 +422,7 @@ describe('an UN-pinned Started block through Google (left by the old Unpin butto
 describe('"not here" through Google (2026-12-01)', () => {
   it('the task is planned around the remembered range, and an idle poll after it writes nothing', async () => {
     const marker: NotHereSlot = {
-      id: 'm1', userId: 'u1', taskId: 't1', habitId: null,
+      id: 'm1', userId: 'u1', taskId: 't1', habitId: null, engineKey: null,
       startsAt: new Date(at('09:00')), endsAt: new Date(at('10:00')), createdAt: new Date(at('08:00')),
     };
     const w = world({ requireStartToTrack: false, tasks: [task(1)], notHere: [marker] });

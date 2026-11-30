@@ -22,7 +22,7 @@ const task = (id: string, hours: number, over: Partial<Task> = {}) =>
   makeTask({ id, title: id, durationMs: hours * H, minChunkMs: 30 * M, maxChunkMs: 60 * M, ...over });
 let n = 0;
 const marker = (over: Partial<NotHereSlot>): NotHereSlot => ({
-  id: `m${++n}`, userId: 'u1', taskId: null, habitId: null,
+  id: `m${++n}`, userId: 'u1', taskId: null, habitId: null, engineKey: null,
   startsAt: new Date(at('09:00')), endsAt: new Date(at('10:00')), createdAt: new Date(0), ...over,
 });
 

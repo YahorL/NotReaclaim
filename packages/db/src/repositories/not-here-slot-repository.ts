@@ -5,7 +5,7 @@ import { NotFoundError } from '../errors.js';
  * A "not here" marker to record: the removed tile's range, for exactly one task or habit. `id`
  * (optional) is the removed block's id, so a client that removed the tile can undo it by that id.
  */
-export type CreateNotHereSlotInput = { id?: string; startsAt: Date; endsAt: Date }
+export type CreateNotHereSlotInput = { id?: string; engineKey?: string | null; startsAt: Date; endsAt: Date }
   & ({ taskId: string; habitId?: undefined } | { habitId: string; taskId?: undefined });
 
 /**
@@ -34,7 +34,7 @@ export function createNotHereSlotRepository(prisma: PrismaClient) {
       const now = opts.now ?? new Date();
       await prisma.notHereSlot.deleteMany({ where: { userId, endsAt: { lt: new Date(now.getTime() - NOT_HERE_GRACE_MS) } } });
       const row = await prisma.notHereSlot.create({
-        data: { ...(data.id ? { id: data.id } : {}), userId, taskId: data.taskId ?? null, habitId: data.habitId ?? null, startsAt: data.startsAt, endsAt: data.endsAt, createdAt: now },
+        data: { ...(data.id ? { id: data.id } : {}), userId, taskId: data.taskId ?? null, habitId: data.habitId ?? null, engineKey: data.engineKey ?? null, startsAt: data.startsAt, endsAt: data.endsAt, createdAt: now },
       });
       if (opts.maxPerUser !== undefined) {
         const count = await prisma.notHereSlot.count({ where: { userId } });
