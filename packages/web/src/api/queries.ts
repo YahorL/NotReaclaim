@@ -10,7 +10,7 @@ export const queryKeys = {
   schedulePreview: () => ['schedule', 'preview'] as const,
   /** Under the schedule root on purpose: every schedule event (× and Undo answer `data.changed
    *  [schedule]`, a replan `schedule.updated`) refreshes the list with no resource of its own.
-   *  Cached as `{ slots }`, not an array — see `useSkippedSlotsQuery`. */
+   *  Cached as `{ slots }` (defensive) — see `useSkippedSlotsQuery`. */
   skippedSlots: () => ['schedule', 'notHere'] as const,
   calendarEventsRoot: ['calendarEvents'] as const,
   calendarEvents: (from?: string, to?: string) => ['calendarEvents', { from, to }] as const,
@@ -382,9 +382,12 @@ export function useSchedulePreviewQuery() {
 }
 
 /**
- * The user's skipped ("not here") slots still ahead. Cached wrapped as `{ slots }`: every ARRAY
- * under the schedule root is taken for a block list — optimistic block writes rewrite it and
- * `writeBlockRow` adds rows to it — and an object is passed over, as the preview entry is.
+ * The user's skipped ("not here") slots still ahead. Cached wrapped as `{ slots }`, defensively:
+ * the schedule root's cache walkers treat every ARRAY under it as a block list. A bare array would
+ * not be changed today — `writeBlockRow` adds a row only where `scheduleListCovers` holds (false for
+ * this key: no range) and the optimistic block writes match rows by block id, which no live marker
+ * shares (a marker takes the id of the block it removed). The wrapper keeps a future walker that
+ * adds or rewrites by other rules away from it, as it does for the preview entry.
  */
 export function useSkippedSlotsQuery() {
   const api = useApi();

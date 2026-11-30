@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { ApiError } from '../../api/client';
 import { useSkippedSlotsQuery, useUndoNotHereMutation } from '../../api/queries';
 import type { SkippedSlot } from '../../api/types';
 import { useRerenderAt } from '../lib/useRerenderAt';
@@ -74,7 +75,10 @@ export function SkippedSlots({ now, zone, onEmptied, className = '' }: SkippedSl
     // row must each hear their own answer.
     undo.mutateAsync(id).then(
       () => toast.show(SKIPPED_UNDO_DONE_TEXT, { icon: 'check' }),
-      () => {
+      (err: unknown) => {
+        // 404: no marker left — already undone (the toast's Undo, another tab) or its slot passed.
+        // That is what Undo wanted, so it stays gone, quietly; the mutation refetches the list.
+        if (err instanceof ApiError && err.status === 404) return;
         setUndone((prev) => { const next = new Set(prev); next.delete(id); return next; });
         toast.show(SKIPPED_UNDO_FAILED_TEXT, { icon: 'warning', durationMs: WARNING_TOAST_MS });
       },
@@ -87,7 +91,7 @@ export function SkippedSlots({ now, zone, onEmptied, className = '' }: SkippedSl
         ref={toggleRef}
         type="button"
         aria-expanded={expanded}
-        aria-controls={listId}
+        aria-controls={expanded ? listId : undefined}
         onClick={() => setExpanded((v) => !v)}
         className="inline-flex items-center gap-1 rounded-md text-[13px] text-fg-2 hover:text-fg"
       >

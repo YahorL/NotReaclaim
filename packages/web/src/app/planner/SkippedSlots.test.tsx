@@ -60,6 +60,7 @@ describe('SkippedSlots', () => {
     const button = await toggle();
     expect(button).toHaveTextContent('Skipped (2)');
     expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(button).not.toHaveAttribute('aria-controls'); // nothing to point at while closed
     expect(screen.queryByTestId('skipped-list')).toBeNull();
     fireEvent.click(button);
     expect(button).toHaveAttribute('aria-expanded', 'true');
@@ -73,6 +74,7 @@ describe('SkippedSlots', () => {
     ]);
     fireEvent.click(button);
     expect(screen.queryByTestId('skipped-list')).toBeNull();
+    expect(button).not.toHaveAttribute('aria-controls');
   });
 
   it('each entry: name, the skipped day and time in settings.timezone, and an Undo naming both', async () => {
@@ -148,16 +150,38 @@ describe('SkippedSlots', () => {
     expect(onEmptied).toHaveBeenCalledTimes(1);
   });
 
-  it('a 404 (the slot was already undone elsewhere, or has passed) refreshes the list, so the dead entry does not linger', async () => {
+  it('a 404 (already undone — from the toast, another tab — or passed) counts as done: no warning, the list is refetched', async () => {
     const getNotHere = vi.fn<[], Promise<SkippedSlot[]>>().mockResolvedValueOnce([writeSpec, walk]).mockResolvedValue([walk]);
     const undoNotHere = vi.fn(async () => { throw new ApiError(404, 'not_found', 'NotHereSlot b1 not found'); });
     setup({ getNotHere, undoNotHere });
     const list = await open();
     fireEvent.click(within(list).getByRole('button', { name: /^Undo: Write spec/ }));
-    await waitFor(() => expect(screen.getByTestId('toast')).toHaveTextContent("Couldn't put it back in the plan."));
     await waitFor(() => expect(getNotHere).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.getByTestId('skipped-list')).not.toHaveTextContent('Write spec'));
+    await act(async () => {});
+    expect(screen.queryByTestId('toast')).toBeNull();
+    expect(screen.getByTestId('skipped-list')).not.toHaveTextContent('Write spec');
     expect(screen.getByTestId('skipped-list')).toHaveTextContent('Walk');
+  });
+
+  it('a 404 for an entry the server still lists is not brought back either (it is gone; the next refetch agrees)', async () => {
+    const getNotHere = vi.fn(async () => [writeSpec, walk]);
+    const undoNotHere = vi.fn(async () => { throw new ApiError(404, 'not_found', 'NotHereSlot b1 not found'); });
+    setup({ getNotHere, undoNotHere });
+    const list = await open();
+    fireEvent.click(within(list).getByRole('button', { name: /^Undo: Write spec/ }));
+    await waitFor(() => expect(getNotHere).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(screen.queryByTestId('toast')).toBeNull();
+    expect(screen.getByTestId('skipped-list')).not.toHaveTextContent('Write spec');
+  });
+
+  it('a network failure (no answer) keeps the warning toast and brings the entry back', async () => {
+    const undoNotHere = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
+    setup({ getNotHere: vi.fn(async () => [writeSpec]), undoNotHere });
+    const list = await open();
+    fireEvent.click(within(list).getByRole('button', { name: /^Undo: Write spec/ }));
+    await waitFor(() => expect(screen.getByTestId('toast')).toHaveTextContent("Couldn't put it back in the plan."));
+    expect(screen.getByTestId('skipped-list')).toHaveTextContent('Write spec');
   });
 
   it('two quick × presses: both slots can be undone, each on its own', async () => {
