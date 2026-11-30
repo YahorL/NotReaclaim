@@ -4,7 +4,7 @@
  * finished task piece must neither be moved (in the DB or on Google) nor be misread by drift.
  */
 import { describe, it, expect } from 'vitest';
-import type { ScheduledBlock, CreateScheduledBlockInput, UpdateScheduledBlockInput, Settings, Task, CalendarEvent } from '@notreclaim/db';
+import type { ScheduledBlock, CreateScheduledBlockInput, UpdateScheduledBlockInput, Settings, Task, CalendarEvent, NotHereSlot } from '@notreclaim/db';
 import { computeSpentMs, exactStartMs, startBlockPatch, stopBlockEndMs, type SchedulingRepositories } from '@notreclaim/core';
 import { reconcile } from '../src/reconcile.js';
 import type { GoogleEvent, GoogleEventWrite, ListEventsArgs, ListEventsResult } from '../src/client.js';
@@ -93,7 +93,7 @@ function blockStore(clock: () => number) {
   };
 }
 
-function world(opts: { requireStartToTrack: boolean; tasks: Task[]; events?: CalendarEvent[]; taskBufferMs?: number }) {
+function world(opts: { requireStartToTrack: boolean; tasks: Task[]; events?: CalendarEvent[]; taskBufferMs?: number; notHere?: NotHereSlot[] }) {
   const client = new CalendarClient();
   const store = blockStore(() => client.clock);
   const settings: Settings = makeSettings({
@@ -107,6 +107,7 @@ function world(opts: { requireStartToTrack: boolean; tasks: Task[]; events?: Cal
     habits: { listByUser: async () => [] },
     scheduledBlocks: { listByUserInRange: (u, s, e) => store.listByUserInRange(u, s, e) },
     categories: { listByUser: async () => [] },
+    ...(opts.notHere ? { notHere: { listLive: async () => opts.notHere! } } : {}),
   };
   const deps = {
     client, tokens: fakeTokenProvider(), scheduledBlocks: store, schedulingRepos,
@@ -415,5 +416,21 @@ describe('an UN-pinned Started block through Google (left by the old Unpin butto
     expect(w.client.times()).toEqual(['09:00–10:00', '10:00–11:00']);
     await w.poll(at('10:05'));
     expect(w.spentH(at('10:05'))).toBe(1);
+  });
+});
+
+describe('"not here" through Google (2026-12-01)', () => {
+  it('the task is planned around the remembered range, and an idle poll after it writes nothing', async () => {
+    const marker: NotHereSlot = {
+      id: 'm1', userId: 'u1', taskId: 't1', habitId: null,
+      startsAt: new Date(at('09:00')), endsAt: new Date(at('10:00')), createdAt: new Date(at('08:00')),
+    };
+    const w = world({ requireStartToTrack: false, tasks: [task(1)], notHere: [marker] });
+    await w.poll(at('08:00'));
+    expect(w.client.times()).toEqual(['10:00–11:00']);
+    const before = w.writes();
+    await w.poll(at('08:05'));
+    await w.poll(at('08:10'));
+    expect(w.writes()).toEqual(before);
   });
 });
