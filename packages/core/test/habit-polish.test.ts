@@ -9,7 +9,7 @@ import { describe, it, expect } from 'vitest';
 import type { Habit } from '@notreclaim/db';
 import { assembleScheduleInput } from '../src/assemble.js';
 import { computeDesiredSchedule } from '../src/compute.js';
-import { fakeRepos, makeCategory, makeEvent, makeHabit } from './fakes.js';
+import { fakeRepos, makeBlock, makeCategory, makeEvent, makeHabit } from './fakes.js';
 import { at, M, weekdaySettings, world } from './replan-world.js';
 
 // 2026-03-31 is a Tuesday. Working hours Mon–Fri 10:00–19:00, a 3-day horizon.
@@ -59,6 +59,12 @@ describe('tight-week reserve', () => {
     const desired = await computeDesiredSchedule(fakeRepos({ settings: weekdaySettings(hours), categories: [makeCategory()], habits: [threeAWeek], events: busy }), 'u1', at('15:16', TUE));
     expect(desired.blocks.filter((b) => b.sourceType === 'habit').map((b) => day(b.start))).toEqual([TUE]);
     expect(desired.unscheduled).toMatchObject([{ sourceId: 'h', remainingMs: 15 * M }]);
+  });
+
+  it('an occurrence already on the calendar in the worse slot is left there (reserving now would delete it, then create one on Friday)', async () => {
+    const row = makeBlock({ id: 'r', taskId: null, habitId: 'h', engineKey: 'habit:h:x', startsAt: new Date(at('15:20', TUE)), endsAt: new Date(at('15:35', TUE)) });
+    const desired = await computeDesiredSchedule(fakeRepos({ settings: weekdaySettings(hours), categories: [makeCategory()], habits: [threeAWeek], blocks: [row] }), 'u1', at('15:16', TUE));
+    expect(desired.blocks.filter((b) => b.sourceType === 'habit').map((b) => new Date(b.start).toISOString().slice(5, 16))).toEqual(['03-31T15:20', '04-01T07:00', '04-02T07:00']);
   });
 
   it('no reserve when nothing would be crowded: 2 a week, Monday and Tuesday preferred windows free before a closed Wednesday — both placed now', async () => {

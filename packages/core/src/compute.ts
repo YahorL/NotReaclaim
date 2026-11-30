@@ -120,7 +120,8 @@ function withoutEdgeHeldMisses(input: AssembledScheduleInput, result: ScheduleRe
  * without one: today's afternoon, say), it would take time from other work for a slot the closed
  * day could give it properly. So that habit asks its period for one fewer: the engine places
  * occurrences best slot first, so the one dropped is the worst one; the day gets it once it
- * opens. Only when the plan has such a worse slot; otherwise nothing changes (no extra run).
+ * opens. Only when the plan has such a worse slot that is not on the calendar already; otherwise
+ * nothing changes (no extra run).
  */
 function withTightWeekReserve(
   input: AssembledScheduleInput,
@@ -136,8 +137,11 @@ function withTightWeekReserve(
     const period = habit.periods[h.periodIndex];
     if (!period) continue;
     const good = habit.preferredWindows && habit.preferredWindows.length > 0 ? habit.preferredWindows : input.workingWindows;
+    // An occurrence already on the calendar there (one of its existing slots) is left alone:
+    // reserving now would delete it, only to create one on the closed day later.
+    const onCalendar = (b: { start: number; end: number }) => (habit.existingSlots ?? []).some((x) => x.start === b.start && x.end === b.end);
     const worse = result.blocks.some((b) => b.sourceType === 'habit' && b.sourceId === habit.id && !pinnedIds.has(b.id)
-      && b.start >= period.start && b.start < period.end && !inside(b, good));
+      && b.start >= period.start && b.start < period.end && !inside(b, good) && !onCalendar(b));
     if (worse) reserved.add(habit.id);
   }
   if (reserved.size === 0) return { input, result, reserved };
