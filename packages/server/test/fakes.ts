@@ -9,7 +9,7 @@ import type {
   OAuthRepository, OAuthGrant, OAuthAuthCode, OAuthAccessToken, OAuthRefreshToken, TokenInput,
 } from '@notreclaim/db';
 import type { GoogleIdentity } from '@notreclaim/google';
-import type { PendingDeleteRef, PendingGoogleDelete } from '@notreclaim/db';
+import type { PendingDeleteRef, PendingGoogleDelete, NotHereSlot, CreateNotHereSlotInput } from '@notreclaim/db';
 import { buildApp, makeAfterMutation, type AppDeps } from '../src/app.js';
 import { loadMcpConfig, type McpConfig } from '../src/config.js';
 import type { ServiceContext } from '../src/services/context.js';
@@ -457,6 +457,35 @@ export function fakeOAuthRepo(opts: { now?: () => number } = {}) {
  * calendar + event, the first time kept, oldest first, eviction beyond `maxPerUser`). `onEnqueue`
  * runs before each enqueue writes (a test can observe the world then, or throw to fail it).
  */
+/** In-memory "not here" markers (NotHereSlotRepository), scoped by user like the real one. */
+export function fakeNotHereRepo(seed: NotHereSlot[] = []) {
+  let rows: NotHereSlot[] = [...seed];
+  let n = 0;
+  const createCalls: Array<{ userId: string; data: CreateNotHereSlotInput; opts: { now?: Date; maxPerUser?: number } }> = [];
+  return {
+    all: () => rows.map((r) => ({ ...r })),
+    createCalls,
+    async create(userId: string, data: CreateNotHereSlotInput, opts: { now?: Date; maxPerUser?: number } = {}) {
+      createCalls.push({ userId, data, opts });
+      const row: NotHereSlot = {
+        id: data.id ?? `nh-${++n}`, userId, taskId: data.taskId ?? null, habitId: data.habitId ?? null,
+        startsAt: data.startsAt, endsAt: data.endsAt, createdAt: opts.now ?? new Date(),
+      };
+      rows.push(row);
+      return { ...row };
+    },
+    async listLive(userId: string, now: Date) {
+      return rows.filter((r) => r.userId === userId && r.endsAt.getTime() >= now.getTime() - 24 * 3_600_000).map((r) => ({ ...r }));
+    },
+    async remove(userId: string, id: string) {
+      const row = rows.find((r) => r.id === id && r.userId === userId);
+      if (!row) throw new NotFoundError(`NotHereSlot ${id} not found`);
+      rows = rows.filter((r) => r !== row);
+      return { ...row };
+    },
+  };
+}
+
 export function fakePendingDeleteRepo(opts: { onEnqueue?: (userId: string, refs: readonly PendingDeleteRef[]) => void | Promise<void> } = {}) {
   let rows: PendingGoogleDelete[] = [];
   let n = 0;
@@ -562,6 +591,8 @@ export interface TestAppOptions {
   googleReachability?: AppDeps['googleReachability'];
   /** The pending-delete list; defaults to a fresh fakePendingDeleteRepo (returned as `pendingDeletes`). */
   pendingDeletes?: ReturnType<typeof fakePendingDeleteRepo>;
+  /** "Not here" markers; defaults to a fresh fakeNotHereRepo (returned as `notHere`). */
+  notHere?: ReturnType<typeof fakeNotHereRepo>;
 }
 
 export function buildTestApp(opts: TestAppOptions = {}) {
@@ -582,6 +613,7 @@ export function buildTestApp(opts: TestAppOptions = {}) {
   } as User]);
   const invites = fakeInviteRepo({ valid: new Set(opts.validInvites ?? []) });
   const pendingDeletes = opts.pendingDeletes ?? fakePendingDeleteRepo();
+  const notHere = opts.notHere ?? fakeNotHereRepo();
   const reconcileCalls: Array<{ userId: string; now: number }> = [];
   const withUserLock = opts.withUserLock ?? createUserLock();
   // Read at exchange time, not captured at build: a helper holding only the built app can sign in as another user.
@@ -603,7 +635,7 @@ export function buildTestApp(opts: TestAppOptions = {}) {
   events.subscribe((e) => emitted.push(e));
 
   const deps: AppDeps = {
-    repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites, oauth, pendingGoogleDeletes: pendingDeletes },
+    repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites, oauth, pendingGoogleDeletes: pendingDeletes, notHere },
     google: {
       client: {
         getConsentUrl: () => 'https://consent.example/auth',
@@ -647,7 +679,7 @@ export function buildTestApp(opts: TestAppOptions = {}) {
 
   return {
     app, deps, settings, tasks, habits, scheduledBlocks, calendarEvents, categories, users, invites, reconcileCalls, emitted, events, withUserLock,
-    identityCalls, setIdentity, FIXED_NOW, oauth, pendingDeletes,
+    identityCalls, setIdentity, FIXED_NOW, oauth, pendingDeletes, notHere,
   };
 }
 

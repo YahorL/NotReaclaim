@@ -12,6 +12,7 @@ import {
   createInviteCodeRepository,
   createOAuthRepository,
   createPendingGoogleDeleteRepository,
+  createNotHereSlotRepository,
 } from '@notreclaim/db';
 import {
   createGoogleClient,
@@ -63,8 +64,9 @@ async function main(): Promise<void> {
   const oauth = createOAuthRepository(prisma);
   // Google events whose row is gone but whose delete is unconfirmed: durable (pending-deletes.ts).
   const pendingGoogleDeletes = createPendingGoogleDeleteRepository(prisma);
+  const notHere = createNotHereSlotRepository(prisma);
 
-  const schedulingRepos = { settings, calendarEvents, tasks, habits, scheduledBlocks, categories };
+  const schedulingRepos = { settings, calendarEvents, tasks, habits, scheduledBlocks, categories, notHere };
 
   // ONE lock per process, shared by both replan paths (around compute + apply) and the block
   // routes (around each read-modify-write): an edit waits for an in-flight apply instead of
@@ -150,7 +152,7 @@ async function main(): Promise<void> {
 
   const app = buildApp({
     logger: true,
-    repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites, oauth, pendingGoogleDeletes },
+    repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites, oauth, pendingGoogleDeletes, notHere },
     google: { client, tokens },
     replan,
     withUserLock: userLock,

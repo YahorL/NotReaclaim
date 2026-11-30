@@ -39,6 +39,14 @@ describe('NotHereSlotRepository', () => {
     expect(m1.id).not.toBe(m3.id);
   });
 
+  it('takes the removed block\'s id as its own when given (Undo by the tile\'s id)', async () => {
+    const u = await users.create({ email: 'n3@example.com' });
+    const t = await task(u.id);
+    const m = await repo.create(u.id, { id: 'block-123', taskId: t.id, startsAt: at(9), endsAt: at(10) }, { now: at(8) });
+    expect(m.id).toBe('block-123');
+    expect((await repo.remove(u.id, 'block-123')).id).toBe('block-123');
+  });
+
   it('remove is scoped by user (NotFoundError otherwise); markers go with their task, habit or user', async () => {
     const a = await users.create({ email: 'na@example.com' });
     const b = await users.create({ email: 'nb@example.com' });

@@ -1,10 +1,12 @@
 import type { PrismaClient, NotHereSlot } from '@prisma/client';
 import { NotFoundError } from '../errors.js';
 
-/** A "not here" marker to record: the removed tile's range, for exactly one task or habit. */
-export type CreateNotHereSlotInput =
-  | { taskId: string; habitId?: undefined; startsAt: Date; endsAt: Date }
-  | { habitId: string; taskId?: undefined; startsAt: Date; endsAt: Date };
+/**
+ * A "not here" marker to record: the removed tile's range, for exactly one task or habit. `id`
+ * (optional) is the removed block's id, so a client that removed the tile can undo it by that id.
+ */
+export type CreateNotHereSlotInput = { id?: string; startsAt: Date; endsAt: Date }
+  & ({ taskId: string; habitId?: undefined } | { habitId: string; taskId?: undefined });
 
 /**
  * How long after its end a marker is still read: a habit marker skips its whole day, which can
@@ -32,7 +34,7 @@ export function createNotHereSlotRepository(prisma: PrismaClient) {
       const now = opts.now ?? new Date();
       await prisma.notHereSlot.deleteMany({ where: { userId, endsAt: { lt: new Date(now.getTime() - NOT_HERE_GRACE_MS) } } });
       const row = await prisma.notHereSlot.create({
-        data: { userId, taskId: data.taskId ?? null, habitId: data.habitId ?? null, startsAt: data.startsAt, endsAt: data.endsAt, createdAt: now },
+        data: { ...(data.id ? { id: data.id } : {}), userId, taskId: data.taskId ?? null, habitId: data.habitId ?? null, startsAt: data.startsAt, endsAt: data.endsAt, createdAt: now },
       });
       if (opts.maxPerUser !== undefined) {
         const count = await prisma.notHereSlot.count({ where: { userId } });

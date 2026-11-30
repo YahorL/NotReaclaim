@@ -180,6 +180,7 @@ describe('schedule routes', () => {
         planLocally: (userId, now, report) => planLocally({
           settings: ctx.settings, calendarEvents: ctx.calendarEvents, tasks: { listByUser: async () => [taskX] },
           habits: { listByUser: async () => [] }, scheduledBlocks: ctx.scheduledBlocks, categories: { listByUser: async () => [] },
+          notHere: ctx.notHere,
         }, ctx.scheduledBlocks, userId, now, undefined, report),
         isConnected: async () => false,
       });
@@ -221,15 +222,16 @@ describe('schedule routes', () => {
       await vi.waitFor(() => expect([...s.pending.values()]).toEqual([]));
     });
 
-    it('a never-Started block: still no replan', async () => {
+    it('a never-Started FUTURE block ("not here", 2026-12-01): re-planned at once, its time placed elsewhere, never back at 11:00–12:00', async () => {
       const s = setup([block({ id: 'y', taskId: 'tX', engineKey: 'task:tX:0', startsAt: at('11:00'), endsAt: at('12:00') })]);
       s.setClock('09:10');
       const token = await tokenFor(s.ctx.app);
       const res = await s.ctx.app.inject({ method: 'DELETE', url: '/schedule/y', headers: { authorization: `Bearer ${token}` } });
       expect(res.statusCode).toBe(204);
-      await new Promise((r) => setImmediate(r));
-      expect(s.replanned).toEqual([]);
-      expect(await s.rows()).toEqual([]);
+      await vi.waitFor(async () => expect((await s.rows()).filter((r) => r.taskId === 'tX')).toHaveLength(1));
+      expect(s.replanned).toEqual([at('09:10').getTime()]);
+      const [rest] = (await s.rows()).filter((r) => r.taskId === 'tX');
+      expect(rest!.endsAt.getTime() <= at('11:00').getTime() || rest!.startsAt.getTime() >= at('12:00').getTime()).toBe(true);
     });
   });
 

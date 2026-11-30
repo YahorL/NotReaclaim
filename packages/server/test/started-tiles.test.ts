@@ -117,11 +117,11 @@ describe('DELETE of a running Started block is refused; a past task block is rem
     expect(a.reconcileCalls).toEqual([]);
   });
 
-  it('a future, never-Started block: 204 and still no replan (unchanged until part 2)', async () => {
+  it('a future, never-Started block: 204, "not here" (part 2, 2026-12-01): its slot remembered and re-planned at once', async () => {
     const a = await app([block({ id: 'x', startsAt: iso('14:00'), endsAt: iso('15:00') })], '11:00');
     expect((await a.send('DELETE', '/schedule/x')).statusCode).toBe(204);
-    await new Promise((r) => setImmediate(r));
-    expect(a.reconcileCalls).toEqual([]);
+    await vi.waitFor(() => expect(a.reconcileCalls).toHaveLength(1));
+    expect(a.notHere.all()).toEqual([expect.objectContaining({ id: 'x', startsAt: iso('14:00'), endsAt: iso('15:00') })]);
   });
 
   it('a running never-Started block (automatic tracking): the API still deletes it (only the web hides its ×)', async () => {

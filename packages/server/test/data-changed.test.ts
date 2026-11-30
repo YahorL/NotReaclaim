@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { CalendarEvent, Category, Habit, ScheduledBlock, Settings, Task } from '@notreclaim/db';
 import { buildTestApp, tokenFor, type TestAppOptions } from './fakes.js';
 import { createConnectionRegistry } from '../src/connection-registry.js';
@@ -152,13 +152,13 @@ describe('no data.changed on a rejected request', () => {
 });
 
 describe('DELETE /schedule/:id', () => {
-  it('still triggers no replan (it only announces the change)', async () => {
+  it('a FUTURE block ("not here", 2026-12-01) is re-planned at once, after the announcement', async () => {
     // Fresh rows: the shared seed's b1 was Started by the Start case above (the fake repo writes
     // into the seed objects), and deleting a Started block does replan (2026-11-28).
     const { res, reconcileCalls, emitted } = await send({ ...seed, blocks: [blockRow()] }, successCases.find((c) => c.name === 'DELETE /schedule/:id')!);
     expect(res.statusCode).toBe(204);
-    expect(reconcileCalls).toEqual([]);
-    expect(emitted.some((e) => e.type === 'schedule.updated')).toBe(false);
+    await vi.waitFor(() => expect(reconcileCalls).toHaveLength(1));
+    expect(emitted.findIndex((e) => e.type === 'data.changed')).toBeLessThan(emitted.findIndex((e) => e.type === 'schedule.updated'));
   });
 });
 

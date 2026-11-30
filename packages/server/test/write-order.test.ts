@@ -304,7 +304,7 @@ describe('POST /schedule/:id/start and /stop: time snapping', () => {
 describe('DELETE /schedule/:id: order', () => {
   const mirrored = block({ id: 'b1', pinned: true, googleEventId: 'g-1', googleCalendarId: 'cal-auto' });
 
-  it('peeks, looks up the token, then re-reads and awaits the Google delete while the row still exists, then deletes the row, then announces (no replan)', async () => {
+  it('peeks, looks up the token, then re-reads and awaits the Google delete while the row still exists, then deletes the row, then announces, then (a future block: "not here") ONE replan', async () => {
     const h = harness({ settings: settings(), blocks: [mirrored] });
     const res = await h.send('DELETE', '/schedule/b1');
     expect(res.statusCode).toBe(204);
@@ -316,7 +316,7 @@ describe('DELETE /schedule/:id: order', () => {
       'blocks.delete b1',
       'emit data.changed [schedule,tasks] | replans=0',
     ]);
-    expect(h.reconcileCalls).toEqual([]);
+    expect(h.reconcileCalls).toHaveLength(1);
   });
 
   it('a mirrored, ENDED Started block (removed from the record): the same order, then ONE replan after the announcement', async () => {

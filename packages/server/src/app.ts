@@ -12,6 +12,7 @@ import type {
   InviteCodeRepository,
   OAuthRepository,
   PendingGoogleDeleteRepository,
+  NotHereSlotRepository,
 } from '@notreclaim/db';
 import type { McpConfig, RegistrationMode } from './config.js';
 import type { GoogleClient, TokenService, ReconcileResult } from '@notreclaim/google';
@@ -60,6 +61,8 @@ export interface AppDeps {
     oauth: OAuthRepository;
     /** Google events whose row is gone but whose delete is unconfirmed (pending-deletes.ts). */
     pendingGoogleDeletes: Pick<PendingGoogleDeleteRepository, 'enqueue' | 'removeEvents'>;
+    /** "Not here" markers (2026-12-01): written by DELETE /schedule/:id and Undo, read by planning. */
+    notHere: Pick<NotHereSlotRepository, 'create' | 'remove' | 'listLive'>;
   };
   google: {
     client: Pick<

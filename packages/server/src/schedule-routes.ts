@@ -17,6 +17,9 @@ import { announceBlockWrite as emitBlockWrite, createPinnedBlock, updateBlock } 
 /** A Started block still running or ahead (the web's "running Started block" rule). */
 const isRunningStarted = (row: ScheduledBlock, now: number) => row.startedAt != null && row.endsAt.getTime() > now;
 
+/** At most this many live "not here" markers per user; the oldest are dropped first. */
+export const NOT_HERE_MAX_PER_USER = 200;
+
 /** Why DELETE of a running Started block is refused. */
 export const RUNNING_DELETE_MESSAGE =
   'This block is running: it cannot be deleted. Use Stop to end it (the time worked is kept); once it has ended you can remove it from the record.';
@@ -245,6 +248,9 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     // Whether the row this request deleted was a PAST task block (read under the lock): removing
     // it from the record changes the task's remaining time, so it is planned again at once.
     let deletedPast = false;
+    // "Not here" (decision 2026-11-30, built 2026-12-01): the marker recorded for a FUTURE task block
+    // or habit occurrence — its task avoids that range, its habit skips that day — re-planned at once.
+    let notHereId: string | null = null;
     // The row as this request deleted it (for its possible unadopted event, after the lock).
     const deleted: { row?: ScheduledBlock } = {};
 
@@ -264,6 +270,14 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       deletedPast = row.taskId != null && row.endsAt.getTime() <= now;
       // Drift (which runs outside the lock) removing it after the read above still counts as deleted.
       await removeBlockAndEvent(app, deps, userId, row, token, onFailure);
+      // Recorded after the row's own delete: a crash between the two only loses the marker (the
+      // time then comes back at the next replan, as before "not here").
+      if (row.startsAt.getTime() > now && (row.taskId != null || row.habitId != null)) {
+        const range = { startsAt: row.startsAt, endsAt: row.endsAt };
+        const owner = row.taskId != null ? { taskId: row.taskId } : { habitId: row.habitId! };
+        // The marker takes the block's id: the client that removed the tile undoes it by that id.
+        notHereId = (await deps.repos.notHere.create(userId, { id: row.id, ...owner, ...range }, { now: new Date(now), maxPerUser: NOT_HERE_MAX_PER_USER })).id;
+      }
       deleted.row = row;
       return 'done';
     });
@@ -275,7 +289,21 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     // Tell the other tabs; no replan (there are no replan counts to report) unless a past task
     // block went, see above.
     announceBlockWrite(userId);
-    if (deletedPast) afterMutation(userId);
+    if (deletedPast || notHereId != null) afterMutation(userId);
+    return reply.code(204).send();
+  });
+
+  /**
+   * Undo of "not here": forgets the marker (under the lock, like every write planning reads) and
+   * re-plans. 404 for an unknown marker or another user's. The time usually comes back to the same
+   * slot (the plan is deterministic), but nothing promises it.
+   */
+  app.delete('/schedule/not-here/:id', guard, async (request, reply) => {
+    const { id } = idParamSchema.parse(request.params);
+    const { userId } = request;
+    await deps.withUserLock(userId, () => deps.repos.notHere.remove(userId, id));
+    deps.events.emit(dataChanged(userId, 'schedule'));
+    afterMutation(userId);
     return reply.code(204).send();
   });
 }
