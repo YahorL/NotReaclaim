@@ -480,6 +480,30 @@ describe('Planner block selection', () => {
       await waitFor(() => expect(undoNotHere).toHaveBeenCalledWith('b1'));
     });
 
+    it('a FUTURE habit occurrence: × also shows "Moved elsewhere" with Undo', async () => {
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      const undoNotHere = vi.fn(async () => undefined);
+      const habitBlock = [{ ...blocks[0]!, taskId: null, habitId: 'h1', engineKey: 'habit:h1:x', title: 'Morning walk' }];
+      renderWithProviders(<ToastProvider><Planner now={() => NOW} /></ToastProvider>, { api: makeApi({ getSchedule: vi.fn(async () => habitBlock), deleteScheduledBlock, undoNotHere }) });
+      await waitFor(() => expect(tileOf('Morning walk')).toBeTruthy());
+      fireEvent.click(within(tileOf('Morning walk')!).getByRole('button', { name: /not here/i, hidden: true }));
+      const toast = await screen.findByTestId('toast');
+      expect(toast).toHaveTextContent('Moved elsewhere');
+      fireEvent.click(within(toast).getByRole('button', { name: 'Undo' }));
+      await waitFor(() => expect(undoNotHere).toHaveBeenCalledWith('b1'));
+    });
+
+    it('a failed Undo says so (404, 500 or no answer): "Couldn\'t put it back in the plan"', async () => {
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      const undoNotHere = vi.fn(async () => { throw new ApiError(404, 'not_found', 'NotHereSlot b1 not found'); });
+      renderWithProviders(<ToastProvider><Planner now={() => NOW} /></ToastProvider>, { api: makeApi({ deleteScheduledBlock, undoNotHere }) });
+      await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
+      fireEvent.click(within(tileOf('Write spec')!).getByRole('button', { name: /not here/i, hidden: true }));
+      fireEvent.click(within(await screen.findByTestId('toast')).getByRole('button', { name: 'Undo' }));
+      await waitFor(() => expect(screen.getByTestId('toast')).toHaveTextContent("Couldn't put it back in the plan"));
+      expect(screen.getByTestId('toast')).toHaveAttribute('data-icon', 'warning');
+    });
+
     it('the card of a FUTURE block offers "Not here"', async () => {
       const deleteScheduledBlock = vi.fn(async () => undefined);
       renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ deleteScheduledBlock }) });

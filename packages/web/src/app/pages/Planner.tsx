@@ -6,6 +6,7 @@ import type { CalendarEvent, ScheduledBlock, Task } from '../../api/types';
 import { ApiError } from '../../api/client';
 import { queryKeys, useScheduleQuery, useCalendarEventsQuery, useSchedulePreviewQuery, useReplanMutation, useUpdateScheduledBlockMutation, useDeleteScheduledBlockMutation, useDeleteCalendarEventMutation, useUpdateCalendarEventMutation, useCreateScheduledBlockMutation, useTasksQuery, useHabitsQuery, useCategoriesQuery, useUpdateTaskMutation, useDeleteTaskMutation, useSettingsQuery, useStopBlockMutation, usePendingPlannerWrites, useUndoNotHereMutation } from '../../api/queries';
 import { useToast } from '../shell/ToastProvider';
+import { WARNING_TOAST_MS } from '../shell/PlannerWriteFeedback';
 import { dayColumns, daysThatFit, shiftDays, dayAnchor, rangeLabel, weekdayLabel } from '../planner/weekModel';
 import { toIso } from '../lib/time';
 import { isOverlayOpen } from '../lib/overlay';
@@ -53,6 +54,8 @@ const DRAWER_DESKTOP_CLASS = `${DESKTOP_DRAWER_SLOT} z-50`;
 
 /** How long the "Moved elsewhere — Undo" toast stays (long enough to reach its button). */
 export const NOT_HERE_TOAST_MS = 8000;
+/** Said when Undo of "not here" fails (no marker, a server error, or no answer). */
+export const UNDO_FAILED_TEXT = "Couldn't put it back in the plan.";
 
 export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   const nowMs = now();
@@ -401,7 +404,14 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       // "Not here" (2026-12-01): no confirmation — the server remembers the slot (under the block's
       // id) and plans the time elsewhere; Undo forgets it and re-plans.
       deleteBlock.mutate(id, {
-        onSuccess: () => toast.show('Moved elsewhere', { durationMs: NOT_HERE_TOAST_MS, action: { label: 'Undo', onClick: () => undoNotHere.mutate(id) } }),
+        onSuccess: () => toast.show('Moved elsewhere', {
+          durationMs: NOT_HERE_TOAST_MS,
+          action: {
+            label: 'Undo',
+            // A failed Undo must not look like it worked (404: no marker was saved, or it was dropped).
+            onClick: () => undoNotHere.mutate(id, { onError: () => toast.show(UNDO_FAILED_TEXT, { icon: 'warning', durationMs: WARNING_TOAST_MS }) }),
+          },
+        }),
       });
       return 'deleted';
     }
