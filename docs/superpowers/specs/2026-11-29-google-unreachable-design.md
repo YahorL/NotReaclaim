@@ -266,7 +266,7 @@ Each interaction is pinned by a test in `google/test/reconcile-unreachable.test.
   - reconcile remembers them per user — since 2026-11-30 as speculative entries of the durable pending-delete list (`ReconcileDeps.pendingDeletes`; this replaced the in-memory `unadoptedEvents` / `rememberUnadoptedEvents`);
   - on the next healthy cycle reconcile deletes `eventIdFor('block', rowId)`, best effort (404/410 = done), stopping when Google is unusable again.
 - **The flush is gentle** (re-review, 2026-11-29):
-  - at most 25 deletes per healthy cycle (now `PENDING_DELETE_DRAIN_PER_CYCLE`), oldest first, the rest next cycle (nearly all answer 404);
+  - at most 25 deletes per healthy cycle (now `PENDING_DELETE_DRAIN_PER_CYCLE`), fewest failed attempts first, then oldest, the rest next cycle (nearly all answer 404);
   - an entry Google refuses with a definite 4xx that is not a usage limit is dropped at once (with one log line) instead of being retried for the whole retention (now 30 days);
   - a usage limit or another sign Google is unusable stops the flush and keeps the entries.
 - **Rows that had a stored event id:** since step 2's first cut (2026-11-30) these are recorded too, by every route that removes one.

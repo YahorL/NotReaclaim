@@ -299,6 +299,22 @@ describe('one entry Google keeps failing on does not hold the others back (head-
     expect(w.pending.all().map((e) => [e.googleEventId, e.attempts])).toEqual([['x1', 1], ['x2', 1]]);
   });
 
+  it('the cost of entries Google keeps failing on is bounded: at most two failing calls per healthy cycle however many are stuck, and they take turns', async () => {
+    const w = world([task('a', 3, 60)]);
+    await w.cycle('08:00');
+    const stuck = ['s1', 's2', 's3', 's4', 's5'];
+    for (const [i, id] of stuck.entries()) await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: id }], at('08:00') + i);
+    const calls: string[] = [];
+    w.client.deleteEvent = async (_t, _cal, id) => {
+      if (stuck.includes(id)) { calls.push(id); throw new GoogleApiError(503, 'backend error'); }
+    };
+    for (const [i, t] of ['08:10', '08:15', '08:20', '08:25', '08:30'].entries()) {
+      await w.cycle(t);
+      expect(calls.length, t).toBe(2 * (i + 1));
+    }
+    expect(w.pending.all().map((e) => e.attempts)).toEqual([2, 2, 2, 2, 2]);
+  });
+
   it('two stuck entries at the head stop the first cycle, but the next cycle tries the others first: nothing waits behind them for 30 days', async () => {
     const w = world([task('a', 3, 60)]);
     await w.cycle('08:00');
