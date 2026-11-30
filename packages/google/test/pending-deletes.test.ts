@@ -488,3 +488,23 @@ describe('pending deletes × main\'s other batches', () => {
     expect(w.pending.all()).toEqual([]); // only the unrelated entry, drained
   });
 });
+
+describe('the drain runs outside the user lock', () => {
+  it('no pending delete is sent while reconcile holds the lock (a route waiting for it is never held up by Google)', async () => {
+    const w = world([task('a', 3, 60)]);
+    await w.cycle('08:00');
+    await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: 'gone-1' }], at('08:00'));
+    let locked = false;
+    let lockSections = 0;
+    const exclusive = async <T>(fn: () => Promise<T>) => { lockSections += 1; locked = true; try { return await fn(); } finally { locked = false; } };
+    const lockedAtDelete: boolean[] = [];
+    const del = w.client.deleteEvent.bind(w.client);
+    w.client.deleteEvent = async (t, cal, id) => { if (id === 'gone-1') lockedAtDelete.push(locked); return del(t, cal, id); };
+    w.clock.now = at('08:10');
+    await reconcile({ ...w.processDepsFor(), exclusive }, 'u1', w.clock.now);
+    expect(lockSections).toBeGreaterThan(0);
+    expect(lockedAtDelete).toEqual([false]);
+    expect(w.pending.all()).toEqual([]);
+  });
+});
+

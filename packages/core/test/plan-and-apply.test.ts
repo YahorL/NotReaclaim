@@ -578,7 +578,7 @@ describe('rows with no event id removed while Google could not be called are rep
     let settled = false;
     await planDeferred(w.repos, w.s, 'u1', at('08:10'), exclusive, undefined, undefined, async (ids) => {
       told.push({ ids, locked, rowGone: !w.s.rows().some((r) => r.id === 'N') });
-      await Promise.resolve();
+      await new Promise<void>((r) => setTimeout(r, 0)); // a real tick: only an awaited callback has settled
       settled = true;
     });
     expect(told).toEqual([{ ids: ['N'], locked: false, rowGone: true }]);
