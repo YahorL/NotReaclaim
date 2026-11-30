@@ -434,3 +434,27 @@ describe('"not here" through Google (2026-12-01)', () => {
     expect(w.writes()).toEqual(before);
   });
 });
+
+describe('"not here" on a HELD task through Google (review 2026-11-30)', () => {
+  it('× on the 2nd of 3 pieces while the 1st (Started) runs: one insert for its hour elsewhere, no write to the untouched 3rd', async () => {
+    const markers: NotHereSlot[] = [];
+    const w = world({ requireStartToTrack: false, tasks: [task(3)], notHere: markers });
+    await w.poll(at('08:00'));
+    const [p0, p1, p2] = [...w.store.rows()].sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
+    w.client.clock = at('09:00');
+    await w.store.update('u1', p0!.id, startBlockPatch(p0!.startsAt.getTime(), p0!.endsAt.getTime(), at('09:00')));
+    await w.poll(at('09:00'));
+    // DELETE /schedule/<p1> at 09:05: row and event removed, marker recorded under the block's id.
+    w.client.clock = at('09:05');
+    await w.client.deleteEvent('access', 'cal-auto', p1!.googleEventId!);
+    await w.store.delete('u1', p1!.id);
+    markers.push({ id: p1!.id, userId: 'u1', taskId: 't1', habitId: null, engineKey: p1!.engineKey, startsAt: p1!.startsAt, endsAt: p1!.endsAt, createdAt: new Date(at('09:05')) });
+    const before = w.writes();
+    const third = { ...w.store.rows().find((r) => r.id === p2!.id)! };
+    await w.poll(at('09:05'));
+    await w.poll(at('09:10'));
+    expect(w.writes()).toEqual({ ...before, insert: before.insert + 1 });
+    expect(w.store.rows().find((r) => r.id === p2!.id)).toMatchObject({ engineKey: third.engineKey, startsAt: third.startsAt, googleEventId: third.googleEventId });
+    expect(w.client.times()).toEqual(['09:00–10:00', '11:00–12:00', '12:00–13:00']);
+  });
+});

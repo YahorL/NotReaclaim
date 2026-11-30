@@ -290,6 +290,21 @@ export async function assembleScheduleInput(
   // may use it); a habit skips the eligible day such an occurrence was on.
   const notHere = repos.notHere ? await repos.notHere.listLive(userId, new Date(now)) : [];
   const notHereFor = (key: 'taskId' | 'habitId', id: string) => notHere.filter((m) => m[key] === id);
+  // The key indexes of a task's removed pieces: reserved, so no other piece is renumbered into one.
+  const notHereKeyIndexes = (taskId: string) => notHereFor('taskId', taskId)
+    .map((m) => taskChunkIndex(m.engineKey, taskId)).filter((i): i is number => i != null);
+  // A HELD task plans no more than its pieces planned ahead (see heldTaskIds), so a piece removed
+  // with × would otherwise wait for the hold to end. Its length stays in the budget until the time
+  // has been planned again: a marker counts while it is still ahead and no row of the task was
+  // created at or after it (the replan that re-places the time creates that row). Two quick ×
+  // count both; × on the replacement counts only the newer marker. Bounded by `remaining`.
+  const notHereBudgetMs = (taskId: string) => {
+    const newestRow = Math.max(-Infinity, ...[...blocks, ...startedBeyond]
+      .filter((b) => b.taskId === taskId).map((b) => b.createdAt.getTime()));
+    return notHereFor('taskId', taskId)
+      .filter((m) => m.endsAt.getTime() > now && m.createdAt.getTime() > newestRow)
+      .reduce((sum, m) => sum + (m.endsAt.getTime() - m.startsAt.getTime()), 0);
+  };
   const edge = horizonEdgeDay(timezone, horizonEnd.getTime());
   const edgeClosed = edge != null && allHabits.some((h) =>
     h.status === 'active'
@@ -307,7 +322,7 @@ export async function assembleScheduleInput(
     const spent = computeSpentMs(t.id, blocks, settings.requireStartToTrack, now);
     let remaining = flexible.durationMs - (taskCoverageMs.get(t.id) ?? 0) - spent;
     // Held: keep what is planned, add nothing (see heldTaskIds).
-    if (heldTaskIds.has(t.id)) remaining = Math.min(remaining, plannedAheadMs(t.id));
+    if (heldTaskIds.has(t.id)) remaining = Math.min(remaining, plannedAheadMs(t.id) + notHereBudgetMs(t.id));
     if (remaining <= 0) continue;
     // Listed only once the task is known to reach the engine: one fully covered by pinned
     // blocks never gets there, so it has nothing to be filtered out of downstream.
@@ -342,7 +357,7 @@ export async function assembleScheduleInput(
       // the engine numbers the pieces from `first` and skips every key a Started or pinned row holds:
       // no key is ever reissued, whatever the piece count, and Starting (or dragging) a later piece
       // renumbers nothing.
-      const skip = [...held, ...(pinnedKeyIndexes.get(t.id) ?? [])].filter((i) => i >= first);
+      const skip = [...held, ...(pinnedKeyIndexes.get(t.id) ?? []), ...notHereKeyIndexes(t.id)].filter((i) => i >= first);
       tasks.push({
         ...flexible, durationMs: remaining, allowedWindows,
         ...(first ? { firstChunkIndex: first } : {}),
@@ -356,7 +371,13 @@ export async function assembleScheduleInput(
     // then leaves the earlier pieces' numbering, and so their rows and events, alone.
     const pieces = Math.max(1, Math.ceil(remaining / flexible.maxChunkMs));
     if (held.some((i) => i >= first && i < first + pieces)) first = Math.max(...held) + 1;
-    tasks.push({ ...flexible, durationMs: remaining, allowedWindows, ...(first ? { firstChunkIndex: first } : {}) });
+    // A "not here" piece's key stays reserved: the engine skips it, so the task's other pieces keep
+    // their keys (rows and events) instead of being renumbered into it. Absent without markers.
+    const notHereSkip = notHereKeyIndexes(t.id).filter((i) => i >= first);
+    tasks.push({
+      ...flexible, durationMs: remaining, allowedWindows, ...(first ? { firstChunkIndex: first } : {}),
+      ...(notHereSkip.length > 0 ? { skipChunkIndexes: notHereSkip } : {}),
+    });
   }
 
   const habits: EngineHabit[] = [];

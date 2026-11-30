@@ -164,3 +164,156 @@ describe('"not here": no churn, and no markers means nothing changes', () => {
     expect(b).toEqual(a);
   });
 });
+
+/**
+ * A world that replans like planLocally through a counting mirror, over a store that stamps
+ * `createdAt` with the clock and enforces the unique engine key; `notHere(row)` does what
+ * DELETE /schedule/:id does for a future block (row and event gone, marker recorded).
+ */
+function world(tasks: Task[], s: Settings = settings()) {
+  let clock = NOW;
+  let rows: DbScheduledBlock[] = [];
+  let k = 0;
+  const markers: NotHereSlot[] = [];
+  const google = { create: 0, update: 0, delete: 0 };
+  const writesTo = new Map<string, number>();
+  const touch = (id: string) => writesTo.set(id, (writesTo.get(id) ?? 0) + 1);
+  const store = {
+    listByUserInRange: async (_u: string, a: Date, b: Date) => rows.filter((r) => r.startsAt < b && r.endsAt > a),
+    create: async (userId: string, data: Partial<DbScheduledBlock>) => {
+      if (data.engineKey && rows.some((r) => r.engineKey === data.engineKey)) throw new Error(`unique key ${data.engineKey}`);
+      const row = makeBlock({ id: `r${++k}`, userId, taskId: null, ...data, createdAt: new Date(clock) });
+      rows.push(row);
+      return row;
+    },
+    update: async (_u: string, id: string, data: Partial<DbScheduledBlock>) => { touch(id); const row = rows.find((r) => r.id === id)!; Object.assign(row, data); return row; },
+    delete: async (_u: string, id: string) => { touch(id); rows = rows.filter((r) => r.id !== id); },
+  };
+  const mirror = {
+    create: async () => { google.create++; return { googleEventId: `g${k}`, googleCalendarId: 'auto' }; },
+    update: async (_b: unknown, row: DbScheduledBlock) => { google.update++; touch(row.id); return undefined; },
+    delete: async (row: DbScheduledBlock) => { google.delete++; touch(row.id); },
+  };
+  const rp = { ...fakeRepos({ settings: s, tasks }), scheduledBlocks: store, notHere: { listLive: async () => markers } };
+  const replan = async (at2: number) => {
+    clock = at2;
+    const r = await computeDesiredSchedule(rp, 'u1', at2);
+    await applyDesiredSchedule(store as never, 'u1', r, { now: at2, horizonEnd: horizonEndMs(at2, 7), requireStartToTrack: s.requireStartToTrack, requireStartSince: null, mirror: mirror as never });
+    return r;
+  };
+  const notHere = (row: DbScheduledBlock, at2: number) => {
+    clock = at2;
+    rows = rows.filter((r) => r !== row);
+    markers.push(marker({ id: row.id, taskId: row.taskId, habitId: row.habitId, engineKey: row.engineKey, startsAt: row.startsAt, endsAt: row.endsAt, createdAt: new Date(at2) }));
+  };
+  const of = (taskId: string) => rows.filter((r) => r.taskId === taskId).sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
+  const times = (taskId: string) => of(taskId).map((r) => `${r.startsAt.toISOString().slice(11, 16)}–${r.endsAt.toISOString().slice(11, 16)}${r.startedAt ? '*' : ''}`);
+  return { store, replan, notHere, of, times, google, writesTo, rows: () => rows };
+}
+
+describe('"not here" × keys and the hold (review 2026-11-30, item 3)', () => {
+  it('a task not held: × on the 2nd of 3 pieces — the 3rd keeps its row, key and event (zero writes to it); one new piece elsewhere', async () => {
+    const w = world([task('X', 3)]);
+    await w.replan(NOW);
+    expect(w.times('X')).toEqual(['09:00–10:00', '10:00–11:00', '11:00–12:00']);
+    const [, second, third] = w.of('X');
+    const thirdKey = third!.engineKey;
+    const before = { ...w.google };
+    const writesBefore = w.writesTo.get(third!.id) ?? 0;
+    w.notHere(second!, at('08:05'));
+    await w.replan(at('08:05'));
+    expect(w.writesTo.get(third!.id) ?? 0).toBe(writesBefore);
+    expect(w.of('X').find((r) => r.id === third!.id)).toMatchObject({ engineKey: thirdKey, startsAt: new Date(at('11:00')) });
+    expect(w.times('X')).toEqual(['09:00–10:00', '11:00–12:00', '12:00–13:00']);
+    expect({ create: w.google.create - before.create, update: w.google.update - before.update, delete: w.google.delete - before.delete }).toEqual({ create: 1, update: 0, delete: 0 });
+  });
+
+  it('a HELD task (piece 1 Started and running): × on piece 2 re-plans its hour elsewhere at once; piece 3 untouched; nothing unscheduled', async () => {
+    const w = world([task('X', 3)]);
+    await w.replan(NOW);
+    const [first, second, third] = w.of('X');
+    Object.assign(first!, { pinned: true, startedAt: new Date(at('09:00')) }); // Start on time
+    await w.replan(at('09:00'));
+    const before = { ...w.google };
+    const writesBefore = w.writesTo.get(third!.id) ?? 0;
+    w.notHere(second!, at('09:05'));
+    const r = await w.replan(at('09:05'));
+    expect(w.times('X')).toEqual(['09:00–10:00*', '11:00–12:00', '12:00–13:00']);
+    expect(w.writesTo.get(third!.id) ?? 0).toBe(writesBefore);
+    expect(r.unscheduled).toEqual([]);
+    expect({ create: w.google.create - before.create, update: w.google.update - before.update, delete: w.google.delete - before.delete }).toEqual({ create: 1, update: 0, delete: 0 });
+    // Later replans keep it: the marker no longer counts once its replacement exists (no growth).
+    await w.replan(at('09:30'));
+    expect(w.times('X')).toEqual(['09:00–10:00*', '11:00–12:00', '12:00–13:00']);
+  });
+
+  it('a HELD task after a LATE Start (15 minutes freed): × keeps the budget, and the freed time still waits for the block to end', async () => {
+    const w = world([task('X', 3)]);
+    await w.replan(NOW);
+    const [first, second] = w.of('X');
+    Object.assign(first!, { pinned: true, startedAt: new Date(at('09:20')), startsAt: new Date(at('09:15')) }); // late Start: 09:15–10:00
+    await w.replan(at('09:20'));
+    expect(w.of('X').reduce((a, b) => a + b.endsAt.getTime() - b.startsAt.getTime(), 0)).toBe(45 * M + 2 * H);
+    w.notHere(second!, at('09:25'));
+    await w.replan(at('09:25'));
+    await w.replan(at('09:30'));
+    // Still 45 (the Started block) + 120 planned ahead: the freed 15 minutes are not planned while it runs.
+    expect(w.of('X').reduce((a, b) => a + b.endsAt.getTime() - b.startsAt.getTime(), 0)).toBe(45 * M + 2 * H);
+    await w.replan(at('10:00'));
+    expect(w.of('X').reduce((a, b) => a + b.endsAt.getTime() - b.startsAt.getTime(), 0)).toBe(3 * H);
+  });
+
+  it('a HELD task whose removed hour finds no room before its deadline: reported unscheduled (and stays so on the next replan)', async () => {
+    const w = world([task('X', 3, { dueBy: new Date(at('12:00')) })]);
+    await w.replan(NOW);
+    const xs = w.of('X');
+    expect(w.times('X')).toEqual(['09:00–10:00', '10:00–11:00', '11:00–12:00']);
+    Object.assign(xs[0]!, { pinned: true, startedAt: new Date(at('09:00')) });
+    await w.replan(at('09:00'));
+    w.notHere(xs[1]!, at('09:05'));
+    const r = await w.replan(at('09:05'));
+    expect(r.unscheduled).toEqual([expect.objectContaining({ sourceId: 'X', remainingMs: H })]);
+    const again = await w.replan(at('09:10'));
+    expect(again.unscheduled).toEqual([expect.objectContaining({ sourceId: 'X', remainingMs: H })]);
+  });
+});
+
+describe('"not here" × other rules (review 2026-11-30, item 4)', () => {
+  it('a dated task on the closed edge day: its fallback windows see the cut too', async () => {
+    // Horizon 2 days from Monday 16:00: Wednesday is the partial edge day, kept closed by a habit
+    // whose preferred window (17:00–18:00) lies past the horizon end. A task due Thursday (after the
+    // edge day, so kept off it) has no room before: the dated fallback plans it on Wednesday
+    // morning (edgeUnclippedWindows) — and its marker 09:00–09:30 there must still be avoided.
+    const now = at('16:00');
+    const s = settings({ horizonDays: 2 });
+    const due = task('X', 0.5, { dueBy: new Date(at('10:00', '2026-01-08')) });
+    const evening = makeHabit({ id: 'h1', perPeriod: 1, eligibleDays: [3], chunkMs: 30 * M, preferredStartMinute: 1020, preferredEndMinute: 1080 });
+    const busy = [makeBlock({ id: 'mon', taskId: 'B', pinned: true, startsAt: new Date(at('16:00')), endsAt: new Date(at('17:00')) }),
+      makeBlock({ id: 'tue', taskId: 'B', pinned: true, startsAt: new Date(at('09:00', '2026-01-06')), endsAt: new Date(at('17:00', '2026-01-06')) })];
+    const base = { tasks: [due], habits: [evening], blocks: busy, s };
+    const without = await computeDesiredSchedule(repos(base), 'u1', now);
+    expect(without.blocks.filter((b) => b.sourceId === 'X').map((b) => b.start)).toEqual([at('09:00', '2026-01-07')]);
+    const r = await computeDesiredSchedule(repos({ ...base, markers: [marker({ taskId: 'X', startsAt: new Date(at('09:00', '2026-01-07')), endsAt: new Date(at('09:30', '2026-01-07')) })] }), 'u1', now);
+    expect(r.blocks.filter((b) => b.sourceId === 'X').map((b) => b.start)).toEqual([at('09:30', '2026-01-07')]);
+  });
+
+  it('one habit\'s marker never affects another habit', async () => {
+    const h = (id: string) => makeHabit({ id, title: id, perPeriod: 2, eligibleDays: [1, 2, 3, 4, 5], chunkMs: 30 * M });
+    const r = await computeDesiredSchedule(repos({
+      habits: [h('h1'), h('h2')], markers: [marker({ habitId: 'h1', startsAt: new Date(at('09:00')), endsAt: new Date(at('09:30')) })],
+    }), 'u1', NOW);
+    const daysOf = (id: string) => r.blocks.filter((b) => b.sourceId === id && b.start < at('00:00', '2026-01-12')).map((b) => new Date(b.start).toISOString().slice(0, 10));
+    expect(daysOf('h1')).not.toContain('2026-01-05');
+    expect(daysOf('h2')).toContain('2026-01-05');
+  });
+
+  it('the day a habit marker skips is the occurrence\'s START day (a 23:30–00:00 occurrence skips Monday, not Tuesday)', async () => {
+    const late = makeHabit({ id: 'h1', perPeriod: 2, eligibleDays: [1, 2, 3, 4, 5], chunkMs: 30 * M, preferredStartMinute: 1410, preferredEndMinute: 1440 });
+    const r = await computeDesiredSchedule(repos({
+      habits: [late], markers: [marker({ habitId: 'h1', startsAt: new Date(at('23:30')), endsAt: new Date(at('00:00', '2026-01-06')) })],
+    }), 'u1', NOW);
+    const days = r.blocks.filter((b) => b.sourceId === 'h1' && b.start < at('00:00', '2026-01-12')).map((b) => new Date(b.start).toISOString().slice(0, 10));
+    expect(days).not.toContain('2026-01-05');
+    expect(days).toContain('2026-01-06');
+  });
+});
