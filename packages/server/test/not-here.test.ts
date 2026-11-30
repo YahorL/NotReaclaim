@@ -54,6 +54,28 @@ describe('DELETE /schedule/:id on a FUTURE block: "not here"', () => {
     expect(a.emitted).toContainEqual({ type: 'data.changed', userId: 'u1', resources: ['schedule', 'tasks'] });
   });
 
+  it('the marker keeps the removed piece\'s engine key (its index stays reserved for the task)', async () => {
+    const a = await app([block({ engineKey: 'task:t1:1' })], '08:00');
+    await a.send('DELETE', '/schedule/b1');
+    expect(a.notHere.all()).toEqual([expect.objectContaining({ engineKey: 'task:t1:1' })]);
+  });
+
+  it('a marker that fails to save never fails the delete: 204, announced, re-planned, ONE warn line (the time may come back at the next replan)', async () => {
+    const notHere = fakeNotHereRepo();
+    notHere.create = async () => { throw new Error('db hiccup'); };
+    const ctx = buildTestApp({ blocks: [block()], settings: settings(), now: () => iso('08:00').getTime(), notHere });
+    await ctx.app.ready();
+    const warn = vi.spyOn(ctx.app.log, 'warn');
+    const token = await tokenFor(ctx.app);
+    const res = await ctx.app.inject({ method: 'DELETE', url: '/schedule/b1', headers: { authorization: `Bearer ${token}` } });
+    expect(res.statusCode).toBe(204);
+    expect(await ctx.scheduledBlocks.findById('u1', 'b1')).toBeNull();
+    expect(ctx.emitted).toContainEqual({ type: 'data.changed', userId: 'u1', resources: ['schedule', 'tasks'] });
+    await vi.waitFor(() => expect(ctx.reconcileCalls).toHaveLength(1));
+    const lines = warn.mock.calls.filter((c) => String(c[1]).includes('not here'));
+    expect(lines).toEqual([[{ err: expect.any(Error), userId: 'u1', blockId: 'b1' }, 'not here: marker not saved (the time may come back at the next replan)']]);
+  });
+
   it('a future habit occurrence: its slot is remembered for its habit (that day is skipped)', async () => {
     const a = await app([block({ taskId: null, habitId: 'h1', engineKey: 'habit:h1:x' })], '08:00');
     expect((await a.send('DELETE', '/schedule/b1')).statusCode).toBe(204);

@@ -250,7 +250,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     let deletedPast = false;
     // "Not here" (decision 2026-11-30, built 2026-12-01): the marker recorded for a FUTURE task block
     // or habit occurrence — its task avoids that range, its habit skips that day — re-planned at once.
-    let notHereId: string | null = null;
+    let removedFuture = false;
     // The row as this request deleted it (for its possible unadopted event, after the lock).
     const deleted: { row?: ScheduledBlock } = {};
 
@@ -273,10 +273,18 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       // Recorded after the row's own delete: a crash between the two only loses the marker (the
       // time then comes back at the next replan, as before "not here").
       if (row.startsAt.getTime() > now && (row.taskId != null || row.habitId != null)) {
+        removedFuture = true;
         const range = { startsAt: row.startsAt, endsAt: row.endsAt };
         const owner = row.taskId != null ? { taskId: row.taskId } : { habitId: row.habitId! };
-        // The marker takes the block's id: the client that removed the tile undoes it by that id.
-        notHereId = (await deps.repos.notHere.create(userId, { id: row.id, ...owner, ...range }, { now: new Date(now), maxPerUser: NOT_HERE_MAX_PER_USER })).id;
+        try {
+          // The marker takes the block's id (the client undoes it by that id) and keeps its engine
+          // key (that index stays reserved, so no other piece of the task is renumbered).
+          await deps.repos.notHere.create(userId, { id: row.id, engineKey: row.engineKey, ...owner, ...range }, { now: new Date(now), maxPerUser: NOT_HERE_MAX_PER_USER });
+        } catch (err) {
+          // The row is already gone: the delete must still succeed, be announced and re-planned.
+          // Losing the marker only means the time may come back to that slot at the next replan.
+          app.log.warn({ err, userId, blockId: row.id }, 'not here: marker not saved (the time may come back at the next replan)');
+        }
       }
       deleted.row = row;
       return 'done';
@@ -289,7 +297,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     // Tell the other tabs; no replan (there are no replan counts to report) unless a past task
     // block went, see above.
     announceBlockWrite(userId);
-    if (deletedPast || notHereId != null) afterMutation(userId);
+    if (deletedPast || removedFuture) afterMutation(userId);
     return reply.code(204).send();
   });
 
