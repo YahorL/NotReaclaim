@@ -7,7 +7,11 @@ deeper runbooks (`tailscale.md`, `google-oauth.md`, `auto-deploy.md`) where usef
 A Docker Compose stack on one origin:
 - **db** — `postgres:16`, data in a named volume `db-data`.
 - **server** — Fastify API (built from the repo `Dockerfile`, target `server`). Runs
-  `prisma migrate deploy` on start, then listens on container port 3000 (not published).
+  `prisma migrate deploy` on start, then listens on container port 3000 (not published). It
+  binds to all the container's interfaces (`HOST=0.0.0.0`, set by the image and the compose
+  file) so Caddy can reach it over the compose network; outside a container the API binds to
+  `127.0.0.1` unless `HOST` is set. Never add a `ports:` entry for `server`: Caddy is the only
+  way in.
 - **caddy** — serves the built React SPA and reverse-proxies the API on one origin. Published
   to **`127.0.0.1:8080`** only (host-local). Tailscale Serve fronts it with HTTPS.
 

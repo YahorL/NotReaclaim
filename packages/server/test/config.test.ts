@@ -31,6 +31,20 @@ describe('loadServerConfig', () => {
     expect(loadServerConfig({ JWT_SECRET: 's', WEB_CLIENT_URL: 'http://localhost:5173/' } as NodeJS.ProcessEnv).webClientUrl).toBe('http://localhost:5173');
   });
 
+  it('binds to loopback unless HOST is set', () => {
+    expect(loadServerConfig({ JWT_SECRET: 's' } as NodeJS.ProcessEnv).host).toBe('127.0.0.1');
+  });
+
+  it('treats a blank HOST as unset', () => {
+    expect(loadServerConfig({ JWT_SECRET: 's', HOST: '' } as NodeJS.ProcessEnv).host).toBe('127.0.0.1');
+    expect(loadServerConfig({ JWT_SECRET: 's', HOST: '   ' } as NodeJS.ProcessEnv).host).toBe('127.0.0.1');
+  });
+
+  it('reads HOST (trimmed) when set, e.g. 0.0.0.0 inside the container', () => {
+    expect(loadServerConfig({ JWT_SECRET: 's', HOST: '0.0.0.0' } as NodeJS.ProcessEnv).host).toBe('0.0.0.0');
+    expect(loadServerConfig({ JWT_SECRET: 's', HOST: ' :: ' } as NodeJS.ProcessEnv).host).toBe('::');
+  });
+
   it('defaults REGISTRATION_MODE to closed and validates the value', () => {
     expect(loadServerConfig({ JWT_SECRET: 's' } as NodeJS.ProcessEnv).registrationMode).toBe('closed');
     expect(loadServerConfig({ JWT_SECRET: 's', REGISTRATION_MODE: 'open' } as NodeJS.ProcessEnv).registrationMode).toBe('open');

@@ -36,6 +36,9 @@ services:
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI}
       WEB_CLIENT_URL: ${WEB_CLIENT_URL}
       REGISTRATION_MODE: ${REGISTRATION_MODE:-closed}
+      # All the container's interfaces, so caddy reaches server:3000; 3000 is only `expose`d
+      # below (never published to the host). Without HOST the API binds to 127.0.0.1.
+      HOST: "0.0.0.0"
       PORT: "3000"
       POLL_INTERVAL_MS: ${POLL_INTERVAL_MS:-300000}
       # MCP connector (docs/deploy/mcp-connector.md). Empty = unset: MCP_PUBLIC_URL empty keeps

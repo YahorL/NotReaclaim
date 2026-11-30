@@ -47,6 +47,9 @@ FROM node:20-bookworm-slim AS server
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV NODE_ENV=production
+# The API binds to loopback unless HOST is set; in the container it must listen on all its
+# interfaces so Caddy can reach server:3000 over the compose network (3000 is never published).
+ENV HOST=0.0.0.0
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/packages ./packages

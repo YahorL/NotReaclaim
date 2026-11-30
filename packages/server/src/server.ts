@@ -168,8 +168,8 @@ async function main(): Promise<void> {
     mcp: mcpConfig ? { config: mcpConfig, fetch: globalThis.fetch } : undefined,
   });
 
-  await app.listen({ port: serverConfig.port, host: '0.0.0.0' });
-  app.log.info(`NotReclaim server listening on :${serverConfig.port}`);
+  await app.listen({ port: serverConfig.port, host: serverConfig.host });
+  app.log.info(`NotReclaim server listening on ${serverConfig.host}:${serverConfig.port}`);
 
   // Timers do not survive a restart: arm every user who has a Started block still running or
   // ahead (one read across users; each arm then reads that user's rows like after a replan).

@@ -3,6 +3,8 @@ import { BlockList, isIP } from 'node:net';
 export type RegistrationMode = 'closed' | 'invite' | 'open';
 
 export interface ServerConfig {
+  /** Address the API binds to (`HOST`). Loopback unless set; the Docker image sets `0.0.0.0`. */
+  host: string;
   port: number;
   jwtSecret: string;
   pollIntervalMs: number;
@@ -10,10 +12,16 @@ export interface ServerConfig {
   registrationMode: RegistrationMode;
 }
 
+const DEFAULT_HOST = '127.0.0.1';
+
 /** Read and validate server-specific env (Google/encryption come from loadGoogleConfig). */
 export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const jwtSecret = env.JWT_SECRET;
   if (!jwtSecret) throw new Error('JWT_SECRET is not set');
+  // Loopback by default so a local `node dist/server.js` is not reachable from the LAN. The
+  // container must listen on all its interfaces for Caddy to reach `server:3000`: the Dockerfile
+  // and docker-compose.yml set HOST=0.0.0.0 (the port is only `expose`d, never published).
+  const host = optionalEnv(env, 'HOST') ?? DEFAULT_HOST;
   const port = env.PORT ? Number(env.PORT) : 3000;
   if (!Number.isFinite(port)) throw new Error(`Invalid PORT: ${env.PORT}`);
   const pollIntervalMs = env.POLL_INTERVAL_MS ? Number(env.POLL_INTERVAL_MS) : 300000;
@@ -25,7 +33,7 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
   if (!['closed', 'invite', 'open'].includes(registrationMode)) {
     throw new Error(`Invalid REGISTRATION_MODE: ${env.REGISTRATION_MODE}`);
   }
-  return { port, jwtSecret, pollIntervalMs, webClientUrl, registrationMode };
+  return { host, port, jwtSecret, pollIntervalMs, webClientUrl, registrationMode };
 }
 
 export interface McpConfig {
