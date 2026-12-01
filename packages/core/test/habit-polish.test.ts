@@ -123,3 +123,23 @@ describe('late-evening miss before a closed last day', () => {
 });
 
 void FRI;
+
+describe('stay on its day (owner decision 2026-12-02)', () => {
+  it('an occurrence placed outside its preferred window stays on its day when the closed last day opens with a free preferred window', async () => {
+    // Monday 08:00, 3-day horizon: Thursday is the partial last day (opens at 17:00, when its
+    // working hours are inside). Meetings book 12:00–13:00 Monday to Wednesday, so "2 a week"
+    // preferring 12:00 lands at 09:00 Monday and Tuesday. When Thursday opens, its 12:00 is free:
+    // Tuesday's occurrence used to jump there (a delete + a create); now it stays.
+    const twice = makeHabit({ id: 'j', title: 'j', priority: 2, chunkMs: 30 * M, perPeriod: 2, eligibleDays: [1, 2, 3, 4, 5], preferredStartMinute: 720, preferredEndMinute: 780 });
+    const lunch = ['2026-01-05', '2026-01-06', '2026-01-07'].map((d, i) => makeEvent({ id: `l${i}`, startsAt: new Date(at('12:00', d)), endsAt: new Date(at('13:00', d)) }));
+    const w = world([], { horizonDays: 3 }, lunch, [twice]);
+    await w.replan(at('08:00'));
+    const first = w.store.rows().filter((r) => r.habitId === 'j').map((r) => r.startsAt.toISOString().slice(5, 16)).sort();
+    expect(first).toEqual(['01-05T09:00', '01-06T09:00']);
+    const before = { ...w.google.calls };
+    for (let now = at('08:20'); now <= at('20:00'); now += 20 * M) await w.replan(now);
+    expect(w.google.calls.delete - before.delete).toBe(0);
+    expect(w.google.calls.update - before.update).toBe(0);
+    expect(w.store.rows().filter((r) => r.habitId === 'j').map((r) => r.startsAt.toISOString().slice(5, 16)).sort()).toEqual(first);
+  });
+});

@@ -248,24 +248,53 @@ export function scheduleHabit(
     // replan does not move habits the user has already seen.
     for (const slot of habit.existingSlots ?? []) {
       if (placed >= target) break;
-      // A length mismatch means the user changed the habit's duration since the
-      // slot was placed — re-place it at the new chunkMs instead of keeping it.
-      if (slot.end - slot.start !== habit.chunkMs) continue;
       if (slot.start < period.start || slot.end > period.end) continue;
       if (!dayAvailable(budget, slot.start)) continue;
-      // Preference beats stickiness: a slot outside it is re-placed below.
-      if (!insidePreferred(preferredBounds, slot)) continue;
 
       const room = intersectIntervals(remainingFree, boundFor(periodWindow));
       const fits = room.some((iv) => iv.start <= slot.start && iv.end >= slot.end);
-      if (!fits) continue;
+      // A length mismatch means the user changed the habit's duration since the
+      // slot was placed — it is re-placed at the new chunkMs (on its day, below).
+      const lengthOk = slot.end - slot.start === habit.chunkMs;
 
-      // One buffer rule everywhere (R25): a kept slot reserves its ± gap like any
-      // other block, whether or not it sits inside a preferred window.
-      remainingFree = subtractIntervals(remainingFree, [
-        { start: slot.start - gapMs, end: slot.end + gapMs },
-      ]);
-      emit(slot.start, slot.end);
+      if (lengthOk && fits && insidePreferred(preferredBounds, slot)) {
+        // One buffer rule everywhere (R25): a kept slot reserves its ± gap like any
+        // other block, whether or not it sits inside a preferred window.
+        remainingFree = subtractIntervals(remainingFree, [
+          { start: slot.start - gapMs, end: slot.end + gapMs },
+        ]);
+        emit(slot.start, slot.end);
+        placed++;
+        continue;
+      }
+
+      // Stay on its day (owner decision 2026-12-02): an occurrence already placed keeps its DAY.
+      // On that day its preferred window beats the current slot when free (Review 18, same day
+      // only); otherwise the slot stays put, or — taken, or the wrong length — it is re-placed on
+      // that day. Only when the day has no room at all is it left to the loop below, which places
+      // it on another day. (Uncapped habits have no day: they keep the old rule.)
+      const day = budget.allowed?.find((w) => slot.start >= w.start && slot.start < w.end);
+      if (!day) continue;
+      const dayBound = intersectIntervals([day], periodWindow);
+      const dayPreferred = budget.preferred ? intersectIntervals(budget.preferred, dayBound) : [];
+      let res = dayPreferred.length > 0
+        ? placeItem(remainingFree, [habit.chunkMs], period.end, dayPreferred, gapMs)
+        : undefined;
+      if ((!res || res.placements.length === 0) && lengthOk && fits) {
+        remainingFree = subtractIntervals(remainingFree, [
+          { start: slot.start - gapMs, end: slot.end + gapMs },
+        ]);
+        emit(slot.start, slot.end);
+        placed++;
+        continue;
+      }
+      if (!res || res.placements.length === 0) {
+        res = placeOccurrence(remainingFree, habit.chunkMs, period.end, dayBound, undefined, workingWindows, gapMs);
+      }
+      if (res.placements.length === 0) continue;
+      const p = res.placements[0]!;
+      remainingFree = res.free;
+      emit(p.start, p.end);
       placed++;
     }
 

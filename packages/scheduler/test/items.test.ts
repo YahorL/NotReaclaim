@@ -413,7 +413,7 @@ describe('scheduleHabit existingSlots (sticky placements)', () => {
     expect(spans(res)).toEqual([{ start: 1 * D + 13 * H, end: 1 * D + 14 * H }]);
   });
 
-  it('skips a slot whose length no longer matches chunkMs', () => {
+  it('re-places a slot whose length no longer matches chunkMs — on its own day (stay on its day, 2026-12-02)', () => {
     const h = stickyHabit({
       perPeriod: 1,
       chunkMs: 2 * H,
@@ -421,7 +421,7 @@ describe('scheduleHabit existingSlots (sticky placements)', () => {
       existingSlots: [{ start: 1 * D + 13 * H, end: 1 * D + 14 * H }],
     });
     const res = scheduleHabit([{ start: 0, end: 7 * D }], h, 0);
-    expect(spans(res)).toEqual([{ start: 0 * D + 9 * H, end: 0 * D + 11 * H }]);
+    expect(spans(res)).toEqual([{ start: 1 * D + 9 * H, end: 1 * D + 11 * H }]);
   });
 
   it('skips a slot that falls outside the allowed windows', () => {
@@ -458,17 +458,17 @@ describe('scheduleHabit sticky slots vs preferredWindows', () => {
     expect(spans(res)).toEqual([{ start: 1 * D + 14 * H, end: 1 * D + 15 * H }]);
   });
 
-  it('re-places a slot that lies outside every preferred window', () => {
+  it('re-places a slot that lies outside every preferred window — into its own day\'s window (stay on its day, 2026-12-02)', () => {
     // 09:00 is inside the allowed day window but outside the 13–15 preference.
     const h = preferringHabit({ existingSlots: [{ start: 1 * D + 9 * H, end: 1 * D + 10 * H }] });
     const res = scheduleHabit([{ start: 0, end: 7 * D }], h, 0);
-    expect(spans(res)).toEqual([{ start: 0 * D + 13 * H, end: 0 * D + 14 * H }]);
+    expect(spans(res)).toEqual([{ start: 1 * D + 13 * H, end: 1 * D + 14 * H }]);
   });
 
-  it('re-places a slot that only partially overlaps a preferred window', () => {
+  it('re-places a slot that only partially overlaps a preferred window — into its own day\'s window', () => {
     const h = preferringHabit({ existingSlots: [{ start: 1 * D + 12 * H + 30 * 60_000, end: 1 * D + 13 * H + 30 * 60_000 }] });
     const res = scheduleHabit([{ start: 0, end: 7 * D }], h, 0);
-    expect(spans(res)).toEqual([{ start: 0 * D + 13 * H, end: 0 * D + 14 * H }]);
+    expect(spans(res)).toEqual([{ start: 1 * D + 13 * H, end: 1 * D + 14 * H }]);
   });
 
   it('keeps an out-of-window slot when the habit has no preferredWindows (unchanged)', () => {
