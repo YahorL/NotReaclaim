@@ -1,6 +1,6 @@
 # Habit polish — design (as built)
 
-**Status:** items 1 and 3 built on `fix/habit-polish` (on `4b51073`). Item 2 is waiting for an owner decision (§2).
+**Status:** all three built on `fix/habit-polish` (on `4b51073`). Item 2 was built after the owner's decision of 2026-12-02: "Stay on its day" (§2).
 
 **Scope:** `packages/core` (`assemble.ts`, `compute.ts`) and tests. No scheduler, db, google, server or web change.
 
@@ -29,21 +29,65 @@ Background: `2026-11-29-calendar-churn-cleanup-design.md` closes the horizon's p
   - now: Wednesday and Thursday 07:00, then Friday 07:00 once Friday opens (Tue 19:00).
 - Polled through the evening: 3 occurrences that week, 0 updates, 0 deletes, never a warning.
 
-## 2. "Preference beats stickiness" — QUESTION FOR THE OWNER (not built)
+## 2. Stay on its day (owner decision 2026-12-02)
 
-**What happens.**
-- An occurrence placed OUTSIDE its preferred window is not sticky: when a day with a free preferred window opens (or the window frees up), it moves there.
-- When the move is to another day, that is 1 Google delete + 1 create, and tasks re-flow into the freed time. Measured: about 2–3 habit deletes per 15 runs × 3 days.
+**Before.** An occurrence placed outside its preferred window was not sticky (Review 18). When a day with a free preferred window opened, or the window freed up elsewhere, the occurrence jumped there: 1 Google delete + 1 create, and tasks re-flowed into the freed time.
 
-**Why it is so (R18, 2026-08-11).** Review 18 made it deliberate: "a kept slot is valid only if it lies fully inside one of the habit's preferred windows … Without this, mis-placed habit blocks would be kept forever and the fix would never become visible." That reason still holds: an occurrence pushed out of its window by a meeting should go back in when the meeting is cancelled.
+**Decision (2026-12-02): "Stay on its day."** Once placed, an occurrence keeps its DAY. It still moves back into its preferred window on that same day when the window frees up (Review 18's reason, same day only). The jumps to another day go away.
 
-**Options.**
+**Rule** (`scheduler/src/items.ts`, the sticky-slot loop of `scheduleHabit`):
+- **Placed:** the occurrence has a row for that day (un-begun and un-pinned rows included). It reaches the engine as an existing slot.
+- **Kept verbatim:** a slot that is still free, the right length, and inside the preferred window (or the habit has none). Unchanged from before.
+- **Otherwise it stays on its day:**
+  - its own day's preferred window, when free, beats the slot (a move);
+  - else the slot stays put, when still free and the right length;
+  - else it is re-placed on that day (working hours, then the whole day): its slot was taken, or the habit's length changed.
+- **Another day** happens only when its day is impossible:
+  - no longer eligible (habit edited);
+  - a "not here" marker (core removes the day);
+  - consumed;
+  - no room at all on it.
 
-| Option | What the user sees |
+  That is normal re-placement, one delete and one create, as before.
+- **Unchanged:**
+  - the weekly count;
+  - surplus occurrences when `perPeriod` is lowered (the target still stops the loop);
+  - day-anchored keys (the occurrence keeps its day, so its key);
+  - uncapped habits (no allowed windows, so no day): they keep the old rule.
+- **Interplay:**
+  - when the closed last day opens with a free preferred window, an occurrence on an earlier day now stays;
+  - the tight-week reserve counts an occurrence already on the calendar as kept;
+  - with Fill short gaps, tasks no longer shift into time freed by a jump.
+
+**Existing assertions changed** (`scheduler/test/items.test.ts`, the R17/R18 sticky tests that encoded the cross-day move; no ordering test changed):
+
+| Test | Old → new |
 |---|---|
-| A. Keep it (today) | A habit that missed its preferred time moves to a better day as soon as one opens, sometimes switching days: a delete + create in Google. |
-| B. Stay on its day; move back into the preferred window on THAT day only (recommended) | Each occurrence keeps its day once placed. If its own day's preferred window frees up, it moves there (an update); it never jumps to another day. The cross-day jumps go. |
-| C. Never move a placed occurrence unless its slot becomes invalid | Fully stable, but an occurrence pushed out of its window stays there even after the window frees up. This undoes the R18 fix. |
+| "skips a slot whose length no longer matches chunkMs" | re-placed on day 0 09:00–11:00 → on its own day 1, 09:00–11:00 (renamed "…— on its own day") |
+| "re-places a slot that lies outside every preferred window" | day 0 13:00 → its own day 1 13:00 |
+| "re-places a slot that only partially overlaps a preferred window" | day 0 13:00 → its own day 1 13:00 |
+
+**Tests.**
+- `scheduler/test/habit-stay-on-day.test.ts`, 9 tests:
+  - stays put while its preferred window is booked, even when another day's window or an earlier slot that day is free;
+  - moves into its own day's window when free;
+  - taken slot → same day;
+  - no room → another day;
+  - no longer eligible → another day;
+  - surplus removed;
+  - length change → same day;
+  - a habit with no preference keeps its day.
+- `core/test/habit-polish.test.ts`: the closed last day opens with a free preferred window while the occurrence sits on an earlier day. Red with the old scheduler; 0 deletes, 0 updates now.
+- **Mutants:**
+
+  | Mutant | Tests that fail |
+  |---|---|
+  | day keeping off | 7 |
+  | no same-day preferred move | 3 |
+  | no stay-put | 1 |
+  | no in-day re-placement | 7 |
+
+**A fix found while measuring this** (`compute.ts`, the tight-week reserve): a preferred window too short to hold the occurrence is no yardstick, so such a habit is judged like one without a preference. Before, its working-hours slot counted as "worse" and the reserve held it back for nothing. Test plus mutant (1 fails).
 
 ## 3. Late-evening "missed" warning
 
@@ -61,6 +105,32 @@ Background: `2026-11-29-calendar-churn-cleanup-design.md` closes the horizon's p
 - If the day opens and cannot take it, the miss is reported then.
 
 ## Measurements (against a `4b51073` build)
+
+**Stay on its day** (3,000 generated worlds; a first plan by `4b51073` gives the rows, then 9 hours later both builds re-plan from them):
+
+| Run | Second plans that differ | Main moved an occurrence to another day | Main moved one within its day (kept now) | Tight-week reserve (§1) |
+|---|---|---|---|---|
+| normal | 47 | 43 | 3 | 1 |
+| tight | 127 | 107 | 16 | 4 |
+
+**Churn after all three items** (main → now, habit inserts/updates/deletes):
+
+| Config | Habit rows |
+|---|---|
+| auto, off, buffer 0, multi pref | 99/0/3 → 96/0/0 |
+| auto, off, buffer 10, multi pref | 99/0/3 → 96/0/0 |
+| auto, fill on, buffer 10, multi pref | 99/0/3 → 96/0/0 |
+| auto, off, 3-day dated | 45/0/2 → 44/0/0 |
+| auto, fill on, 3-day dated | 47/1/4 → 44/0/0 |
+| manual, off, buffer 0, multi pref | 130/271/34 → 97/172/1 |
+
+- Automatic-mode habit deletes are 0 everywhere.
+- Task rows are unchanged or lower (3-day dated: 15 → 13 and 32 → 28 updates).
+- Habit-warning polls stay 0.
+- **Plans for worlds without a held-back habit** are still byte-identical (fresh plans: 54 / 115 differ, all with a held-back habit).
+- **Dated tasks with more unscheduled time than `4b51073`:** 0 normal, 1 tight (seed 1387, +12 min, as in §1).
+
+### Before item 2 (items 1 and 3 only)
 
 **Plans for worlds without a held-back habit are byte-identical** (3,000 generated worlds per run, 1–14-day horizons):
 
@@ -119,4 +189,4 @@ Red first: the reserve and late-evening layouts.
 ## Limits
 
 - The reserve looks only at the habit's own slots. It does not tell whether a worse slot actually costs another item time.
-- **Item 2 is open** (§2).
+- Uncapped habits (no allowed windows) have no day to keep; they keep the old re-placement.

@@ -201,7 +201,7 @@ The independent review of `1650929..c748392` found one medium issue and several 
 6. **Accepted limits from the final re-check.**
    - **Undated-last can cost a different dated task time.** In rare tight worlds (2 of 3,000), a dated task now placed ahead of an undated one takes time another dated task had.
    - **Editing the window of a habit that has a row on the last day** is now one delete plus one re-create once the new window is inside (E.3), instead of two moves.
-7. **Known limit, possible follow-up: "preference beats stickiness".** Its options are in `2026-12-02-habit-polish-design.md` §2, waiting for the owner.
+7. **Known limit, possible follow-up: "preference beats stickiness".** **Closed by `2026-12-02-habit-polish-design.md` §2: owner decision 2026-12-02, "Stay on its day".**
    - An occurrence sitting outside its preferred window (e.g. pushed to working hours) moves to a newly opened day's free preferred window: 1 delete + 1 create.
    - It is a better placement, made once, and pre-existing.
 
