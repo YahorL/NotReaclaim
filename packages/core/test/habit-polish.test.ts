@@ -74,6 +74,13 @@ describe('tight-week reserve', () => {
     expect(desired.unscheduled).toEqual([]);
   });
 
+  it('no reserve for a habit whose preferred window is too short to hold it: its working-hours slot is as good as the closed day would give', async () => {
+    // 60 minutes, "preferring" a 30-minute window: it can only ever go to working hours.
+    const tooShort = makeHabit({ ...threeAWeek, chunkMs: 60 * M, preferredStartMinute: 780, preferredEndMinute: 810 });
+    const desired = await computeDesiredSchedule(fakeRepos({ settings: weekdaySettings(hours), categories: [makeCategory()], habits: [tooShort] }), 'u1', at('15:16', TUE));
+    expect(desired.blocks.filter((b) => b.sourceType === 'habit').map((b) => day(b.start))).toEqual([TUE, WED, THU]);
+  });
+
   it('no reserve when the week has room to spare (2 a week, 3 days left): both placed now, as before', async () => {
     const twice = makeHabit({ ...threeAWeek, perPeriod: 2 });
     const input = await assembleScheduleInput(fakeRepos({ settings: weekdaySettings(hours), categories: [makeCategory()], habits: [twice] }), 'u1', at('15:16', TUE));

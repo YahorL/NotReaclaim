@@ -136,7 +136,11 @@ function withTightWeekReserve(
     if (!h?.tight) continue;
     const period = habit.periods[h.periodIndex];
     if (!period) continue;
-    const good = habit.preferredWindows && habit.preferredWindows.length > 0 ? habit.preferredWindows : input.workingWindows;
+    // A preferred window too short for the occurrence can never hold it (the engine falls back to
+    // the working hours on every day alike), so it is no yardstick: such a habit is judged like one
+    // without a preference.
+    const fittable = (habit.preferredWindows ?? []).filter((w) => w.end - w.start >= habit.chunkMs);
+    const good = fittable.length > 0 ? fittable : input.workingWindows;
     // An occurrence already on the calendar there (one of its existing slots) is left alone:
     // reserving now would delete it, only to create one on the closed day later.
     const onCalendar = (b: { start: number; end: number }) => (habit.existingSlots ?? []).some((x) => x.start === b.start && x.end === b.end);
