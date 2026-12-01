@@ -2,6 +2,8 @@
 
 **Status:** built on `chore/hygiene` (base `4b51073`). No behaviour change is intended: production binds, serves and plans exactly as before.
 
+> **Node version caveat.** Every gate in this batch (fresh `npm ci`, build, typecheck, all suites) ran on this dev machine's **Node 22**. The production image runs **Node 20** (`node:20-bookworm-slim`). The updated packages' declared `engines.node` all admit Node 20, but nothing here was run on Node 20 (§2).
+
 ## 1. The API's bind address
 
 **Found.** `packages/server/src/server.ts` called `app.listen({ host: '0.0.0.0' })` unconditionally.
@@ -55,7 +57,9 @@ Only lockfile changes within the existing `package.json` ranges were taken, one 
 | `--omit=dev`, before | 5 | 4 | 1 | 10 |
 | `--omit=dev`, after | 5 | 3 | 1 | **9** |
 
-`npm audit fix --dry-run` now proposes nothing more. Everything left needs a major.
+When the four commits landed, `npm audit fix --dry-run` proposed nothing more.
+
+**Later (2026-12-01):** a new critical advisory appeared for `cross-spawn` 7.0.0–7.0.6 (GHSA-ghv9-86vm-4v8m, command injection through Windows batch files). The audit is now **15 in full (7 moderate, 4 high, 4 critical) and 10 in production (5 moderate, 3 high, 2 critical)**. `npm audit fix` now proposes `cross-spawn` 7.1.0, which is inside the SDK's `^7.0.5`. It was deliberately not taken: the release is only days old (published 2026-11-28). See §2.1.
 
 (The fast-uri commit message says "3.1.0->3.1.9"; it was 3.1.2→3.1.9.)
 
@@ -75,6 +79,7 @@ Each of these needs a semver-major upgrade. The one exception is `uuid`, which n
 | **`vite`** 5.4.21 + `esbuild` 0.21 (dev only) | dev-server path traversal / `fs.deny` / `fs.allow` bypasses; launch-editor (Windows); esbuild dev-server CORS | **Dev machine only.** `vite.config.ts` sets no `server.host`, so the dev server listens on localhost only. Nothing ships: the production SPA is static files served by Caddy. | Vite 6/7/8 are majors (Node and plugin-react requirements); the web build and the test runner both depend on it. **Medium.** Pair it with vitest. |
 | **`vitest`** 1.6.1 + `vite-node` + `tinypool` (dev only, critical) | the Vitest UI server reads and executes arbitrary files; tinypool prototype-pollution gadgets | **No.** The UI server is never started (no `--ui`), and tinypool's options come from vitest, not from input. | vitest 2→5 are majors across every workspace's test config (~3800 tests). **Medium to high effort, low runtime risk.** |
 | **`@fastify/jwt`** (moderate) | inherits `fast-jwt` | see `fast-jwt` | see `fast-jwt` |
+| **`cross-spawn`** 7.0.6 via `@modelcontextprotocol/sdk` (runtime, critical) and vitest's `execa` (dev) | GHSA-ghv9-86vm-4v8m: command injection via Windows batch files | **No.** The server runs on Linux. Within the SDK only `client/stdio.js` imports `cross-spawn`, and the server imports only `server/mcp.js`, `server/streamableHttp.js` and `types.js` (grep of `packages/server/src`); it never uses the stdio client transport. | **Not a major:** 7.1.0 fits the existing range, so it is a lockfile-only update. **Take it in the next dependency pass**, once the release is no longer days old. |
 
 ### 2.2 Not taken
 
