@@ -142,11 +142,37 @@ function insidePreferred(preferred: Interval[] | undefined, slot: Interval): boo
   return preferred.some((w) => slot.start >= w.start && slot.end <= w.end);
 }
 
+/** True when `slot` lies wholly inside one of the (merged) `windows`. */
+function within(windows: Interval[], slot: Interval): boolean {
+  return mergeIntervals(windows).some((w) => slot.start >= w.start && slot.end <= w.end);
+}
+
+/** The tiers above the whole day, best first: the preferred window, then working hours (1, 2). */
+interface Tier {
+  rank: number;
+  windows: Interval[];
+}
+
+function tiersAboveWholeDay(
+  bound: Interval[],
+  preferred: Interval[] | undefined,
+  workingWindows: Interval[] | undefined,
+): Tier[] {
+  const tiers: Tier[] = [];
+  if (preferred && preferred.length > 0) tiers.push({ rank: 1, windows: preferred });
+  if (workingWindows && workingWindows.length > 0) {
+    const inHours = intersectIntervals(bound, workingWindows);
+    if (inHours.length > 0) tiers.push({ rank: 2, windows: inHours });
+  }
+  return tiers;
+}
+
 /**
- * Place one occurrence, trying ever-wider windows:
+ * Place one occurrence in the tiers above the whole day, trying ever-wider windows:
  *   1. `preferred` — what the user asked for;
- *   2. `bound ∩ workingWindows` — the user is awake and available there;
- *   3. `bound` — the whole eligible day, which starts at midnight. Last resort.
+ *   2. `bound ∩ workingWindows` — the user is awake and available there.
+ * `undefined` when neither has room; the caller then falls back to tier 3, `bound` —
+ * the whole eligible day, which starts at midnight. Last resort.
  *
  * Tier 2 is what keeps a habit whose preference is booked out from landing at
  * 00:00; it is skipped when the caller supplies no working windows (direct
@@ -162,28 +188,18 @@ function insidePreferred(preferred: Interval[] | undefined, slot: Interval): boo
  * a window whose interior is still free is filled exactly — Morning 10:00–11:00 with
  * working hours starting at 10:00 is placed 10:00–11:00 and pads outward only.
  */
-function placeOccurrence(
+function placeAboveWholeDay(
   free: Interval[],
   chunkMs: number,
   deadline: number,
-  bound: Interval[],
-  preferred: Interval[] | undefined,
-  workingWindows: Interval[] | undefined,
+  tiers: Tier[],
   gapMs: number,
-): ReturnType<typeof placeItem> {
-  const tiers: Interval[][] = [];
-  if (preferred && preferred.length > 0) tiers.push(preferred);
-  if (workingWindows && workingWindows.length > 0) {
-    const inHours = intersectIntervals(bound, workingWindows);
-    if (inHours.length > 0) tiers.push(inHours);
+): ReturnType<typeof placeItem> | undefined {
+  for (const tier of tiers) {
+    const result = placeItem(free, [chunkMs], deadline, tier.windows, gapMs);
+    if (result.placements.length > 0) return result;
   }
-  tiers.push(bound);
-
-  let result = placeItem(free, [chunkMs], deadline, tiers[0]!, gapMs);
-  for (let t = 1; t < tiers.length && result.placements.length === 0; t++) {
-    result = placeItem(free, [chunkMs], deadline, tiers[t]!, gapMs);
-  }
-  return result;
+  return undefined;
 }
 
 export function scheduleHabit(
@@ -246,56 +262,94 @@ export function scheduleHabit(
 
     // Sticky slots first: keep prior placements that are still valid, so a
     // replan does not move habits the user has already seen.
-    for (const slot of habit.existingSlots ?? []) {
+    const slots = (habit.existingSlots ?? []).filter(
+      (s) => s.start >= period.start && s.end <= period.end,
+    );
+    // 1 inside the preferred window, 2 inside working hours, 3 anywhere else (the whole day).
+    const slotRank = (s: Interval): number =>
+      preferredBounds && insidePreferred(preferredBounds, s) ? 1
+        : workingWindows && within(workingWindows, s) ? 2 : 3;
+    // Slots whose day has nothing better than the whole day: kept only when no other day
+    // offers better either (the loop below uses them before its whole-day fallback).
+    const deferred: Interval[] = [];
+    const keepable = (slot: Interval): boolean =>
+      slot.end - slot.start === habit.chunkMs
+      && dayAvailable(budget, slot.start)
+      && intersectIntervals(remainingFree, boundFor(periodWindow))
+        .some((iv) => iv.start <= slot.start && iv.end >= slot.end);
+    const keep = (slot: Interval): void => {
+      // One buffer rule everywhere (R25): a kept slot reserves its ± gap like any
+      // other block, whether or not it sits inside a preferred window.
+      remainingFree = subtractIntervals(remainingFree, [
+        { start: slot.start - gapMs, end: slot.end + gapMs },
+      ]);
+      emit(slot.start, slot.end);
+    };
+
+    for (const slot of slots) {
       if (placed >= target) break;
-      if (slot.start < period.start || slot.end > period.end) continue;
       if (!dayAvailable(budget, slot.start)) continue;
+      // A length mismatch means the user changed the habit's duration since the slot
+      // was placed — it is not keepable and is re-placed at the new chunkMs.
+      const canKeep = keepable(slot);
 
-      const room = intersectIntervals(remainingFree, boundFor(periodWindow));
-      const fits = room.some((iv) => iv.start <= slot.start && iv.end >= slot.end);
-      // A length mismatch means the user changed the habit's duration since the
-      // slot was placed — it is re-placed at the new chunkMs (on its day, below).
-      const lengthOk = slot.end - slot.start === habit.chunkMs;
-
-      if (lengthOk && fits && insidePreferred(preferredBounds, slot)) {
-        // One buffer rule everywhere (R25): a kept slot reserves its ± gap like any
-        // other block, whether or not it sits inside a preferred window.
-        remainingFree = subtractIntervals(remainingFree, [
-          { start: slot.start - gapMs, end: slot.end + gapMs },
-        ]);
-        emit(slot.start, slot.end);
-        placed++;
-        continue;
-      }
-
-      // Stay on its day (owner decision 2026-12-02): an occurrence already placed keeps its DAY.
-      // On that day its preferred window beats the current slot when free (Review 18, same day
-      // only); otherwise the slot stays put, or — taken, or the wrong length — it is re-placed on
-      // that day. Only when the day has no room at all is it left to the loop below, which places
-      // it on another day. (Uncapped habits have no day: they keep the old rule.)
+      // Stay on its day (owner decision 2026-12-02): an occurrence already placed keeps its DAY —
+      // but only in the tiers above the whole day. On its day it takes the best of its preferred
+      // window and working hours still free, and stays put where it already is at least that good.
+      // When its day has nothing better than the whole day it is left to the loop below (another
+      // day; kept only if no day offers better). A habit whose ONLY tier is the whole day — no
+      // preference, no working hours on any day it may still use this period (a weekend-only
+      // habit) — keeps the old rule: stay put, or re-place on its own day. (Judged over the
+      // period, as the loop below sees it, not per day: core clips today's working hours at
+      // `now`, so per day a weekday evening would look like a day without any.)
+      // Uncapped habits have no day: they keep the old rule (stay put if inside the preference).
       const day = budget.allowed?.find((w) => slot.start >= w.start && slot.start < w.end);
-      if (!day) continue;
+      if (!day) {
+        if (canKeep && insidePreferred(preferredBounds, slot)) {
+          keep(slot);
+          placed++;
+        }
+        continue;
+      }
       const dayBound = intersectIntervals([day], periodWindow);
-      const dayPreferred = budget.preferred ? intersectIntervals(budget.preferred, dayBound) : [];
-      let res = dayPreferred.length > 0
-        ? placeItem(remainingFree, [habit.chunkMs], period.end, dayPreferred, gapMs)
-        : undefined;
-      if ((!res || res.placements.length === 0) && lengthOk && fits) {
-        remainingFree = subtractIntervals(remainingFree, [
-          { start: slot.start - gapMs, end: slot.end + gapMs },
-        ]);
-        emit(slot.start, slot.end);
+      const preferredIn = (bound: Interval[]): Interval[] | undefined =>
+        preferredBounds && budget.preferred ? intersectIntervals(budget.preferred, bound) : undefined;
+      const bound = boundFor(periodWindow);
+      const wholeDayOnly = tiersAboveWholeDay(bound, preferredIn(bound), workingWindows).length === 0;
+      const tiers = tiersAboveWholeDay(dayBound, preferredIn(dayBound), workingWindows);
+
+      if (wholeDayOnly) {
+        if (canKeep) {
+          keep(slot);
+          placed++;
+          continue;
+        }
+        const res = placeItem(remainingFree, [habit.chunkMs], period.end, dayBound, gapMs);
+        if (res.placements.length === 0) continue;
+        remainingFree = res.free;
+        emit(res.placements[0]!.start, res.placements[0]!.end);
         placed++;
         continue;
       }
-      if (!res || res.placements.length === 0) {
-        res = placeOccurrence(remainingFree, habit.chunkMs, period.end, dayBound, undefined, workingWindows, gapMs);
+
+      const rank = slotRank(slot);
+      let settled = false;
+      for (const tier of tiers) {
+        if (canKeep && rank <= tier.rank) {
+          keep(slot);
+          settled = true;
+          break;
+        }
+        const res = placeAboveWholeDay(remainingFree, habit.chunkMs, period.end, [tier], gapMs);
+        if (res) {
+          remainingFree = res.free;
+          emit(res.placements[0]!.start, res.placements[0]!.end);
+          settled = true;
+          break;
+        }
       }
-      if (res.placements.length === 0) continue;
-      const p = res.placements[0]!;
-      remainingFree = res.free;
-      emit(p.start, p.end);
-      placed++;
+      if (settled) placed++;
+      else if (canKeep) deferred.push(slot);
     }
 
     for (let k = placed; k < target; k++) {
@@ -305,9 +359,19 @@ export function scheduleHabit(
         ? intersectIntervals(budget.preferred, bound)
         : undefined;
 
-      const res = placeOccurrence(
-        remainingFree, habit.chunkMs, period.end, bound, preferred, workingWindows, gapMs,
+      let res = placeAboveWholeDay(
+        remainingFree, habit.chunkMs, period.end, tiersAboveWholeDay(bound, preferred, workingWindows), gapMs,
       );
+      if (!res) {
+        // No day offers better than the whole day: a slot that was waiting for one stays put.
+        const waiting = deferred.findIndex(keepable);
+        if (waiting >= 0) {
+          keep(deferred[waiting]!);
+          deferred.splice(0, waiting + 1);
+          continue;
+        }
+        res = placeItem(remainingFree, [habit.chunkMs], period.end, bound, gapMs);
+      }
 
       if (res.placements.length === 0) {
         missed++;

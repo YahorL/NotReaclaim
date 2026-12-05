@@ -82,3 +82,90 @@ describe('a placed habit occurrence keeps its day', () => {
     expect(placed(input(h, [ev('m', '11:00', '12:00', '09')]))).toEqual(['09T09:00']);
   });
 });
+
+/**
+ * Review fix: staying on its day never means "any free minute, midnight included". On its own day an
+ * occurrence uses only the tiers above the whole day — its preferred window, then working hours —
+ * and stays put only where it is at least as good as the best of those still free. When its day has
+ * nothing better, it goes to another day; only when no day has anything better does it keep its slot.
+ * A habit whose only tier IS the whole day (no preference, no working hours on any day it may still
+ * use this period — a weekend-only habit) keeps the old rule.
+ */
+describe('staying on its day uses only the tiers above the whole day', () => {
+  const week = ['07', '08', '09', '10', '11', '12', '13']; // Mon … Sun
+  const weekHabit = (over: Partial<Habit> = {}): Habit => habit({
+    periods: [{ start: t('08:00', '07'), end: t('00:00', '14') }],
+    allowedWindows: week.map(dayWindow),
+    preferredWindows: week.map((d) => ({ start: t('07:00', d), end: t('08:00', d) })),
+    ...over,
+  });
+  const weekInput = (h: Habit, fixedEvents: FixedEvent[] = [], now = t('08:00', '07')): ScheduleInput => ({
+    workingWindows: days
+      .map((d) => ({ start: Math.max(t('09:00', d), now), end: t('17:00', d) }))
+      .filter((w) => w.end > w.start),
+    horizon: { start: now, end: t('00:00', '14') },
+    fixedEvents, pinnedBlocks: [], tasks: [], habits: [h],
+  });
+
+  it('A1: an old row at Tuesday 00:30, Tuesday\'s window booked, working hours free: moves into Tuesday\'s working hours', () => {
+    const h = habit({ perPeriod: 3, existingSlots: [slot('00:30', '08'), slot('07:00', '09'), slot('07:00', '10')] });
+    expect(placed(input(h, [ev('p', '07:00', '08:00', '08')]))).toEqual(['08T09:00', '09T07:00', '10T07:00']);
+  });
+
+  it('A5: its slot taken, its window booked, working hours full: another day\'s preferred window, never Tuesday 00:00', () => {
+    const h = habit({ perPeriod: 1, existingSlots: [slot('09:00', '08')] });
+    expect(placed(input(h, [ev('p', '07:00', '08:00', '08'), ev('w', '09:00', '17:00', '08')]))).toEqual(['09T07:00']);
+  });
+
+  it('A4: at Monday 20:02 a meeting takes its 21:00 slot: not Monday 20:05 — Tuesday\'s preferred window', () => {
+    const now = t('20:02', '07');
+    const h = weekHabit({ perPeriod: 1, periods: [{ start: now, end: t('00:00', '14') }], existingSlots: [slot('21:00', '07')] });
+    expect(placed(weekInput(h, [ev('m', '21:00', '22:00', '07')], now))).toEqual(['08T07:00']);
+  });
+
+  it('A4 without a preference: today\'s working hours are over — Tuesday\'s working hours, not Monday 20:05', () => {
+    const now = t('20:02', '07');
+    const h = weekHabit({ perPeriod: 1, preferredWindows: undefined, periods: [{ start: now, end: t('00:00', '14') }], existingSlots: [slot('21:00', '07')] });
+    expect(placed(weekInput(h, [ev('m', '21:00', '22:00', '07')], now))).toEqual(['08T09:00']);
+  });
+
+  it('Saturday: its slot and window taken, no working hours that day: another day\'s preferred window, never Saturday 00:xx', () => {
+    const h = weekHabit({ perPeriod: 3, existingSlots: [slot('07:00', '10'), slot('07:00', '11'), slot('07:00', '12')] });
+    expect(placed(weekInput(h, [ev('s', '07:00', '08:00', '12')]))).toEqual(['08T07:00', '10T07:00', '11T07:00']);
+  });
+
+  it('a midnight row whose day has nothing better and no other day has either: keeps its slot (no hop to another midnight)', () => {
+    const h = habit({ perPeriod: 1, existingSlots: [slot('00:30', '09')] });
+    const booked = days.flatMap((d) => [ev(`p${d}`, '07:00', '08:00', d), ev(`w${d}`, '09:00', '17:00', d)]);
+    expect(placed(input(h, booked))).toEqual(['09T00:30']);
+  });
+
+  it('a habit without a preference: a midnight row on a weekday moves into that day\'s free working hours', () => {
+    const h = habit({ perPeriod: 1, preferredWindows: undefined, existingSlots: [slot('00:30', '09')] });
+    expect(placed(input(h))).toEqual(['09T09:00']);
+  });
+
+  it('A4, a daily habit with no other day left: the last resort is still the whole evening (Monday 20:05, as before)', () => {
+    const now = t('20:02', '07');
+    const rows = [slot('21:00', '07'), ...['08', '09', '10', '11', '12', '13'].map((d) => slot('07:00', d))];
+    const h = weekHabit({ perPeriod: 7, periods: [{ start: now, end: t('00:00', '14') }], existingSlots: rows });
+    expect(placed(weekInput(h, [ev('m', '21:00', '22:00', '07')], now))[0]).toBe('07T20:05');
+  });
+
+  it('"whole day only" is judged over the week: a no-preference habit\'s Saturday row moves to a weekday whose working hours are free', () => {
+    const h = weekHabit({ perPeriod: 1, preferredWindows: undefined, existingSlots: [slot('10:00', '12')] });
+    expect(placed(weekInput(h))).toEqual(['07T09:00']);
+  });
+
+  describe('a weekend-only habit (no preference, no working hours on its days) keeps the old rule', () => {
+    const weekend = weekHabit({ perPeriod: 1, preferredWindows: undefined, allowedWindows: ['12', '13'].map(dayWindow) });
+
+    it('its slot free: stays put', () => {
+      expect(placed(weekInput({ ...weekend, existingSlots: [slot('10:00', '13')] }))).toEqual(['13T10:00']);
+    });
+
+    it('its slot taken: re-placed on its own day (Sunday), not Saturday', () => {
+      expect(placed(weekInput({ ...weekend, existingSlots: [slot('10:00', '13')] }, [ev('m', '10:00', '11:00', '13')]))).toEqual(['13T00:00']);
+    });
+  });
+});
