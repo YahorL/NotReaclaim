@@ -98,6 +98,28 @@ describe('tight-week reserve', () => {
     const input = await assembleScheduleInput(fakeRepos({ settings: weekdaySettings(hours), categories: [makeCategory()], habits: [noFriday] }), 'u1', at('15:16', TUE));
     expect(input.habits[0]!.periodTargets).toEqual([3]);
   });
+
+  it('a meeting lands on Monday\'s occurrence: it is re-placed on Monday, and the reserve does not drop Tuesday\'s free window instead (the next replan changes nothing)', async () => {
+    // Sunday 00:58, 3-day horizon: Monday and Tuesday open, Wednesday closed. 2 a week, preferring
+    // 12:00–13:00; working hours Mon–Sat 08:00–16:00. Monday's row at 12:00 is now under a meeting.
+    const SUN = '2026-03-29';
+    const MON = '2026-03-30';
+    const g = makeHabit({ id: 'g', title: 'g', priority: 1, chunkMs: 45 * M, perPeriod: 2, eligibleDays: [0, 1, 2, 3, 4, 5, 6], preferredStartMinute: 720, preferredEndMinute: 780 });
+    const settings = weekdaySettings({ workingHours: [1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, startMinute: 480, endMinute: 960 })) as never, horizonDays: 3 });
+    const meeting = makeEvent({ id: 'm', startsAt: new Date(at('12:00', MON)), endsAt: new Date(at('13:00', MON)) });
+    const habitRow = (id: string, start: number, end: number) => makeBlock({ id, taskId: null, habitId: 'g', engineKey: `habit:g:${id}`, startsAt: new Date(start), endsAt: new Date(end) });
+    const now = at('00:58', SUN);
+    const plan = async (rows: ReturnType<typeof makeBlock>[]) => computeDesiredSchedule(
+      fakeRepos({ settings, categories: [makeCategory()], habits: [g], blocks: rows, events: [meeting] }), 'u1', now);
+    const thisWeek = (d: Awaited<ReturnType<typeof plan>>) => d.blocks
+      .filter((b) => b.sourceType === 'habit' && b.start >= at('00:00', MON))
+      .map((b) => new Date(b.start).toISOString().slice(5, 16));
+
+    const first = await plan([habitRow('r', at('12:00', MON), at('12:45', MON))]);
+    expect(thisWeek(first)).toEqual(['03-30T08:00', '03-31T12:00']);
+    const again = await plan(first.blocks.filter((b) => b.sourceType === 'habit' && b.start >= at('00:00', MON)).map((b) => habitRow(b.id, b.start, b.end)));
+    expect(thisWeek(again)).toEqual(thisWeek(first));
+  });
 });
 
 describe('late-evening miss before a closed last day', () => {

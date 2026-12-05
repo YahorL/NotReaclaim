@@ -142,8 +142,14 @@ function withTightWeekReserve(
     const fittable = (habit.preferredWindows ?? []).filter((w) => w.end - w.start >= habit.chunkMs);
     const good = fittable.length > 0 ? fittable : input.workingWindows;
     // An occurrence already on the calendar there (one of its existing slots) is left alone:
-    // reserving now would delete it, only to create one on the closed day later.
-    const onCalendar = (b: { start: number; end: number }) => (habit.existingSlots ?? []).some((x) => x.start === b.start && x.end === b.end);
+    // reserving now would delete it, only to create one on the closed day later. So is one re-placed
+    // on the day of one of its rows (stay on its day): the engine settles a row's day before any
+    // fresh occurrence, so a lower target would drop a fresh one — maybe a good one — not this one.
+    const dayOf = (time: number) => habit.allowedWindows?.find((w) => time >= w.start && time < w.end);
+    const rowDays = new Set((habit.existingSlots ?? []).map((x) => dayOf(x.start)));
+    rowDays.delete(undefined);
+    const onCalendar = (b: { start: number; end: number }) => (habit.existingSlots ?? []).some((x) => x.start === b.start && x.end === b.end)
+      || rowDays.has(dayOf(b.start));
     const worse = result.blocks.some((b) => b.sourceType === 'habit' && b.sourceId === habit.id && !pinnedIds.has(b.id)
       && b.start >= period.start && b.start < period.end && !inside(b, good) && !onCalendar(b));
     if (worse) reserved.add(habit.id);
