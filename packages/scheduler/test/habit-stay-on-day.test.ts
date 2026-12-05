@@ -169,3 +169,21 @@ describe('staying on its day uses only the tiers above the whole day', () => {
     });
   });
 });
+
+describe('fewer per week asked: the best slots survive, not the earliest', () => {
+  it('3 → 2 with Mon 15:00 (outside its window), Tue 07:00, Wed 07:00: keeps Tue and Wed', () => {
+    const h = habit({ perPeriod: 2, existingSlots: [slot('15:00', '07'), slot('07:00', '08'), slot('07:00', '09')] });
+    expect(placed(input(h)).sort()).toEqual(['08T07:00', '09T07:00']);
+  });
+
+  it('ties (all inside their window): the earliest are kept', () => {
+    const h = habit({ perPeriod: 2, existingSlots: [slot('07:00', '08'), slot('07:00', '09'), slot('07:00', '10')] });
+    expect(placed(input(h)).sort()).toEqual(['08T07:00', '09T07:00']);
+  });
+
+  it('working hours outrank the whole day: Tue 00:30, Wed 10:00, Thu 07:00 → 2 keeps Wed 10:00 and Thu 07:00', () => {
+    const h = habit({ perPeriod: 2, existingSlots: [slot('00:30', '08'), slot('10:00', '09'), slot('07:00', '10')] });
+    const booked = [ev('p8', '07:00', '08:00', '08'), ev('p9', '07:00', '08:00', '09')];
+    expect(placed(input(h, booked)).sort()).toEqual(['09T10:00', '10T07:00']);
+  });
+});

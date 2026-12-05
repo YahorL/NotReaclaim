@@ -261,14 +261,19 @@ export function scheduleHabit(
     let placed = 0;
 
     // Sticky slots first: keep prior placements that are still valid, so a
-    // replan does not move habits the user has already seen.
-    const slots = (habit.existingSlots ?? []).filter(
+    // replan does not move habits the user has already seen. When fewer are asked for
+    // than there are (perPeriod lowered), the best survive: in-window slots first, then
+    // those in working hours, ties to the earliest — never simply the earliest.
+    const inPeriod = (habit.existingSlots ?? []).filter(
       (s) => s.start >= period.start && s.end <= period.end,
     );
     // 1 inside the preferred window, 2 inside working hours, 3 anywhere else (the whole day).
     const slotRank = (s: Interval): number =>
       preferredBounds && insidePreferred(preferredBounds, s) ? 1
         : workingWindows && within(workingWindows, s) ? 2 : 3;
+    const slots = inPeriod.length > target
+      ? [...inPeriod].sort((x, y) => slotRank(x) - slotRank(y) || x.start - y.start)
+      : inPeriod;
     // Slots whose day has nothing better than the whole day: kept only when no other day
     // offers better either (the loop below uses them before its whole-day fallback).
     const deferred: Interval[] = [];
