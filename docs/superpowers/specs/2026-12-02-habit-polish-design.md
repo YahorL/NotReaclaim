@@ -1,8 +1,8 @@
 # Habit polish — design (as built)
 
-**Status:** all three built on `fix/habit-polish` (on `4b51073`). Item 2 was built after the owner's decision of 2026-12-02: "Stay on its day" (§2).
+**Status:** all three built on `fix/habit-polish` (rebased on `3e538cd`). Item 2 was built after the owner's decision of 2026-12-02: "Stay on its day" (§2). An independent review then tightened §2 (the whole day is no room; the best slots survive a lower count) and §1 (a re-placed row is left alone); see "Review fixes" below.
 
-**Scope:** `packages/core` (`assemble.ts`, `compute.ts`) and tests. No scheduler, db, google, server or web change.
+**Scope:** `packages/scheduler` (`items.ts`), `packages/core` (`assemble.ts`, `compute.ts`) and tests. No db, google, server or web change.
 
 Background: `2026-11-29-calendar-churn-cleanup-design.md` closes the horizon's partial last day to habits until every habit's last tier before the whole day is fully inside the horizon. Two of its known limits come from that closed day.
 
@@ -19,6 +19,7 @@ Background: `2026-11-29-calendar-churn-cleanup-design.md` closes the horizon's p
   - The closed day gets it once it opens.
 - **Left alone:**
   - an occurrence already on the calendar in that slot (reserving now would delete it, only to create one later);
+  - an occurrence re-placed on the day of one of its rows (§2). The engine settles a row's day before any fresh occurrence, so a lower target would drop a fresh one, maybe one in its window, and not this one. One replan later the re-placed row is on the calendar, the reserve stays off, and the dropped occurrence comes back: the plan was not a fixed point. Found by the zero-churn probe with a meeting landing (seed 292); `compute.ts:144`;
   - a week with room to spare;
   - a week that needs more than all the days left;
   - a plan with no worse slot.
@@ -35,29 +36,45 @@ Background: `2026-11-29-calendar-churn-cleanup-design.md` closes the horizon's p
 
 **Decision (2026-12-02): "Stay on its day."** Once placed, an occurrence keeps its DAY. It still moves back into its preferred window on that same day when the window frees up (Review 18's reason, same day only). The jumps to another day go away.
 
-**Rule** (`scheduler/src/items.ts`, the sticky-slot loop of `scheduleHabit`):
+**Rule** (`scheduler/src/items.ts`, the sticky-slot loop of `scheduleHabit`, as tightened by the review):
 - **Placed:** the occurrence has a row for that day (un-begun and un-pinned rows included). It reaches the engine as an existing slot.
-- **Kept verbatim:** a slot that is still free, the right length, and inside the preferred window (or the habit has none). Unchanged from before.
-- **Otherwise it stays on its day:**
-  - its own day's preferred window, when free, beats the slot (a move);
-  - else the slot stays put, when still free and the right length;
-  - else it is re-placed on that day (working hours, then the whole day): its slot was taken, or the habit's length changed.
-- **Another day** happens only when its day is impossible:
-  - no longer eligible (habit edited);
-  - a "not here" marker (core removes the day);
-  - consumed;
-  - no room at all on it.
-
-  That is normal re-placement, one delete and one create, as before.
+- **Tiers on its day:** only the tiers above the whole day count: its preferred window, then working hours (∩ category windows, as everywhere). A slot's rank is 1 inside the preferred window, 2 inside working hours, 3 anywhere else (the whole day, which starts at midnight).
+- **Stays put** (still free, the right length) when it is at least as good as the best tier with room on its day: inside the preferred window; or inside working hours when the window has no room. A slot at rank 3 never stays on this ground.
+- **Moves on its day** otherwise, into the best tier with room: its own day's preferred window (Review 18's reason, same day only), then its working hours. This covers a taken slot and a changed length too.
+- **Another day** when neither has room on its day. The fresh loop places it: preferred windows of the days still open, then their working hours.
+- **Kept when no day is better:** when no day has room above the whole day, the fresh loop keeps the slot (still free, right length) before its whole-day fallback. A midnight row does not hop to another midnight.
+- **Whole day only:** a habit with no preference and no working hours on any day it may still use this period (a weekend-only habit) keeps the old rule. It stays put, or is re-placed on its own day.
+  - Judged over the period, as the fresh loop sees it, not per day. Core clips today's working hours at `now` (`core/src/time-windows.ts:76`), so judged per day a weekday evening would look like a day without working hours, and A4 below would land at 20:05.
+- **Near now:** fresh placement has no lead-time rule. The horizon starts at `now`, and a placement rounds up to the next 5 minutes. None was added: a same-day re-placement uses today's working hours clipped at `now`, exactly as a fresh placement does.
+- **Fewer asked** (`perPeriod` lowered): the best slots survive, not the earliest. In-window slots first, then working hours, then the rest; ties go to the earliest.
 - **Unchanged:**
   - the weekly count;
-  - surplus occurrences when `perPeriod` is lowered (the target still stops the loop);
   - day-anchored keys (the occurrence keeps its day, so its key);
   - uncapped habits (no allowed windows, so no day): they keep the old rule.
 - **Interplay:**
   - when the closed last day opens with a free preferred window, an occurrence on an earlier day now stays;
-  - the tight-week reserve counts an occurrence already on the calendar as kept;
+  - the tight-week reserve counts an occurrence already on the calendar as kept, and one re-placed on its row's day too (§1);
   - with Fill short gaps, tasks no longer shift into time freed by a jump.
+
+**The reviewer's layouts** (prefers 07:00–08:00; working hours Mon–Fri 09:00–17:00), `3e538cd` → before the review fix → now:
+
+| Layout | `3e538cd` | Before the fix | Now |
+|---|---|---|---|
+| A5: Tuesday's slot taken, its window booked, working hours full; Wed–Fri windows free | another day's window | Tue 00:00, and it stays | Wed 07:00 (another day's window) |
+| A1: an old row at Tue 00:30, Tuesday's window booked, working hours free | another day's window | stays at 00:30 | Tue 09:00 (its own working hours) |
+| A4: Mon 20:02, a meeting takes Monday's 21:00 slot | another day | Mon 20:05 | Tue 07:00 (no preference: Tue 09:00) |
+| Saturday: its slot and window taken, no working hours that day | another day's window | Sat 00:00 | Tuesday's window |
+
+**Rows sitting at 00:xx after deploy** (each is re-judged at the first replan):
+
+| Habit | What its 00:xx row does |
+|---|---|
+| No preference | Moves into its own day's working hours when they have room. Otherwise it moves to another day's working hours. When no day has any, it stays put. On a day without working hours (a weekend) it moves to a weekday with free hours if the habit may use one this week; a weekend-only habit stays. |
+| Preference, its window free | Moves into its own day's window (as before the fix). |
+| Preference, window booked, working hours free | Moves into its own day's working hours. |
+| Nothing better on its day | Moves to another day's window, or failing that its working hours. When no day has room above the whole day, it stays put (no hop to another midnight). |
+
+A move on the same day keeps the row's key, so it is a Google update. A move to another day is one delete and one create.
 
 **Existing assertions changed** (`scheduler/test/items.test.ts`, the R17/R18 sticky tests that encoded the cross-day move; no ordering test changed):
 
@@ -68,24 +85,32 @@ Background: `2026-11-29-calendar-churn-cleanup-design.md` closes the horizon's p
 | "re-places a slot that only partially overlaps a preferred window" | day 0 13:00 → its own day 1 13:00 |
 
 **Tests.**
-- `scheduler/test/habit-stay-on-day.test.ts`, 9 tests:
-  - stays put while its preferred window is booked, even when another day's window or an earlier slot that day is free;
-  - moves into its own day's window when free;
-  - taken slot → same day;
-  - no room → another day;
-  - no longer eligible → another day;
-  - surplus removed;
-  - length change → same day;
-  - a habit with no preference keeps its day.
-- `core/test/habit-polish.test.ts`: the closed last day opens with a free preferred window while the occurrence sits on an earlier day. Red with the old scheduler; 0 deletes, 0 updates now.
-- **Mutants:**
+- `scheduler/test/habit-stay-on-day.test.ts`, 23 tests:
+  - the 9 of the first build: stays put while its window is booked; moves into its own day's window when free; taken slot → same day; no room → another day; no longer eligible → another day; surplus removed; length change → same day; a habit with no preference keeps its day;
+  - the review's layouts A1, A5, A4 (with and without a preference) and Saturday, all red first;
+  - a midnight row kept when no day has better;
+  - a no-preference midnight row moved into its day's working hours (red first);
+  - a daily habit in A4 with no other day left: still Monday 20:05, as `3e538cd`;
+  - "whole day only" judged over the week: a no-preference habit's Saturday row moves to a weekday with free working hours;
+  - a weekend-only habit: stays put, and re-placed on its own day when taken;
+  - fewer asked: 3 → 2 keeps Tue and Wed 07:00, not Mon 15:00 (red first); ties keep the earliest; working hours outrank the whole day (red first).
+- `core/test/habit-polish.test.ts`:
+  - the closed last day opens with a free preferred window while the occurrence sits on an earlier day. Red with the old scheduler; 0 deletes and 0 updates now;
+  - a meeting lands on Monday's occurrence: Monday plus Tuesday's window, and the next replan changes nothing (the reserve fix, §1; red first).
+- **Mutants** (review build; each killed):
 
   | Mutant | Tests that fail |
   |---|---|
-  | day keeping off | 7 |
-  | no same-day preferred move | 3 |
-  | no stay-put | 1 |
-  | no in-day re-placement | 7 |
+  | no kept slot when no day is better | 1 |
+  | "whole day only" judged per day | 3 |
+  | "whole day only" never | 2 |
+  | stays put only when strictly better | 4 |
+  | whole day counted as room on its day | 6 |
+  | earliest slots survive a lower count | 2 |
+  | rank ignores working hours | 2 |
+  | ties keep the latest | 2 |
+  | stays put at any tier | 5 |
+  | reserve ignores a re-placed row's day (core) | 1 |
 
 **A fix found while measuring this** (`compute.ts`, the tight-week reserve): a preferred window too short to hold the occurrence is no yardstick, so such a habit is judged like one without a preference. Before, its working-hours slot counted as "worse" and the reserve held it back for nothing. Test plus mutant (1 fails).
 
@@ -104,7 +129,89 @@ Background: `2026-11-29-calendar-churn-cleanup-design.md` closes the horizon's p
 - Not applied for a habit not eligible on the closed day.
 - If the day opens and cannot take it, the miss is reported then.
 
-## Measurements (against a `4b51073` build)
+## Review fixes (after the independent review)
+
+1. **The whole day is not room on its day** (§2 rule). Before, a re-placement on its own day fell back to the whole day, and a slot stayed put before working hours were tried. So occurrences were crammed into midnight or into slots minutes from now, and stuck there (A1, A4, A5, Saturday above).
+2. **The best slots survive a lower count.** Before, the sticky loop walked slots in start order and stopped at the target, so the earliest survived. 3 → 2 with Mon 15:00 (outside its booked window), Tue and Wed 07:00 kept Mon and Tue; now Tue and Wed.
+3. **Known trade-off: staying on its day can cost a dated task some time.** The occurrence stays on its day in working hours, where `3e538cd` moved it to another day's preferred window, perhaps after the task's deadline. The task loses that working-hours time.
+   - Seed 1525 (reviewer): the habit keeps Thu 08:00 in working hours; main moved it to Sunday's window.
+   - Seed 2560: re-placed into Tuesday's working hours at 13:40; main moved it to Thursday's window, after a task's Thursday-morning deadline (+60 min).
+   - Counts over 3,000 generated worlds, in the second plan (below):
+
+     | Run | Worlds |
+     |---|---|
+     | normal | 1 |
+     | normal, a meeting landed | 4 |
+     | tight | 2 |
+     | tight, a meeting landed | 16 |
+
+     The landed cases are all the same: the meeting books the row's window, and the row moves into its own day's working hours (seeds 420, 681, 1028 traced).
+4. **Reserve interplay** (§1): an occurrence re-placed on its row's day is left alone. Found by the zero-churn probe once meetings landed: `424c1f0` was not a fixed point in 15 / 3 / 20 worlds (normal+land / tight / tight+land), `3e538cd` and now in 0.
+
+## Measurements (against a `3e538cd` build; review build)
+
+Harness check: the rebuilt scripts reproduce the earlier figures for the pre-review build `424c1f0` (second plans differing from main 47 normal / 127 tight; churn 99/0/3 → 96/0/0, manual 130/271/34 → 97/172/1).
+
+**3,000 generated worlds per run.** A first plan by `3e538cd` gives the rows; 9 hours later each build re-plans from them. "Landed": a meeting has landed on one future habit row first.
+
+| Run | Differ from main | Main took one to another day, now kept on its day | Now to another day | Now within its day | Other |
+|---|---|---|---|---|---|
+| normal | 22 | 20 | 0 | 0 | 2 |
+| normal, landed | 209 | 208 | 0 | 0 | 1 |
+| tight | 49 | 25 | 7 | 1 | 16 |
+| tight, landed | 185 | 166 | 3 | 4 | 12 |
+
+- **"Other":**
+  - seed 985: main moved an out-of-hours row within the whole day; now it keeps it, as nothing better is free;
+  - seed 2627: the tight-week reserve (§1), the same as at `424c1f0`;
+  - the other tight ones were not traced one by one this round. Seeds 62 and 391 were traced at `424c1f0` (reserve and fill-short-gaps re-cuts).
+- **Habit blocks before 06:00** (main / `424c1f0` / now):
+
+  | Run | First plan | Second plan |
+  |---|---|---|
+  | normal | 817 / 810 / 810 | 702 / 724 / 702 |
+  | normal, landed | 817 / 810 / 810 | 800 / 827 / 800 |
+  | tight | 2,055 / 1,996 / 1,996 | 1,705 / 1,766 / 1,694 |
+  | tight, landed | 2,055 / 1,996 / 1,996 | 1,903 / 1,992 / 1,892 |
+
+- **Dated tasks with more unscheduled time than main:**
+  - single plan: 0 normal, 1 tight (seed 1387, +12 min, §1);
+  - second plan: the review fix 3 counts above.
+- **Zero churn** (each build re-plans its own second plan at the same instant): 0 worlds in every run, as main (`424c1f0`: 0 / 15 / 3 / 20).
+
+**Churn, polled** (15 worlds × 3 days every 10 min; habit rows and task rows inserted / updated / deleted after the first plan; "landed": each poll a meeting lands 1 h – 4 days ahead with probability 0.15, 983 meetings in all). Habit rows before 06:00 are shown as distinct row positions written (at the end).
+
+| Config | Habit rows main → now | Task rows main → now | Habit rows before 06:00 main → now |
+|---|---|---|---|
+| auto, buffer 10, one no-pref habit | 37/0/0 → 37/0/0 | 28/7/1 → 28/7/1 | 6 (6) → 6 (6) |
+| … landed | 37/80/0 → 37/85/0 | 55/1109/77 → 55/1109/77 | 15 (14) → 15 (13) |
+| auto, buffer 10, multi no-pref | 95/0/0 → 95/0/0 | 35/0/6 → 35/0/6 | 13 (13) → 13 (13) |
+| … landed | 110/168/15 → 112/193/17 | 75/1416/125 → 75/1416/125 | 34 (30) → 35 (26) |
+| auto, buffer 0, multi pref | 99/0/3 → 96/0/0 | 15/2/0 → 15/2/0 | 9 (9) → 9 (9) |
+| … landed | 124/144/28 → 104/166/8 | 90/1710/115 → 91/1715/117 | 29 (24) → 29 (24) |
+| auto, buffer 10, multi pref | 99/0/3 → 96/0/0 | 24/3/0 → 24/3/0 | 10 (10) → 10 (10) |
+| … landed | 122/148/26 → 102/184/6 | 90/1435/129 → 90/1437/130 | 35 (29) → 35 (27) |
+| auto, fill on, buffer 10, multi pref | 99/0/3 → 96/0/0 | 23/2/0 → 23/2/0 | 14 (14) → 14 (14) |
+| … landed | 126/153/30 → 106/192/10 | 165/2533/164 → 166/2553/166 | 43 (38) → 45 (39) |
+| auto, 3-day dated | 45/0/2 → 45/0/1 | 65/15/7 → 65/13/7 | 11 (11) → 11 (10) |
+| … landed | 58/118/15 → 53/131/9 | 66/563/155 → 66/549/155 | 33 (25) → 33 (22) |
+| auto, fill on, 3-day dated | 47/1/4 → 46/0/2 | 74/32/3 → 73/27/3 | 14 (12) → 14 (12) |
+| … landed | 59/121/16 → 52/137/8 | 105/1012/181 → 101/985/180 | 39 (33) → 39 (31) |
+| manual, buffer 0, multi pref | 130/271/34 → 106/214/10 | 70/6331/82 → 70/6334/82 | 23 (22) → 24 (22) |
+| … landed | 127/287/31 → 112/263/16 | 120/3625/199 → 120/3624/199 | 45 (33) → 47 (35) |
+| manual, buffer 10, multi pref | 127/272/31 → 98/237/2 | 80/5080/110 → 79/5076/109 | 23 (22) → 24 (23) |
+| … landed | 129/252/33 → 105/263/9 | 106/2840/191 → 106/2853/192 | 44 (37) → 46 (34) |
+
+- **Habit-warning polls:** 0 everywhere.
+- **Automatic-mode habit deletes:** no longer 0 everywhere, and that is by design. A row leaves a day that has nothing better than the whole day for another day's window or working hours (one delete and one create). They stay below main's except multi no-pref landed (15 → 17).
+- **Habit rows before 06:00:**
+  - the 3,000-world plans never exceed main;
+  - polled, the total of positions written is 440 → 449 and at the end 382 → 370;
+  - six polled rows exceed main by 1–2 written, three of them at the end too (fill on landed 38 → 39, manual landed 33 → 35, manual buffer 10 22 → 23);
+  - the traced ones (seeds 15 and 11) are path-dependent. Both builds put a habit on the whole day once working hours on every day it may still use are full; a habit kept on a crowded day (stay on its day) can make that happen to another habit on that day a poll earlier;
+  - `424c1f0` exceeded main in more rows and by more (e.g. fill on landed 53 (46)).
+
+## Earlier measurements (against a `4b51073` build, before the review fixes)
 
 **Stay on its day** (3,000 generated worlds; a first plan by `4b51073` gives the rows, then 9 hours later both builds re-plan from them):
 
@@ -160,7 +267,7 @@ The remaining habit deletes in automatic mode are the item-2 jumps.
 
 ## Tests
 
-`core/test/habit-polish.test.ts`, 12 tests:
+`core/test/habit-polish.test.ts`, 15 tests:
 - the reserve's layout;
 - a polled evening;
 - the reserve not double-counted with a miss;
@@ -168,7 +275,9 @@ The remaining habit deletes in automatic mode are the item-2 jumps.
 - no reserve when nothing is crowded (2 a week, Monday and Tuesday preferred free), with room to spare, when daily, or when not eligible;
 - the late-evening layout;
 - no hold-back when not eligible;
-- the day after opening.
+- the day after opening;
+- stay on its day when the closed day opens (§2);
+- a re-placed row left alone by the reserve (review fix 4).
 
 Red first: the reserve and late-evening layouts.
 
@@ -190,3 +299,6 @@ Red first: the reserve and late-evening layouts.
 
 - The reserve looks only at the habit's own slots. It does not tell whether a worse slot actually costs another item time.
 - Uncapped habits (no allowed windows) have no day to keep; they keep the old re-placement.
+- Staying on its day can cost a dated task some time (review fix 3).
+- A habit kept on a crowded day can push another habit to the whole day a little sooner than main would (the polled before-06:00 counts above).
+- No lead time from `now`: like a fresh placement, a re-placement into today's working hours can start at the next 5-minute mark.
