@@ -34,9 +34,31 @@ export interface Placement {
 }
 
 /** What a task write answers: the task as it is now, and its placement once the replan ran. */
-export interface TaskWriteResult {
+export interface TaskWriteResult extends GoogleHint {
   task: TaskView;
   placement: Placement;
+}
+
+/**
+ * Said by every tool that changes the schedule while the user's planning is deferred: Google
+ * Calendar cannot be used, so the app plans without it and sends the changes once it answers again
+ * (spec 2026-11-29-google-unreachable-design.md).
+ */
+export const GOOGLE_DEFERRED_NOTE =
+  "Google Calendar can't be reached right now: this change is saved in NotReclaim and will reach Google Calendar when it's back.";
+
+/** A write's answer while planning is deferred carries `googleNote`; otherwise it has no such field. */
+export interface GoogleHint {
+  googleNote?: string;
+}
+
+/**
+ * The hint, read AFTER the write's replan was awaited (that replan is what marks Google unusable,
+ * or usable again). The same state as the web's quiet note: GET /auth/google/status
+ * `unreachableSince` (google-reachability.ts), which a broken connection never sets.
+ */
+export function googleHint(ctx: ToolContext): GoogleHint {
+  return ctx.deps.googleReachability?.unreachableSince(ctx.userId) != null ? { googleNote: GOOGLE_DEFERRED_NOTE } : {};
 }
 
 export interface SubtaskView {
@@ -82,7 +104,7 @@ export async function placementAfter(
 async function writeResult(ctx: ToolContext, taskId: string, replan: Promise<void>): Promise<TaskWriteResult> {
   const replanned = await awaitReplan(replan, ctx.replanWaitMs);
   const { task, upcomingBlocks: blocks } = await getTask(ctx, { taskId });
-  return { task, placement: { replanned, blocks } };
+  return { task, placement: { replanned, blocks }, ...googleHint(ctx) };
 }
 
 const minutesToMs = (m: number) => m * MINUTE_MS;
@@ -206,10 +228,10 @@ export async function completeTaskTool(ctx: ToolContext, input: { taskId: string
 }
 
 /** `DELETE /tasks/:id`: its upcoming and in-progress Google events go with it (services/tasks.ts → owner-delete.ts). */
-export async function deleteTaskTool(ctx: ToolContext, input: { taskId: string }): Promise<{ deleted: true }> {
+export async function deleteTaskTool(ctx: ToolContext, input: { taskId: string }): Promise<{ deleted: true } & GoogleHint> {
   const { replan } = await deleteTask(ctx, ctx.userId, input.taskId);
   await awaitReplan(replan, ctx.replanWaitMs);
-  return { deleted: true };
+  return { deleted: true, ...googleHint(ctx) };
 }
 
 const toSubtaskView = (s: Subtask): SubtaskView => ({ id: s.id, taskId: s.taskId, title: s.title, done: s.done });

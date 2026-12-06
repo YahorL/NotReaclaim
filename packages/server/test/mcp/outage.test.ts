@@ -1,11 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import type { Settings } from '@notreclaim/db';
+import type { ScheduledBlock, Settings, Task } from '@notreclaim/db';
 import { GoogleTimeoutError, reconcile, type GoogleClient, type ReconcileDeps } from '@notreclaim/google';
 import { buildTestApp, toolContext } from '../fakes.js';
 import { makeReplan } from '../../src/replan-router.js';
 import { createGoogleReachability } from '../../src/google-reachability.js';
 import type { AppDeps } from '../../src/app.js';
-import { createTaskTool } from '../../src/mcp/tools/tasks.js';
+import {
+  addSubtaskTool, completeTaskTool, createTaskTool, deleteTaskTool, GOOGLE_DEFERRED_NOTE, updateTaskTool,
+} from '../../src/mcp/tools/tasks.js';
+import { moveBlockTool, pinTaskTool, unpinBlockTool } from '../../src/mcp/tools/blocks.js';
+import { moveTaskOnBoardTool } from '../../src/mcp/tools/board.js';
 
 /**
  * The MCP tools write through the same replan as the app (afterMutation). While Google cannot be
@@ -40,16 +44,70 @@ describe('MCP write tools while Google cannot be reached', () => {
       isConnected: async () => true,
       reachability,
     });
-    const built = buildTestApp({ now: () => NOW, settings, replan });
+    const built = buildTestApp({ now: () => NOW, settings, replan, googleReachability: reachability });
     deps = built.deps;
 
     const result = await createTaskTool(toolContext(built, 'u1', 1000), { title: 'Write report', durationMinutes: 60 });
 
     expect(result.placement.replanned).toBe(true);
+    // The replan itself marked Google unusable, so the answer already says the calendar is behind.
+    expect(result.googleNote).toEqual(expect.stringContaining("Google Calendar can't be reached"));
     expect(result.placement.blocks).toHaveLength(1);
     expect(reachability.unreachableSince('u1')).toBe(NOW);
     expect(built.emitted).toContainEqual(expect.objectContaining({
       type: 'schedule.updated', counts: expect.objectContaining({ googleDeferred: true }),
     }));
+  });
+});
+
+/**
+ * The hint (spec 2026-12-05-small-leftovers-design.md): while the user's planning is deferred —
+ * the reachability state the web's quiet note shows (GET /auth/google/status `unreachableSince`) —
+ * every tool that changes the schedule says so in a plain `googleNote`; nothing else does.
+ */
+describe('MCP write tools: the googleNote hint while planning is deferred', () => {
+  const task = (id: string): Task => ({
+    id, userId: 'u1', title: id, priority: 4, sortOrder: 0, durationMs: 2 * 3_600_000, dueBy: null, notBefore: null,
+    minChunkMs: 30 * 60_000, maxChunkMs: 3_600_000, categoryId: null, status: 'pending', completedAt: null,
+    createdAt: new Date(0), updatedAt: new Date(0),
+  }) as Task;
+  const block = (id: string, over: Partial<ScheduledBlock>): ScheduledBlock => ({
+    id, userId: 'u1', taskId: 't1', habitId: null, title: 't1',
+    startsAt: new Date('2026-12-01T14:00:00.000Z'), endsAt: new Date('2026-12-01T15:00:00.000Z'),
+    pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null,
+    createdAt: new Date(0), updatedAt: new Date(0), ...over,
+  });
+  const setup = (unreachableSince: number | null) => {
+    const built = buildTestApp({
+      now: () => NOW, settings, tasks: [task('t1'), task('t2'), task('t3'), task('t4')],
+      blocks: [block('b-move', { engineKey: 'task:t1:0' }), block('b-unpin', { taskId: 't2', pinned: true, startsAt: new Date('2026-12-02T14:00:00.000Z'), endsAt: new Date('2026-12-02T15:00:00.000Z') })],
+      googleReachability: { unreachableSince: () => unreachableSince },
+    });
+    return toolContext(built, 'u1', 1000);
+  };
+
+  it('every schedule-changing tool carries it while Google is marked unreachable', async () => {
+    const ctx = setup(NOW - 60_000);
+    const results: object[] = [
+      await createTaskTool(ctx, { title: 'New', durationMinutes: 30 }),
+      await updateTaskTool(ctx, { taskId: 't1', title: 'Renamed' }),
+      await pinTaskTool(ctx, { taskId: 't1', start: '2026-12-03T10:00' }),
+      await moveBlockTool(ctx, { blockId: 'b-move', start: '2026-12-04T10:00' }),
+      await unpinBlockTool(ctx, { blockId: 'b-unpin' }),
+      await moveTaskOnBoardTool(ctx, { taskId: 't3', column: 'critical' }),
+      await completeTaskTool(ctx, { taskId: 't3' }),
+      await deleteTaskTool(ctx, { taskId: 't4' }),
+    ];
+    expect(GOOGLE_DEFERRED_NOTE).toMatch(/^Google Calendar can't be reached/);
+    for (const r of results) expect(r).toHaveProperty('googleNote', GOOGLE_DEFERRED_NOTE);
+    // A subtask never changes the schedule: no hint.
+    expect(await addSubtaskTool(ctx, { taskId: 't1', title: 'step' })).not.toHaveProperty('googleNote');
+  });
+
+  it('no hint while Google is usable (or not connected): the answers are unchanged', async () => {
+    const ctx = setup(null);
+    expect(await createTaskTool(ctx, { title: 'New', durationMinutes: 30 })).not.toHaveProperty('googleNote');
+    expect(await deleteTaskTool(ctx, { taskId: 't4' })).toEqual({ deleted: true });
+    expect(await moveTaskOnBoardTool(ctx, { taskId: 't3', column: 'critical' })).not.toHaveProperty('googleNote');
   });
 });

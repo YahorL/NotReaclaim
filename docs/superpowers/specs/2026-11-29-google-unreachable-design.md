@@ -158,7 +158,7 @@ This replaces the "proper fix next" of the B2c interim rule. The online path run
   - the `google.status` WebSocket event gains a variant `{ unreachable: boolean }`, emitted on transitions;
   - the web already refetches the status on any `google.status`.
 - **`POST /schedule/replan`:** a replan made in deferred mode answers **200** with `googleDeferred: true` (it no longer throws). A 502 remains only for a replan that fails with a Google error that is not "unusable".
-- **MCP:** write tools replan through `afterMutation`, which never rejects. During an outage the replan resolves deferred, so a tool answers `replanned: true` with the app's placement (`server/test/mcp/outage.test.ts`). `mapDomainError` is not involved: nothing throws. Follow-up (not built): the tool result could carry a hint that Google lags (`googleDeferred`), so an agent can explain why the calendar is behind; it needs `afterMutation` to hand the replan's counts back.
+- **MCP:** write tools replan through `afterMutation`, which never rejects. During an outage the replan resolves deferred, so a tool answers `replanned: true` with the app's placement (`server/test/mcp/outage.test.ts`). `mapDomainError` is not involved: nothing throws. Built 2026-12-05 (`2026-12-05-small-leftovers-design.md`): every tool that changes the schedule (create/update/complete/delete task, move_task_on_board when it moves, pin_task, move_block, unpin_block) adds a plain `googleNote` while the user's planning is deferred, read after its replan from the same reachability state as the quiet note (`unreachableSince`), so `afterMutation` did not change. A broken connection never sets that state: no note then.
 
 ### 10. Web
 

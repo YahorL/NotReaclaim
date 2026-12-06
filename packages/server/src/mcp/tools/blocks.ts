@@ -18,7 +18,7 @@ import { formatTime, parseUserTime } from '../time.js';
 import { toBlockView, type BlockView } from '../views.js';
 import { defineTool } from './define.js';
 import { requireSettings, zoneOf } from './read.js';
-import { MAX_DURATION_MINUTES, placementAfter, type Placement } from './tasks.js';
+import { googleHint, MAX_DURATION_MINUTES, placementAfter, type GoogleHint, type Placement } from './tasks.js';
 
 const MINUTE_MS = 60_000;
 /** The shortest block `pin_task` places by default, however little of the task is left. */
@@ -76,7 +76,7 @@ export interface PinTaskInput {
  */
 export async function pinTaskTool(
   ctx: ToolContext, input: PinTaskInput,
-): Promise<{ block: BlockView; placement: Placement }> {
+): Promise<{ block: BlockView; placement: Placement } & GoogleHint> {
   const settings = await requireSettings(ctx);
   const zone = zoneOf(settings);
   const startMs = parseUserTime(input.start, zone, 'reject');
@@ -108,7 +108,7 @@ export async function pinTaskTool(
       if (startMs < now) throw pastStart(startMs, zone, 'pin the task');
     },
   );
-  return { block: toBlockView(block, zone), placement: await placementAfter(ctx, input.taskId, replan, settings) };
+  return { block: toBlockView(block, zone), placement: await placementAfter(ctx, input.taskId, replan, settings), ...googleHint(ctx) };
 }
 
 export interface MoveBlockInput {
@@ -127,7 +127,7 @@ export interface MoveBlockInput {
  */
 export async function moveBlockTool(
   ctx: ToolContext, input: MoveBlockInput,
-): Promise<{ block: BlockView; placement: Placement }> {
+): Promise<{ block: BlockView; placement: Placement } & GoogleHint> {
   const settings = await requireSettings(ctx);
   const zone = zoneOf(settings);
   const startMs = parseUserTime(input.start, zone, 'reject');
@@ -155,7 +155,7 @@ export async function moveBlockTool(
   // A patch with pinned: true is never an unpin, so the row is always updated, never removed.
   if (result.kind !== 'updated' || result.block.taskId == null) throw new Error('unreachable: a move updates a task block');
   const placement = await placementAfter(ctx, result.block.taskId, replan, settings);
-  return { block: toBlockView(result.block, zone), placement };
+  return { block: toBlockView(result.block, zone), placement, ...googleHint(ctx) };
 }
 
 /**
@@ -169,7 +169,7 @@ export async function moveBlockTool(
  */
 export async function unpinBlockTool(
   ctx: ToolContext, input: { blockId: string },
-): Promise<{ mode: 'removed' | 'unpinned'; placement: Placement }> {
+): Promise<{ mode: 'removed' | 'unpinned'; placement: Placement } & GoogleHint> {
   const settings = await requireSettings(ctx);
   // The row's task, as last evaluated — the locked evaluation runs last. A removed result carries
   // no taskId, so it is kept from the row here (a write of the same value on every evaluation).
@@ -186,6 +186,7 @@ export async function unpinBlockTool(
   return {
     mode: result.kind === 'removed' ? 'removed' : 'unpinned',
     placement: await placementAfter(ctx, taskId, replan, settings),
+    ...googleHint(ctx),
   };
 }
 

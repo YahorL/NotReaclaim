@@ -17,7 +17,7 @@ import type { ToolContext } from '../context.js';
 import { toTaskView, type BlockView, type TaskView } from '../views.js';
 import { defineTool } from './define.js';
 import { requireSettings, zoneOf } from './read.js';
-import { awaitReplan, placementFor, type TaskWriteResult } from './tasks.js';
+import { awaitReplan, googleHint, placementFor, type GoogleHint, type TaskWriteResult } from './tasks.js';
 
 export interface MoveTaskOnBoardInput {
   taskId: string;
@@ -36,7 +36,7 @@ interface BoardMoveView {
 
 export type MoveTaskOnBoardResult =
   | (BoardMoveView & { moved: false })
-  | (BoardMoveView & { moved: true; placement: TaskWriteResult['placement'] });
+  | (BoardMoveView & { moved: true; placement: TaskWriteResult['placement'] } & GoogleHint);
 
 /**
  * The task's view, column and column order on the board built from `all` (every task of the
@@ -103,7 +103,7 @@ export async function moveTaskOnBoardTool(ctx: ToolContext, input: MoveTaskOnBoa
   // Only now, with the write's locked section returned: the replan takes the same lock.
   const replanned = await awaitReplan(replan, ctx.replanWaitMs);
   const [after, blocks] = await Promise.all([deps.repos.tasks.listByUser(userId), placementFor(ctx, task.id, settings)]);
-  return { ...await boardView(ctx, settings, after, task.id, blocks), moved: true, placement: { replanned, blocks } };
+  return { ...await boardView(ctx, settings, after, task.id, blocks), moved: true, placement: { replanned, blocks }, ...googleHint(ctx) };
 }
 
 export function registerBoardTools(server: McpServer, ctx: ToolContext): void {
