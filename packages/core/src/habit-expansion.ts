@@ -100,7 +100,8 @@ export function expandHabit(
  * With the day gone from `allowedWindows`, the period's capacity — and with it `periodTargets` —
  * no longer counts it, so no "missed" warning is raised for it. A habit whose only tier on that
  * day IS the whole day (no preferred window, no schedulable hours, e.g. a weekend) holds the day
- * back only until one occurrence fits in it, and lands where it always did. Tasks keep off the
+ * back only until one occurrence fits from the usual start of the working day (`edgeSpan`, the day's
+ * zero-length span; 2026-12-06), and lands there. Tasks keep off the
  * day while it is closed (assemble.ts), and a habit that already has an occurrence there keeps its
  * window.
  */
@@ -124,15 +125,17 @@ export function horizonEdgeDay(timezone: string, horizonEnd: number): HorizonEdg
  * back to, should a better one be booked: the later of its preferred window and that day's
  * schedulable hours (working hours ∪ category windows, from `envelope`, which must be expanded past
  * the horizon so they are seen whole). With neither (e.g. a weekend, no preference) the whole day
- * is its only tier, and the day opens for it once one occurrence fits: at the day's start plus the
- * habit's length (an earlier, few-minutes window would only report it missed). Null when the habit
- * is not eligible that day.
+ * is its only tier, and the day opens for it once one occurrence fits where the after-work fallback
+ * puts it: at the usual start of the working day (`edgeSpan`, that day's zero-length span) plus the
+ * habit's length; without `edgeSpan`, at the day's start plus the length. Null when the habit is not
+ * eligible that day.
  */
 export function edgeTierEnd(
   engineHabit: EngineHabit & { allowedWindows: Interval[] },
   habit: Pick<DbHabit, 'preferredStartMinute' | 'preferredEndMinute'>,
   edge: HorizonEdgeDay,
   envelope: Interval[],
+  edgeSpan?: Interval,
 ): number | null {
   if (!engineHabit.allowedWindows.some((w) => w.start === edge.start)) return null;
   const hours = envelope.filter((w) => w.start < edge.end && w.end > edge.start);
@@ -145,7 +148,10 @@ export function edgeTierEnd(
   }
   if (preferredEnd !== undefined) return hoursEnd !== undefined ? Math.max(preferredEnd, hoursEnd) : preferredEnd;
   if (hoursEnd !== undefined) return hoursEnd;
-  return edge.start + engineHabit.chunkMs;
+  // Whole-day only: the after-work fallback places it from the usual start of the working day (the
+  // day's zero-length span), so the day opens once one occurrence fits there — not at 00:00 + length,
+  // which would land it in the sliver of the day already inside (midnight) and keep it there.
+  return (edgeSpan ? edgeSpan.start : edge.start) + engineHabit.chunkMs;
 }
 
 /** The habit without the edge day: its allowed window and any preferred window on it. */

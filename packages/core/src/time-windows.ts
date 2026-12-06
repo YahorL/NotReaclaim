@@ -83,3 +83,63 @@ export function expandWorkingWindows(
   windows.sort((a, b) => a.start - b.start);
   return windows;
 }
+
+/** 09:00 — the usual start of the working day for a user with no working hours at all. */
+export const DEFAULT_USUAL_START_MINUTE = 9 * 60;
+
+/**
+ * The usual start of the user's working day: the most common start minute among the working-hours
+ * entries (ties to the earliest), or 09:00 when there are none. Mon–Fri 09:00–17:00 → 09:00.
+ */
+export function usualStartMinute(workingHours: WorkingHourEntry[]): number {
+  const counts = new Map<number, number>();
+  for (const e of workingHours) {
+    if (e.endMinute > e.startMinute) counts.set(e.startMinute, (counts.get(e.startMinute) ?? 0) + 1);
+  }
+  let best = DEFAULT_USUAL_START_MINUTE;
+  let bestCount = 0;
+  for (const [minute, count] of [...counts].sort((a, b) => a[0] - b[0])) {
+    if (count > bestCount) {
+      best = minute;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+/**
+ * The user's working day on every calendar day from today's to the one holding the horizon end, in
+ * `timezone` (the engine's `ScheduleInput.daySpans`): from the day's first entry start to its last
+ * entry end, or a zero-length interval at `usualMinute` on a day without any. Unlike
+ * `expandWorkingWindows` these are NOT clipped at `now` or the horizon end — they describe the day,
+ * not the free time in it. Wall-clock (`atMinuteOfDay`), so DST days keep their local hours.
+ */
+export function expandDaySpans(
+  entries: WorkingHourEntry[],
+  usualMinute: number,
+  timezone: string,
+  now: number,
+  horizonDays: number,
+): Interval[] {
+  assertValidZone(timezone);
+  if (horizonDays <= 0) throw new InvalidHorizonError(horizonDays);
+
+  const horizonEnd = horizonEndMs(now, horizonDays);
+  const spans: Interval[] = [];
+  let day = DateTime.fromMillis(now, { zone: timezone }).startOf('day');
+  while (day.toMillis() < horizonEnd) {
+    const weekday = day.weekday % 7;
+    const today = entries.filter((e) => e.weekday === weekday && e.endMinute > e.startMinute);
+    if (today.length > 0) {
+      spans.push({
+        start: atMinuteOfDay(day, Math.min(...today.map((e) => e.startMinute))),
+        end: atMinuteOfDay(day, Math.max(...today.map((e) => e.endMinute))),
+      });
+    } else {
+      const at = atMinuteOfDay(day, usualMinute);
+      spans.push({ start: at, end: at });
+    }
+    day = day.plus({ days: 1 });
+  }
+  return spans;
+}

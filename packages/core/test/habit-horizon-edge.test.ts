@@ -49,15 +49,18 @@ describe('assemble: the horizon\'s partial last day', () => {
     expect(hasDay((await input(plain, at('17:00'))).habits[0]!.allowedWindows, NEXT_MON)).toBe(true);
   });
 
-  it('a day whose only tier is the whole day (no preferred window, no working hours) opens once one occurrence fits', async () => {
-    // Saturday 08:00 + 7 days ends next Saturday 08:00; Saturday has no working hours.
-    const sat = (await input(weekend, at('08:00', '2026-01-03'))).habits[0]!;
-    expect(hasDay(sat.allowedWindows, NEXT_SAT)).toBe(true);
-    // Right after midnight only a few minutes of it are inside: not before 00:45 (the habit's 45
-    // minutes), so no "missed" is reported for a 2-minute window.
-    expect(hasDay((await input(weekend, at('00:02', '2026-01-03'))).habits[0]!.allowedWindows, NEXT_SAT)).toBe(false);
-    expect(hasDay((await input(weekend, at('00:45', '2026-01-03'))).habits[0]!.allowedWindows, NEXT_SAT)).toBe(true);
-    for (const now of [at('00:02', '2026-01-03'), at('00:20', '2026-01-03')]) {
+  it('a day whose only tier is the whole day (no preferred window, no working hours) opens once one occurrence fits from the usual start of the working day', async () => {
+    // Saturday has no working hours. The after-work fallback (2026-12-06) places a weekend habit
+    // from the usual start of the working day (09:00 for Mon–Fri 09:00–17:00), so next Saturday
+    // opens once 09:00 + its 45 minutes is inside — before 2026-12-06 it opened at 00:45 and the
+    // occurrence landed (and stayed) at 00:00.
+    const sat = '2026-01-03';
+    expect(hasDay((await input(weekend, at('08:00', sat))).habits[0]!.allowedWindows, NEXT_SAT)).toBe(false);
+    expect(hasDay((await input(weekend, at('00:45', sat))).habits[0]!.allowedWindows, NEXT_SAT)).toBe(false);
+    expect(hasDay((await input(weekend, at('09:40', sat))).habits[0]!.allowedWindows, NEXT_SAT)).toBe(false);
+    expect(hasDay((await input(weekend, at('09:45', sat))).habits[0]!.allowedWindows, NEXT_SAT)).toBe(true);
+    // No "missed" is reported for the part of the day already inside.
+    for (const now of [at('00:02', sat), at('00:20', sat), at('09:20', sat)]) {
       const desired = await computeDesiredSchedule(fakeRepos({ settings: weekdaySettings(), categories: [makeCategory()], habits: [weekend] }), 'u1', now);
       expect(desired.unscheduled, new Date(now).toISOString()).toEqual([]);
     }
@@ -86,8 +89,10 @@ describe('assemble: the horizon\'s partial last day', () => {
     expect(both.habits.map((h) => hasDay(h.allowedWindows, NEXT_SAT))).toEqual([false, false]);
     const later = await assembleScheduleInput(repos([early, preferred]), 'u1', at('13:00', sat));
     expect(later.habits.map((h) => hasDay(h.allowedWindows, NEXT_SAT))).toEqual([true, true]);
-    // A whole-day-only habit (weekend, 45 min) holds the day back only until 00:45.
-    expect(hasDay((await assembleScheduleInput(repos([weekend, early]), 'u1', at('08:00', sat))).habits[1]!.allowedWindows, NEXT_SAT)).toBe(true);
+    // A whole-day-only habit (weekend, 45 min) holds the day back until one occurrence fits from the
+    // usual start of the working day: 09:45 (2026-12-06; it was 00:45).
+    expect(hasDay((await assembleScheduleInput(repos([weekend, early]), 'u1', at('08:00', sat))).habits[1]!.allowedWindows, NEXT_SAT)).toBe(false);
+    expect(hasDay((await assembleScheduleInput(repos([weekend, early]), 'u1', at('09:45', sat))).habits[1]!.allowedWindows, NEXT_SAT)).toBe(true);
   });
 
   it('re-closing never removes an occurrence already placed on the day: a habit with a row there keeps its window', async () => {
@@ -199,8 +204,9 @@ describe('30 days polled every 20 minutes, habits only: one insert per new occur
           expect(w.google.calls.delete - before.delete).toBe(0);
           expect(w.google.calls.create - before.create).toBe(w.store.rows().length - rowsBefore);
           const midnight = w.store.rows().filter((r) => r.startsAt.getUTCHours() === 0);
-          if (h.id === 'W') expect(midnight.length).toBe(w.store.rows().length); // whole-day tier only, as before
-          else expect(midnight).toEqual([]);
+          expect(midnight).toEqual([]);
+          // Whole-day tier only: from the usual start of the working day (2026-12-06; was 00:00).
+          if (h.id === 'W') expect(w.store.rows().every((r) => r.startsAt.getUTCHours() === 9)).toBe(true);
           if (h.id === 'P') expect(w.store.rows().every((r) => r.startsAt.getUTCHours() === 12)).toBe(true);
           if (h.id === 'N') expect(w.store.rows().every((r) => r.startsAt.getUTCHours() === 9)).toBe(true);
         }, 60_000);

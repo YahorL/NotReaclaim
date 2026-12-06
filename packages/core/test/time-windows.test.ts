@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { DateTime } from 'luxon';
-import { expandWorkingWindows, isValidTimezone, round15 } from '../src/time-windows.js';
+import { expandDaySpans, expandWorkingWindows, isValidTimezone, round15, usualStartMinute } from '../src/time-windows.js';
 import { InvalidTimezoneError, InvalidHorizonError } from '../src/errors.js';
 
 const utc = (iso: string) => DateTime.fromISO(iso, { zone: 'utc' }).toMillis();
@@ -87,5 +87,52 @@ describe('isValidTimezone', () => {
       expect(isValidTimezone(z)).toBe(true);
       expect(() => expandWorkingWindows([], z, 0, 1)).not.toThrow();
     }
+  });
+});
+
+describe('usualStartMinute', () => {
+  const wh = (weekday: number, startMinute: number, endMinute: number) => ({ weekday, startMinute, endMinute });
+
+  it('is the most common working-hours start', () => {
+    expect(usualStartMinute([wh(1, 540, 1020), wh(2, 540, 1020), wh(3, 600, 1020)])).toBe(540);
+  });
+
+  it('ties go to the earliest; empty entries do not count', () => {
+    expect(usualStartMinute([wh(1, 600, 1020), wh(2, 480, 1020), wh(3, 420, 420), wh(4, 420, 420)])).toBe(480);
+  });
+
+  it('is 09:00 without any working hours', () => {
+    expect(usualStartMinute([])).toBe(540);
+  });
+});
+
+describe('expandDaySpans', () => {
+  const weekdays = [1, 2, 3, 4, 5].map((weekday) => ({ weekday, startMinute: 540, endMinute: 1020 }));
+
+  it('one span per calendar day from today to the horizon\'s last day, not clipped at now', () => {
+    const now = utc('2026-01-09T13:00:00'); // Friday
+    expect(expandDaySpans(weekdays, 540, 'utc', now, 3)).toEqual([
+      { start: utc('2026-01-09T09:00:00'), end: utc('2026-01-09T17:00:00') },
+      { start: utc('2026-01-10T09:00:00'), end: utc('2026-01-10T09:00:00') }, // Saturday: the usual start
+      { start: utc('2026-01-11T09:00:00'), end: utc('2026-01-11T09:00:00') },
+      { start: utc('2026-01-12T09:00:00'), end: utc('2026-01-12T17:00:00') }, // the partial last day, whole
+    ]);
+  });
+
+  it('several entries on a day: from the first start to the last end (a lunch gap stays inside)', () => {
+    const split = [{ weekday: 1, startMinute: 480, endMinute: 720 }, { weekday: 1, startMinute: 780, endMinute: 1080 }];
+    expect(expandDaySpans(split, 540, 'utc', utc('2026-01-05T00:00:00'), 1)).toEqual([
+      { start: utc('2026-01-05T08:00:00'), end: utc('2026-01-05T18:00:00') },
+    ]);
+  });
+
+  it('wall-clock in the zone across a DST change (New York, 8 March 2026)', () => {
+    const now = DateTime.fromISO('2026-03-06T08:00', { zone: 'America/New_York' }).toMillis();
+    const spans = expandDaySpans(weekdays, 540, 'America/New_York', now, 4);
+    const local = spans.map((s) => [s.start, s.end].map((ms) => DateTime.fromMillis(ms, { zone: 'America/New_York' }).toFormat('ccc HH:mm')).join('–'));
+    expect(local).toEqual(['Fri 09:00–Fri 17:00', 'Sat 09:00–Sat 09:00', 'Sun 09:00–Sun 09:00', 'Mon 09:00–Mon 17:00', 'Tue 09:00–Tue 17:00']);
+    // Saturday is UTC−5, Sunday UTC−4: the same local hour is an hour apart in UTC.
+    expect(spans[1]!.start - utc('2026-03-07T00:00:00')).toBe(14 * 3_600_000);
+    expect(spans[2]!.start - utc('2026-03-08T00:00:00')).toBe(13 * 3_600_000);
   });
 });

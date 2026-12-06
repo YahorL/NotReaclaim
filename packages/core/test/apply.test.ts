@@ -829,8 +829,11 @@ describe('replan idempotence across a moving `now`', () => {
   // has no habit-completion concept — so its day is consumed, the engine emits nothing
   // for it, and the row stays exactly where the user last saw it.
   it('freezes a preference-less habit block once its start has passed', async () => {
-    const T0 = Date.parse('2026-01-05T08:00:00.000Z');
-    const T1 = Date.parse('2026-01-05T08:30:00.000Z');
+    // 2026-12-06 (after work): with the working day booked the habit goes after work, so the
+    // fixture plans at 18:00 — already inside that band — to get an occurrence starting at `now`
+    // (before, 08:00: the whole day's earliest free minute).
+    const T0 = Date.parse('2026-01-05T18:00:00.000Z');
+    const T1 = Date.parse('2026-01-05T18:30:00.000Z');
 
     const blocks = fakeRepo([]);
     const repos = {
@@ -846,17 +849,17 @@ describe('replan idempotence across a moving `now`', () => {
     };
 
     await planLocally(repos, blocks, 'u1', T0);
-    expect(blocks.rows()[0]!.startsAt).toEqual(new Date('2026-01-05T08:00:00.000Z'));
+    expect(blocks.rows()[0]!.startsAt).toEqual(new Date('2026-01-05T18:00:00.000Z'));
 
     // Mid-block: begun but not ended, so only the habit rule keeps the row alive.
-    const during = await planLocally(repos, blocks, 'u1', Date.parse('2026-01-05T08:15:00.000Z'));
+    const during = await planLocally(repos, blocks, 'u1', Date.parse('2026-01-05T18:15:00.000Z'));
     expect(during).toMatchObject({ created: 0, updated: 0, deleted: 0 });
-    expect(blocks.rows()[0]!.startsAt).toEqual(new Date('2026-01-05T08:00:00.000Z'));
+    expect(blocks.rows()[0]!.startsAt).toEqual(new Date('2026-01-05T18:00:00.000Z'));
 
     const second = await planLocally(repos, blocks, 'u1', T1);
     expect(second).toMatchObject({ created: 0, updated: 0, deleted: 0 });
     expect(blocks.rows()).toHaveLength(1);
-    expect(blocks.rows()[0]!.startsAt).toEqual(new Date('2026-01-05T08:00:00.000Z'));
+    expect(blocks.rows()[0]!.startsAt).toEqual(new Date('2026-01-05T18:00:00.000Z'));
   });
 });
 
