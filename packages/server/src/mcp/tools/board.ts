@@ -55,7 +55,7 @@ async function boardView(
   const board = boardColumns(all);
   const column = boardPosition(board, taskId)?.column ?? null;
   return {
-    task: toTaskView(row, spent!.spentMs, zoneOf(settings), categories, board, blocks[0] ?? null),
+    task: toTaskView(row, spent!.spentMs, zoneOf(settings), categories, board, blocks[0] ?? null, ctx.deps.now()),
     column,
     order: column === null ? [] : board[column].map((t) => ({ id: t.id, title: t.title })),
   };

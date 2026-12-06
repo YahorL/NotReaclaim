@@ -131,7 +131,7 @@ export async function listTasks(
   const zone = zoneOf(settings);
   const tasks = withinBudget(spent.map((t) => {
     const block = next.get(t.id);
-    return toTaskView(t, t.spentMs, zone, categories, board, block ? toBlockView(block, zone) : null);
+    return toTaskView(t, t.spentMs, zone, categories, board, block ? toBlockView(block, zone) : null, now);
   }));
   return { tasks, truncated: matching.length > tasks.length };
 }
@@ -150,7 +150,7 @@ export async function getTask(
     deps.repos.categories.listByUser(userId),
     upcomingBlocks(ctx, task.id, settings),
   ]);
-  const view = toTaskView(task, spent!.spentMs, zoneOf(settings), categories, boardColumns(all), blocks[0] ?? null);
+  const view = toTaskView(task, spent!.spentMs, zoneOf(settings), categories, boardColumns(all), blocks[0] ?? null, deps.now());
   return { task: view, upcomingBlocks: blocks };
 }
 
@@ -249,6 +249,7 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
     description:
       "List the user's tasks: priority (critical, high, medium, low), status, duration, time spent and time left in minutes, " +
       'due date, earliest start (notBefore), category, subtasks, position on the Priorities board and the next scheduled block. ' +
+      'pausedUntil is set when the user pressed Stop on the task: the rest of it is not scheduled before then (Start in the app resumes it). ' +
       'status: active (pending + scheduled; the default), backlog, completed or all. ' +
       `In board order, at most ${TASK_CAP} tasks (fewer when they are long); truncated: true means more matched — narrow with status or get_task. ` +
       "Times are in the user's timezone. NotReclaim decides when tasks run; call get_calendar to see the schedule.",

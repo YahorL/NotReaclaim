@@ -1064,14 +1064,24 @@ describe('POST /schedule/:id/stop', () => {
     expect(res.json().endsAt).toBe('2026-01-05T00:15:00.000Z');
   });
 
-  it('never extends the end past the original end', async () => {
-    // block already ended (23:00 → 23:30, before FIXED_NOW 00:00); end must not jump to 00:00
+  it('refuses a block that has already ended (2026-12-05: Stop acts on a running block only); its end is unchanged', async () => {
+    // block already ended (23:00 → 23:30, before FIXED_NOW 00:00). Before, Stop answered 200 and pinned it.
     const b = block({ id: 'b1', startsAt: new Date('2026-01-04T23:00:00.000Z'), endsAt: new Date('2026-01-04T23:30:00.000Z') });
+    const { app, scheduledBlocks } = buildTestApp({ blocks: [b], settings: settings() });
+    const token = await tokenFor(app);
+    const res = await app.inject({ method: 'POST', url: '/schedule/b1/stop', headers: { authorization: `Bearer ${token}` } });
+    expect(res.statusCode).toBe(400);
+    expect(await scheduledBlocks.findById('u1', 'b1')).toMatchObject({ endsAt: new Date('2026-01-04T23:30:00.000Z'), pinned: false });
+  });
+
+  it('never extends the end past the original end (a running block ending before round15(now))', async () => {
+    // 23:50 → 00:05 running at FIXED_NOW 00:00 (round15 = 00:00 < 23:50 + 15 min = 00:05 = its end).
+    const b = block({ id: 'b1', startsAt: new Date('2026-01-04T23:50:00.000Z'), endsAt: new Date('2026-01-05T00:05:00.000Z') });
     const { app } = buildTestApp({ blocks: [b], settings: settings() });
     const token = await tokenFor(app);
     const res = await app.inject({ method: 'POST', url: '/schedule/b1/stop', headers: { authorization: `Bearer ${token}` } });
     expect(res.statusCode).toBe(200);
-    expect(res.json().endsAt).toBe('2026-01-04T23:30:00.000Z'); // unchanged
+    expect(res.json().endsAt).toBe('2026-01-05T00:05:00.000Z'); // the floor (00:05) is capped at the end
   });
 
   it('404s an unknown block and 400s a habit block', async () => {

@@ -90,6 +90,7 @@ describe('list_tasks', () => {
       durationMinutes: 120, spentMinutes: 50, leftMinutes: 70,
       dueBy: { iso: '2026-11-30T17:00:00-05:00', label: 'Mon 30 Nov 17:00' },
       notBefore: { iso: '2026-11-27T09:00:00-05:00', label: 'Fri 27 Nov 09:00' },
+      pausedUntil: null,
       category: { id: 'c1', name: 'Work' },
       subtasks: [{ id: 's1', title: 'Draft', done: true }],
       board: { column: 'high', position: 1 },
@@ -189,6 +190,20 @@ describe('get_task', () => {
     const { accessToken } = await issueTokens(built);
 
     expect(errorOf(await callTool(built, accessToken, 'get_task', { taskId: 'theirs' }))).toMatch(/^not_found: /);
+  });
+
+  it('get_task shows a pause after Stop while it lasts (in the user zone), and null once it is over', async () => {
+    const built = buildTestApp({
+      now: () => NOW,
+      settings: settingsRow(),
+      tasks: [
+        taskRow('paused', { pausedUntil: ny('2026-11-27', '10:30') }),
+        taskRow('over', { pausedUntil: ny('2026-11-27', '09:45') }),
+      ],
+    });
+    expect((await getTask(toolContext(built), { taskId: 'paused' })).task.pausedUntil)
+      .toEqual({ iso: '2026-11-27T10:30:00-05:00', label: 'Fri 27 Nov 10:30' });
+    expect((await getTask(toolContext(built), { taskId: 'over' })).task.pausedUntil).toBeNull();
   });
 
   it('get_task lists upcoming blocks', async () => {

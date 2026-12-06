@@ -35,6 +35,8 @@ export const createTaskSchema = taskFieldsSchema.refine((b) => b.minChunkMs <= b
 // patch touches min or max, so rows that already conflict stay editable.
 export const updateTaskSchema = taskFieldsSchema.partial().extend({
   status: taskStatusSchema.optional(),
+  // Resume after Stop: only clearing is accepted (the pause itself is set by Stop alone).
+  pausedUntil: z.null().optional(),
 });
 export const listTasksQuerySchema = z.object({
   status: taskStatusSchema.optional(),

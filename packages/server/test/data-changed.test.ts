@@ -49,7 +49,11 @@ const seed: TestAppOptions = {
   habits: [habitRow],
   categories: [categoryRow(), categoryRow({ id: 'cdef', name: 'Working Hours', isDefault: true })],
   calendarEvents: [eventRow],
-  blocks: [blockRow(), blockRow({ id: 'hb', taskId: null, habitId: 'h1', engineKey: 'habit:h1:0' })],
+  blocks: [
+    blockRow(), blockRow({ id: 'hb', taskId: null, habitId: 'h1', engineKey: 'habit:h1:0' }),
+    // Running at the test clock (00:00): Stop only acts on a running block (2026-12-05).
+    blockRow({ id: 'br', engineKey: 'task:t1:1', startsAt: new Date('2026-01-04T23:30:00.000Z'), endsAt: new Date('2026-01-05T00:30:00.000Z') }),
+  ],
 };
 
 const dataChanged = (emitted: ServerEvent[]) => emitted.filter((e) => e.type === 'data.changed');
@@ -89,7 +93,7 @@ const successCases: Case[] = [
   { name: 'POST /schedule', method: 'POST', url: '/schedule', payload: { taskId: 't1', startsAt: '2026-01-05T11:00:00.000Z', endsAt: '2026-01-05T11:30:00.000Z' }, status: 201, resources: ['schedule', 'tasks'] },
   { name: 'PATCH /schedule/:id', method: 'PATCH', url: '/schedule/b1', payload: { pinned: true }, status: 200, resources: ['schedule', 'tasks'] },
   { name: 'POST /schedule/:id/start', method: 'POST', url: '/schedule/b1/start', status: 200, resources: ['schedule', 'tasks'] },
-  { name: 'POST /schedule/:id/stop', method: 'POST', url: '/schedule/b1/stop', status: 200, resources: ['schedule', 'tasks'] },
+  { name: 'POST /schedule/:id/stop', method: 'POST', url: '/schedule/br/stop', status: 200, resources: ['schedule', 'tasks'] },
   { name: 'DELETE /schedule/:id', method: 'DELETE', url: '/schedule/b1', status: 204, resources: ['schedule', 'tasks'] },
 ];
 
@@ -111,6 +115,7 @@ const rejectedCases: Array<Omit<Case, 'resources'>> = [
   { name: 'POST /schedule/:id/start habit block', method: 'POST', url: '/schedule/hb/start', status: 400 },
   { name: 'POST /schedule/:id/stop unknown', method: 'POST', url: '/schedule/nope/stop', status: 404 },
   { name: 'POST /schedule/:id/stop habit block', method: 'POST', url: '/schedule/hb/stop', status: 400 },
+  { name: 'POST /schedule/:id/stop not running', method: 'POST', url: '/schedule/b1/stop', status: 400 },
   { name: 'DELETE /schedule/:id unknown', method: 'DELETE', url: '/schedule/nope', status: 404 },
 ];
 

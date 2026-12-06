@@ -32,6 +32,11 @@ export interface TaskView {
   leftMinutes: number;
   dueBy: TimeView | null;
   notBefore: TimeView | null;
+  /**
+   * Pause after Stop: the user pressed Stop on this task, and the rest of it is not scheduled
+   * before this time (they can resume it by starting it in the app). Null when not paused.
+   */
+  pausedUntil: TimeView | null;
   category: { id: string; name: string } | null;
   subtasks: Array<{ id: string; title: string; done: boolean }>;
   board: { column: BoardColumn; position: number } | null;
@@ -65,6 +70,7 @@ export function toTaskView(
   categories: ReadonlyArray<Pick<Category, 'id' | 'name'>>,
   board: BoardColumns,
   nextBlock: BlockView | null,
+  now: number,
 ): TaskView {
   const category = task.categoryId == null ? undefined : categories.find((c) => c.id === task.categoryId);
   return {
@@ -77,6 +83,7 @@ export function toTaskView(
     leftMinutes: Math.max(0, minutes(task.durationMs - spentMs)),
     dueBy: task.dueBy ? formatTime(task.dueBy.getTime(), zone) : null,
     notBefore: task.notBefore ? formatTime(task.notBefore.getTime(), zone) : null,
+    pausedUntil: task.pausedUntil && task.pausedUntil.getTime() > now ? formatTime(task.pausedUntil.getTime(), zone) : null,
     category: category ? { id: category.id, name: category.name } : null,
     subtasks: task.subtasks.map((s) => ({ id: s.id, title: s.title, done: s.done })),
     board: boardPosition(board, task.id),

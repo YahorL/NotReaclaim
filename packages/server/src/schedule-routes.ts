@@ -1,5 +1,5 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { computeDesiredSchedule, exactStartMs, startBlockPatch, stopBlockEndMs } from '@notreclaim/core';
+import type { FastifyInstance } from 'fastify';
+import { computeDesiredSchedule, exactStartMs, isStoppable, startBlockPatch, stopBlockEndMs, stopPauseUntilMs } from '@notreclaim/core';
 import { NotFoundError, type ScheduledBlock, type UpdateScheduledBlockInput } from '@notreclaim/db';
 import type { AppDeps, AfterMutation } from './app.js';
 import { isMirrored, prefetchAccessToken, type PrefetchedToken } from './google-writeback.js';
@@ -19,6 +19,9 @@ const isRunningStarted = (row: ScheduledBlock, now: number) => row.startedAt != 
 
 /** At most this many live "not here" markers per user; the oldest are dropped first. */
 export const NOT_HERE_MAX_PER_USER = 200;
+
+/** Why Stop on a block that is not running (still to come, or already ended) is refused. */
+export const NOT_RUNNING_STOP_MESSAGE = 'This block is not running, so there is nothing to stop.';
 
 /** Why DELETE of a running Started block is refused. */
 export const RUNNING_DELETE_MESSAGE =
@@ -105,26 +108,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
    * Start/Stop: the clock is read at ARRIVAL (the click is the user's intent, however long the
    * request then waits for the lock); the row is read, the new times computed from it and
    * written back, all under the lock. 404 for an unknown block; a non-task block gets a 400.
-   */
-  const timerRoute = (
-    verb: 'started' | 'stopped',
-    patch: (row: ScheduledBlock, now: number) => UpdateScheduledBlockInput,
-  ) => async (request: FastifyRequest, reply: FastifyReply) => {
-    const now = deps.now();
-    const { id } = idParamSchema.parse(request.params);
-    const block = await deps.withUserLock(request.userId, async () => {
-      const row = await deps.repos.scheduledBlocks.findById(request.userId, id);
-      if (!row) throw new NotFoundError(`ScheduledBlock ${id} not found`);
-      if (!row.taskId) return null;
-      return deps.repos.scheduledBlocks.update(request.userId, row.id, patch(row, now));
-    });
-    if (!block) return reply.code(400).send({ code: 'bad_request', message: `Only task blocks can be ${verb}` });
-    announceBlockWrite(request.userId);
-    afterMutation(request.userId);
-    return block;
-  };
-
-  /**
+   *
    * Start. In automatic tracking it also ends every OTHER running task block (any task: one thing
    * is worked on at a time), auto-placed, hand-placed or Started earlier ("Start next"), in the same
    * locked section and with the same arrival clock — otherwise the block the user moved on from
@@ -137,8 +121,9 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
    * (exactStartMs) and every running block begun before that ends exactly there; one begun within
    * the current second is still left whole. Manual tracking: only the block itself is written. In
    * both modes the block is never moved back over a block that has just ended and counts (see
-   * recentEnds; a block deleted here is running, never among them). 404 for an unknown block, 400
-   * for a non-task one or one that has already ended (ENDED_START_MESSAGE; nothing written).
+   * recentEnds; a block deleted here is running, never among them). Start also ends the task's pause
+   * after Stop, if any (both modes). 404 for an unknown block, 400 for a non-task one or one that has
+   * already ended (ENDED_START_MESSAGE; nothing written — a pause stays).
    */
   app.post('/schedule/:id/start', guard, async (request, reply) => {
     const now = deps.now();
@@ -214,6 +199,10 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
         const ended = await endRunningPieces(app, deps, userId, now, targets, token, started, removedPieces);
         if (ended === 'needs-token') return 'needs-token' as const;
       }
+      // Start on any block of a task ends its pause after Stop (decision 2026-12-05): the user is
+      // back on it. Written only when there is a pause to end.
+      const task = await deps.repos.tasks.findById(userId, row.taskId);
+      if (task?.pausedUntil != null) await deps.repos.tasks.update(userId, row.taskId, { pausedUntil: null });
       return deps.repos.scheduledBlocks.update(userId, row.id, patch);
     });
     let block = await attempt(null);
@@ -228,9 +217,38 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     return block;
   });
 
-  app.post('/schedule/:id/stop', guard, timerRoute('stopped', (row, now) => ({
-    endsAt: new Date(stopBlockEndMs(row.startsAt.getTime(), row.endsAt.getTime(), now)), pinned: true,
-  })));
+  /**
+   * Stop (pause after Stop, decision 2026-12-05): ends a RUNNING task block at round15(now) (never
+   * before start + 15 min, never after its end) and pins it; and the rest of its task waits — the
+   * task's `pausedUntil` is set to 30 minutes after the press or the new end, whichever is later
+   * (core stopPauseUntilMs), so the replan places nothing of it before then. Other tasks are not
+   * paused. Both writes under the lock, from the arrival clock. A block that is not running (still
+   * to come, or already ended: core isStoppable, the union of the web's "running" rules) is refused
+   * with 400 and nothing is written; 404 for an unknown block, 400 for a non-task one.
+   */
+  app.post('/schedule/:id/stop', guard, async (request, reply) => {
+    const now = deps.now();
+    const { id } = idParamSchema.parse(request.params);
+    const { userId } = request;
+    const block = await deps.withUserLock(userId, async () => {
+      const row = await deps.repos.scheduledBlocks.findById(userId, id);
+      if (!row) throw new NotFoundError(`ScheduledBlock ${id} not found`);
+      if (!row.taskId) return null;
+      if (!isStoppable(row, now)) throw new BadRequestError(NOT_RUNNING_STOP_MESSAGE);
+      const end = stopBlockEndMs(row.startsAt.getTime(), row.endsAt.getTime(), now);
+      const stopped = await deps.repos.scheduledBlocks.update(userId, row.id, { endsAt: new Date(end), pinned: true });
+      // The block's task always exists (cascade); a missing one only means nothing to pause.
+      if (await deps.repos.tasks.findById(userId, row.taskId)) {
+        await deps.repos.tasks.update(userId, row.taskId, { pausedUntil: new Date(stopPauseUntilMs(now, end)) });
+      }
+      return stopped;
+    });
+    if (!block) return reply.code(400).send({ code: 'bad_request', message: 'Only task blocks can be stopped' });
+    // `schedule` and `tasks` (the task's pause and spent time moved).
+    announceBlockWrite(userId);
+    afterMutation(userId);
+    return block;
+  });
 
   app.delete('/schedule/:id', guard, async (request, reply) => {
     const { id } = idParamSchema.parse(request.params);
