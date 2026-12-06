@@ -45,15 +45,16 @@ Only assemble reads it, through one optional repository on `SchedulingRepositori
 
 **× on a piece of a held task** (a Started piece of the task is running; review 2026-11-30).
 - A held task plans no more than its pieces already planned ahead. Without a fix, the removed hour waited for the Started piece to end and the toast was wrong.
-- **Rule:** a marker stays in the held budget while it is still ahead and no row of the task was created at or after it. The replan that re-places the time creates that row, so from then on the row carries the time and the marker no longer counts.
+- **Rule:** a marker stays in the held budget while it is still ahead (`endsAt > now`) and no row of the task was created **or changed** at or after it. The replan that re-places the time writes that row — a new piece, or an existing piece moved or grown to take the hour — so from then on the row carries the time and the marker no longer counts. (Until 2026-12-05 only a created row retired it: with "Fill short gaps" the hour could be merged into the next piece, no row was created, and the marker counted the hour a second time on every later replan, planning time the hold withholds. `2026-12-05-small-leftovers-design.md`.)
 - **Why this is correct:**
   - Right after ×: budget = rows + removed piece = the budget before.
   - Once replaced: rows alone.
   - Two quick × count both.
-  - × on the replacement counts only the newer marker.
+  - × on the replacement counts the newer marker — and, see the residual below, the older one again.
   - If no room is found, the marker keeps counting, so the hour stays reported unscheduled.
   - It is bounded by `remaining`, so time freed by a late Start still waits for the block to end (tested).
-- **Residual:** a replacement placed only in part (one of two pieces fits) stops the marker counting, so the unplaced part waits for the hold to end.
+- **Residual:** a replacement placed only in part (one of two pieces fits) stops the marker counting, so the unplaced part waits for the hold to end. So does any other write to a row of the task after the × (a Google id stored, a drift pull) when the hour found no room.
+- **Residual (known limit, 2026-12-05):** × on the replacement of a removed piece brings the first marker back into the budget: the replacement row was what retired it, and once it is removed nothing shows the first hour was re-placed. The held task can then plan up to its whole remaining time while held (for example the minutes a late Start freed). Bounded by `remaining`, tested. Closing it needs the removed row's `createdAt` stored on the marker (a schema change), left to the owner.
 
 **Keys.** The marker keeps the removed piece's engine key (`NotHereSlot.engineKey`). That index stays reserved (`skipChunkIndexes`), so the task's other pieces are never renumbered into it. Before this, an untouched later piece was deleted and re-created in the same slot: one Google delete and one insert of an identical event. Tested in core and through `reconcile`: one insert for the moved hour, no write to the untouched piece.
 

@@ -186,7 +186,8 @@ function world(tasks: Task[], s: Settings = settings()) {
       rows.push(row);
       return row;
     },
-    update: async (_u: string, id: string, data: Partial<DbScheduledBlock>) => { touch(id); const row = rows.find((r) => r.id === id)!; Object.assign(row, data); return row; },
+    // Stamps updatedAt like Prisma's @updatedAt.
+    update: async (_u: string, id: string, data: Partial<DbScheduledBlock>) => { touch(id); const row = rows.find((r) => r.id === id)!; Object.assign(row, data, { updatedAt: new Date(clock) }); return row; },
     delete: async (_u: string, id: string) => { touch(id); rows = rows.filter((r) => r.id !== id); },
   };
   const mirror = {
@@ -208,7 +209,7 @@ function world(tasks: Task[], s: Settings = settings()) {
   };
   const of = (taskId: string) => rows.filter((r) => r.taskId === taskId).sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
   const times = (taskId: string) => of(taskId).map((r) => `${r.startsAt.toISOString().slice(11, 16)}–${r.endsAt.toISOString().slice(11, 16)}${r.startedAt ? '*' : ''}`);
-  return { store, replan, notHere, of, times, google, writesTo, rows: () => rows };
+  return { store, replan, notHere, of, times, google, writesTo, rows: () => rows, markers };
 }
 
 describe('"not here" × keys and the hold (review 2026-11-30, item 3)', () => {
@@ -275,6 +276,75 @@ describe('"not here" × keys and the hold (review 2026-11-30, item 3)', () => {
     expect(r.unscheduled).toEqual([expect.objectContaining({ sourceId: 'X', remainingMs: H })]);
     const again = await w.replan(at('09:10'));
     expect(again.unscheduled).toEqual([expect.objectContaining({ sourceId: 'X', remainingMs: H })]);
+  });
+});
+
+describe('"not here" × the held budget: no leak (2026-12-05)', () => {
+  const total = (w: ReturnType<typeof world>, id: string) => w.of(id).reduce((a, b) => a + b.endsAt.getTime() - b.startsAt.getTime(), 0);
+  /** X 3 h in 1-hour gaps (B 10–11 and C 12–13 pinned), Fill short gaps on; X's first piece Started late (09:15–10:00). */
+  async function lateStartInGaps() {
+    const w = world([task('X', 3, { maxChunkMs: 2 * H }), task('B', 1, { priority: 0 }), task('C', 1, { priority: 0 })], settings({ fillShortGaps: true }));
+    await w.store.create('u1', { taskId: 'B', pinned: true, startsAt: new Date(at('10:00')), endsAt: new Date(at('11:00')) });
+    await w.store.create('u1', { taskId: 'C', pinned: true, startsAt: new Date(at('12:00')), endsAt: new Date(at('13:00')) });
+    await w.replan(NOW);
+    expect(w.times('X')).toEqual(['09:00–10:00', '11:00–12:00', '13:00–14:00']);
+    const [first, second] = w.of('X');
+    Object.assign(first!, { pinned: true, startedAt: new Date(at('09:20')), startsAt: new Date(at('09:15')) }); // late Start: 15 min freed
+    await w.replan(at('09:20'));
+    expect(total(w, 'X')).toBe(45 * M + 2 * H);
+    return { w, second: second! };
+  }
+
+  it('the removed hour re-placed by GROWING an existing piece (no new row): the marker stops counting — the freed 15 minutes still wait for the block to end', async () => {
+    const { w, second } = await lateStartInGaps();
+    w.notHere(second, at('09:25'));
+    await w.replan(at('09:25'));
+    expect(w.times('X')).toEqual(['09:15–10:00*', '13:00–15:00']); // the hour joined the 13:00 piece
+    for (const t of ['09:30', '09:35', '09:40']) {
+      await w.replan(at(t));
+      expect(total(w, 'X'), t).toBe(45 * M + 2 * H); // was 45 + 134 (the marker counted again)
+    }
+    await w.replan(at('10:00'));
+    expect(total(w, 'X')).toBe(3 * H);
+  });
+
+  it('a marker counts only while it is still ahead: endsAt = now no longer counts, endsAt = now + 1 ms still does', async () => {
+    // X 3 h, its first piece Started and running (09:00–10:00) → held; one piece planned ahead 11:00–12:00.
+    // The 1-hour marker (created after every row) would add its hour while it counts.
+    const blocks = [
+      makeBlock({ id: 's', taskId: 'X', pinned: true, startedAt: new Date(at('09:00')), startsAt: new Date(at('09:00')), endsAt: new Date(at('10:00')), engineKey: 'task:X:0' }),
+      makeBlock({ id: 'a', taskId: 'X', startsAt: new Date(at('11:00')), endsAt: new Date(at('12:00')), engineKey: 'task:X:2' }),
+    ];
+    const now = at('09:30');
+    const budget = async (endsAt: number) => {
+      const input = await assembleScheduleInput(repos({
+        tasks: [task('X', 3)], blocks,
+        markers: [marker({ taskId: 'X', engineKey: 'task:X:1', startsAt: new Date(endsAt - H), endsAt: new Date(endsAt), createdAt: new Date(at('09:05')) })],
+      }), 'u1', now);
+      return input.tasks.find((t) => t.id === 'X')!.durationMs;
+    };
+    expect(await budget(now)).toBe(H); // ended exactly now: only the hour planned ahead
+    expect(await budget(now + 1)).toBe(2 * H); // still ahead by 1 ms: the removed hour too
+  });
+
+  it('KNOWN LIMIT — × on the replacement after a late Start: the first marker counts again, so the freed 15 minutes are planned while held; never more than the task\'s remaining time', async () => {
+    // The replacement row is what retired the first marker; once it is removed too, nothing left
+    // shows that the first hour was re-placed (closing this needs the removed row's createdAt on
+    // the marker: a schema change, left to the owner — spec 2026-12-05-small-leftovers-design.md).
+    const w = world([task('X', 3)]);
+    await w.replan(NOW);
+    const [first, second] = w.of('X');
+    Object.assign(first!, { pinned: true, startedAt: new Date(at('09:20')), startsAt: new Date(at('09:15')) }); // late Start
+    await w.replan(at('09:20'));
+    w.notHere(second!, at('09:25'));
+    await w.replan(at('09:25'));
+    expect(total(w, 'X')).toBe(45 * M + 2 * H);
+    const replacement = w.of('X').find((r) => r.createdAt.getTime() === at('09:25'))!;
+    w.notHere(replacement, at('09:35'));
+    for (const t of ['09:35', '09:40', '09:45']) {
+      await w.replan(at(t));
+      expect(total(w, 'X'), t).toBe(3 * H); // 45 + 135: the 15 freed minutes too, bounded by `remaining`
+    }
   });
 });
 

@@ -304,11 +304,13 @@ export async function assembleScheduleInput(
   // A HELD task plans no more than its pieces planned ahead (see heldTaskIds), so a piece removed
   // with × would otherwise wait for the hold to end. Its length stays in the budget until the time
   // has been planned again: a marker counts while it is still ahead and no row of the task was
-  // created at or after it (the replan that re-places the time creates that row). Two quick ×
+  // created or changed at or after it. The replan that re-places the time writes that row: a new
+  // piece, or an existing one moved or grown to take the hour (Fill short gaps can merge it into
+  // the next piece; counting only new rows then counted the hour twice, 2026-12-05). Two quick ×
   // count both; × on the replacement counts only the newer marker. Bounded by `remaining`.
   const notHereBudgetMs = (taskId: string) => {
     const newestRow = Math.max(-Infinity, ...[...blocks, ...startedBeyond]
-      .filter((b) => b.taskId === taskId).map((b) => b.createdAt.getTime()));
+      .filter((b) => b.taskId === taskId).map((b) => Math.max(b.createdAt.getTime(), b.updatedAt.getTime())));
     return notHereFor('taskId', taskId)
       .filter((m) => m.endsAt.getTime() > now && m.createdAt.getTime() > newestRow)
       .reduce((sum, m) => sum + (m.endsAt.getTime() - m.startsAt.getTime()), 0);
