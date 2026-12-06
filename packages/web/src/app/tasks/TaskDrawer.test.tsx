@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createEvent, fireEvent, screen, waitFor } from '@testing-library/react';
 import type { Task } from '../../api/types';
 import { ApiError } from '../../api/client';
@@ -15,6 +15,31 @@ const task = (over: Partial<Task> = {}): Task => ({
 const emptyCategories = () => fakeApiClient({ listCategories: vi.fn().mockResolvedValue([]) } as never);
 
 describe('TaskDrawer', () => {
+  describe('pause after Stop', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('shows "Paused until …" in the settings zone; Resume sends pausedUntil: null', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.parse('2026-01-05T14:20:00.000Z')); // 09:20 in New York
+      const updateTask = vi.fn(async () => task());
+      const api = fakeApiClient({ listCategories: vi.fn().mockResolvedValue([]), updateTask } as never);
+      renderWithProviders(<TaskDrawer zone="America/New_York" task={task({ pausedUntil: '2026-01-05T14:45:00.000Z' })} onSave={vi.fn()} onCancel={vi.fn()} />, { api });
+      expect(screen.getByTestId('drawer-paused')).toHaveTextContent('Paused until 9:45 AM');
+      fireEvent.click(screen.getByTestId('drawer-resume'));
+      await waitFor(() => expect(updateTask).toHaveBeenCalledWith('t1', { pausedUntil: null }));
+    });
+
+    it('no line without a pause, or once it is over', () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.parse('2026-01-05T15:00:00.000Z'));
+      const { unmount } = renderWithProviders(<TaskDrawer zone="UTC" task={task()} onSave={vi.fn()} onCancel={vi.fn()} />, { api: emptyCategories() });
+      expect(screen.queryByTestId('drawer-paused')).toBeNull();
+      unmount();
+      renderWithProviders(<TaskDrawer zone="UTC" task={task({ pausedUntil: '2026-01-05T14:45:00.000Z' })} onSave={vi.fn()} onCancel={vi.fn()} />, { api: emptyCategories() });
+      expect(screen.queryByTestId('drawer-paused')).toBeNull();
+    });
+  });
+
   it('renders spent / total / left', () => {
     renderWithProviders(<TaskDrawer zone="UTC" task={task({ durationMs: 7_200_000, spentMs: 1_800_000 })} onSave={vi.fn()} onCancel={vi.fn()} />, { api: emptyCategories() });
     expect(screen.getByTestId('drawer-spent')).toHaveTextContent('30m / 2h · 1h 30m left');

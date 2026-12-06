@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { DndContext, DragOverlay, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from '@dnd-kit/core';
 import type { CalendarEvent, ScheduledBlock, Task } from '../../api/types';
 import { ApiError } from '../../api/client';
-import { queryKeys, useScheduleQuery, useCalendarEventsQuery, useSchedulePreviewQuery, useReplanMutation, useUpdateScheduledBlockMutation, useDeleteScheduledBlockMutation, useDeleteCalendarEventMutation, useUpdateCalendarEventMutation, useCreateScheduledBlockMutation, useTasksQuery, useHabitsQuery, useCategoriesQuery, useUpdateTaskMutation, useDeleteTaskMutation, useSettingsQuery, useStopBlockMutation, usePendingPlannerWrites, useUndoNotHereMutation } from '../../api/queries';
+import { queryKeys, useScheduleQuery, useCalendarEventsQuery, useSchedulePreviewQuery, useReplanMutation, useUpdateScheduledBlockMutation, useDeleteScheduledBlockMutation, useDeleteCalendarEventMutation, useUpdateCalendarEventMutation, useCreateScheduledBlockMutation, useTasksQuery, useHabitsQuery, useCategoriesQuery, useUpdateTaskMutation, useDeleteTaskMutation, useSettingsQuery, usePendingPlannerWrites, useUndoNotHereMutation } from '../../api/queries';
 import { useToast } from '../shell/ToastProvider';
 import { WARNING_TOAST_MS } from '../shell/PlannerWriteFeedback';
 import { dayColumns, daysThatFit, shiftDays, dayAnchor, rangeLabel, weekdayLabel } from '../planner/weekModel';
@@ -40,6 +40,7 @@ import { usePrefersReducedMotion } from '../../theme/usePrefersReducedMotion';
 import { useDelayedKeys } from '../lib/useDelayed';
 import { pendingTileKeys, dropPlaceholdersFrom } from '../planner/pendingWrites';
 import { isRunningBlock, nextBoundaryMs, useTrackingMode } from '../shell/currentOrNext';
+import { useStopAndPause } from '../shell/useStopAndPause';
 import { useRerenderAt } from '../lib/useRerenderAt';
 
 /** The Re-plan spinner shows at least this long, so a fast replan does not flicker the button. */
@@ -125,7 +126,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   const updateTask = useUpdateTaskMutation();
   const deleteTask = useDeleteTaskMutation();
   const createBlock = useCreateScheduledBlockMutation();
-  const stopBlock = useStopBlockMutation();
+  const stopAndPause = useStopAndPause();
   const navigate = useNavigate();
   const [editingId, setEditingId] = useState<string | null>(null);
   const editing = tasks.find((t) => t.id === editingId) ?? null;
@@ -379,6 +380,8 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       openTaskDrawer(t.id);
     },
     onDelete: onDeleteTask,
+    // Pause after Stop: Resume puts the rest of the task back in the plan now.
+    onResume: (t: Task) => updateTask.mutate({ id: t.id, patch: { pausedUntil: null } }),
   };
 
   // Decision 2026-11-30: deleting a PAST task block removes it from the record (its time is planned
@@ -436,6 +439,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
 
   const selectedTask = selectedDetail?.taskId ? tasks.find((t) => t.id === selectedDetail.taskId) ?? null : null;
   const selectedBlockId = selectedDetail && !selectedDetail.event ? selectedDetail.key.slice(2) : null;
+  const selectedBlock = selectedBlockId ? labeledBlocks.find((b) => b.id === selectedBlockId) ?? null : null;
   const detailCard = !compact && selectedDetail ? (
     <BlockDetailCard
       detail={selectedDetail}
@@ -447,7 +451,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       onOpenEvent={openEventDrawer}
       onOpenHabits={() => navigate('/habits')}
       onUnpin={selectedBlockId ? () => updateBlock.mutate({ id: selectedBlockId, patch: { pinned: false } }) : undefined}
-      onStop={selectedBlockId ? () => stopBlock.mutate(selectedBlockId) : undefined}
+      onStop={selectedBlock ? () => stopAndPause(selectedBlock) : undefined}
       onDelete={() => {
         if (selectedBlockId) {
           // A past task block asks first (Remove from record); the card closes once it is removed.

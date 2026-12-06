@@ -17,21 +17,40 @@ function task(over: Partial<Task> = {}): Task {
 }
 
 function renderPanel(tasks: Task[], preview?: SchedulePreview, handlers: Partial<{
-  onComplete: (t: Task) => void; onEdit: (t: Task) => void; onDelete: (t: Task) => void;
-}> = {}) {
+  onComplete: (t: Task) => void; onEdit: (t: Task) => void; onDelete: (t: Task) => void; onResume: (t: Task) => void;
+}> = {}, zone = 'UTC') {
   return render(
     <PlannerTaskPanel
       tasks={tasks}
       preview={preview}
-      nowMs={NOW} zone="UTC"
+      nowMs={NOW} zone={zone}
       onComplete={handlers.onComplete ?? vi.fn()}
       onEdit={handlers.onEdit ?? vi.fn()}
       onDelete={handlers.onDelete ?? vi.fn()}
+      onResume={handlers.onResume}
     />,
   );
 }
 
 describe('PlannerTaskPanel', () => {
+  it('a task paused after Stop shows "Paused until …" in the settings zone, and Resume calls onResume', () => {
+    const onResume = vi.fn();
+    const paused = task({ id: 'p', title: 'Paused one', pausedUntil: '2026-01-07T12:30:00.000Z' });
+    renderPanel([paused, task({ id: 'q', title: 'Other' })], undefined, { onResume }, 'America/New_York');
+    const card = screen.getAllByTestId('panel-task').find((c) => c.dataset.taskId === 'p')!;
+    expect(within(card).getByTestId('panel-paused')).toHaveTextContent('Paused until 7:30 AM');
+    fireEvent.click(within(card).getByRole('button', { name: 'Resume Paused one' }));
+    expect(onResume).toHaveBeenCalledWith(paused);
+    // Only the paused card says so.
+    const other = screen.getAllByTestId('panel-task').find((c) => c.dataset.taskId === 'q')!;
+    expect(within(other).queryByTestId('panel-paused')).toBeNull();
+  });
+
+  it('a pause that is over is not shown', () => {
+    renderPanel([task({ pausedUntil: '2026-01-07T11:59:00.000Z' })], undefined, { onResume: vi.fn() });
+    expect(screen.queryByTestId('panel-paused')).toBeNull();
+  });
+
   it('groups active tasks under their priority bucket and shows a duration chip', () => {
     renderPanel([
       task({ id: 'a', title: 'Critical thing', priority: 1, durationMs: 7_200_000 }),

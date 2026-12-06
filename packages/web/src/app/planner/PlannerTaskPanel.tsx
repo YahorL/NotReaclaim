@@ -9,6 +9,7 @@ import {
   BUCKETS, isActiveTask, priorityToBucket, sortBucket, relativeDayTimeLabel, nextBlockMsForTask, dueLabel, type BucketKey,
 } from '../priorities/priorityBucket';
 import { useRecentlyCreated } from '../shell/RecentlyCreated';
+import { pausedUntilLabel, pausedUntilMs } from '../tasks/pause';
 
 export type PanelTab = 'priorities' | 'tasks';
 
@@ -24,6 +25,8 @@ export interface PlannerTaskPanelProps {
   onComplete: (task: Task) => void;
   onEdit: (task: Task) => void;
   onDelete: (task: Task) => void;
+  /** Resume a task paused after Stop (its card shows "Paused until …" with a Resume button). */
+  onResume?: (task: Task) => void;
   /** Rendered inside a bottom sheet: fill the sheet instead of holding the 330px desktop width. */
   compact?: boolean;
   /** Coarse pointer: there is no hover, so the card's edit/delete stay visible. */
@@ -50,11 +53,13 @@ function Dot({ bucket }: { bucket: BucketKey }) {
   return <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full bg-current shadow-[0_0_8px_currentColor] ${GROUP_META[bucket].dot}`} />;
 }
 
-function TaskCard({ task, nowMs, zone, nextMs, atRisk, showPriority, coarse, onComplete, onEdit, onDelete }: {
+function TaskCard({ task, nowMs, zone, nextMs, atRisk, showPriority, coarse, onComplete, onEdit, onDelete, onResume }: {
   task: Task; nowMs: number; zone: string; nextMs: number | null; atRisk: boolean; showPriority: boolean; coarse: boolean;
-  onComplete: (t: Task) => void; onEdit: (t: Task) => void; onDelete: (t: Task) => void;
+  onComplete: (t: Task) => void; onEdit: (t: Task) => void; onDelete: (t: Task) => void; onResume?: (t: Task) => void;
 }) {
   const due = dueLabel(task.dueBy, zone) ?? 'No deadline';
+  // Pause after Stop: the rest of the task waits until then (in the settings zone).
+  const pausedMs = pausedUntilMs(task, nowMs);
   const next = nextMs != null ? `Next: ${relativeDayTimeLabel(nextMs, nowMs, zone)}` : null;
   const spent = task.spentMs ?? 0;
   const pct = task.durationMs > 0 ? Math.min(100, (spent / task.durationMs) * 100) : 0;
@@ -146,6 +151,22 @@ function TaskCard({ task, nowMs, zone, nextMs, atRisk, showPriority, coarse, onC
         </div>
         {/* Its own line: squeezed in beside the due date it starved the progress bar. */}
         {next && <div data-testid="panel-next" className="mt-0.5 truncate text-[12px] text-fg-3">{next}</div>}
+        {pausedMs != null && (
+          <div data-testid="panel-paused" className="mt-0.5 flex min-w-0 items-center gap-2 text-[12px] text-fg-2">
+            <span className="truncate">{pausedUntilLabel(pausedMs, nowMs, zone)}</span>
+            {onResume && (
+              <button
+                type="button"
+                data-testid="panel-resume"
+                aria-label={`Resume ${task.title}`}
+                onClick={() => onResume(task)}
+                className="shrink-0 rounded-pill px-2 py-0.5 font-medium text-accent-fg hover:bg-fg/10 coarse:px-3 coarse:py-2"
+              >
+                Resume
+              </button>
+            )}
+          </div>
+        )}
       </div>
       <span className="chip h-6 shrink-0 px-2 text-[11px]">{formatDurationShort(task.durationMs)}</span>
       {/* ✎ and × are adjacent, so they grow by padding, never by a pseudo box: overlapping
@@ -159,7 +180,7 @@ function TaskCard({ task, nowMs, zone, nextMs, atRisk, showPriority, coarse, onC
   );
 }
 
-export function PlannerTaskPanel({ tasks, preview, nowMs, zone, onComplete, onEdit, onDelete, compact = false, coarse = false, tab: tabProp, onTabChange }: PlannerTaskPanelProps) {
+export function PlannerTaskPanel({ tasks, preview, nowMs, zone, onComplete, onEdit, onDelete, onResume, compact = false, coarse = false, tab: tabProp, onTabChange }: PlannerTaskPanelProps) {
   const [tabState, setTabState] = useState<PanelTab>('priorities');
   const tab = tabProp ?? tabState;
   const setTab = (t: PanelTab) => { setTabState(t); onTabChange?.(t); };
@@ -199,7 +220,7 @@ export function PlannerTaskPanel({ tasks, preview, nowMs, zone, onComplete, onEd
     <TaskCard
       key={t.id} task={t} nowMs={nowMs} zone={zone} nextMs={nextBlockMsForTask(t.id, preview)}
       atRisk={atRiskIds.has(t.id)} showPriority={showPriority} coarse={coarse}
-      onComplete={onComplete} onEdit={onEdit} onDelete={onDelete}
+      onComplete={onComplete} onEdit={onEdit} onDelete={onDelete} onResume={onResume}
     />
   );
 

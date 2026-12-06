@@ -27,6 +27,11 @@ export interface Task {
   durationMs: number;
   dueBy: string | null;
   notBefore?: string | null;
+  /**
+   * Pause after Stop: the rest of the task is not scheduled before this time (set by Stop on a
+   * running block; ended by Start on any of its blocks or by Resume). Null or past = not paused.
+   */
+  pausedUntil?: string | null;
   minChunkMs: number;
   maxChunkMs: number;
   categoryId: string | null;
@@ -205,7 +210,8 @@ export interface CreateTaskInput {
   maxChunkMs: number;
   categoryId?: string | null;
 }
-export type UpdateTaskInput = Partial<CreateTaskInput> & { status?: TaskStatus };
+/** `pausedUntil: null` is Resume (the server accepts only null: Stop alone sets a pause). */
+export type UpdateTaskInput = Partial<CreateTaskInput> & { status?: TaskStatus; pausedUntil?: null };
 
 export interface CreateHabitInput {
   title: string;

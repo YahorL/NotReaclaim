@@ -3,6 +3,7 @@ import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ScheduledBlock } from '../../api/types';
 import { renderWithProviders, fakeApiClient } from '../../test/fakes';
 import { NextUpCard, followingBlock } from './NextUpCard';
+import { ToastProvider } from '../shell/ToastProvider';
 
 const NOW = Date.parse('2026-01-05T14:00:00.000Z'); // Monday 14:00 (TZ=UTC)
 
@@ -38,6 +39,32 @@ describe('NextUpCard', () => {
     expect(screen.queryByTestId('next-task-start')).toBeNull();
     fireEvent.click(screen.getByTestId('stop-task'));
     await waitFor(() => expect(stopBlock).toHaveBeenCalledWith('r1'));
+  });
+
+  it('Stop: once stopped, a toast says the task is paused, and its Resume now resumes the task', async () => {
+    const stopBlock = vi.fn(async () => ({} as never));
+    const updateTask = vi.fn(async () => ({} as never));
+    const api = fakeApiClient({
+      getSchedule: vi.fn(async () => [block({ id: 'r1', title: 'Doing it', startsAt: '2026-01-05T13:30:00.000Z', endsAt: '2026-01-05T14:45:00.000Z', startedAt: '2026-01-05T13:30:00.000Z' })]),
+      stopBlock, updateTask,
+    });
+    renderWithProviders(<ToastProvider><NextUpCard now={() => NOW} /></ToastProvider>, { api });
+    fireEvent.click(await screen.findByTestId('stop-task'));
+    await waitFor(() => expect(screen.getByTestId('toast')).toHaveTextContent('"Doing it" paused for 30 min'));
+    fireEvent.click(screen.getByRole('button', { name: 'Resume now' }));
+    await waitFor(() => expect(updateTask).toHaveBeenCalledWith('t1', { pausedUntil: null }));
+  });
+
+  it('a Stop the server refuses shows no "paused" toast', async () => {
+    const stopBlock = vi.fn(async () => { throw new Error('This block is not running, so there is nothing to stop.'); });
+    const api = fakeApiClient({
+      getSchedule: vi.fn(async () => [block({ id: 'r1', title: 'Doing it', startsAt: '2026-01-05T13:30:00.000Z', endsAt: '2026-01-05T14:45:00.000Z', startedAt: '2026-01-05T13:30:00.000Z' })]),
+      stopBlock,
+    } as never);
+    renderWithProviders(<ToastProvider><NextUpCard now={() => NOW} /></ToastProvider>, { api });
+    fireEvent.click(await screen.findByTestId('stop-task'));
+    await waitFor(() => expect(stopBlock).toHaveBeenCalled());
+    expect(screen.queryByText(/paused for/)).toBeNull();
   });
 
   it('a slow Start: after a short delay the button is busy (spinner), and a second click sends nothing', async () => {

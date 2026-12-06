@@ -1,15 +1,16 @@
 import { useNavigate } from 'react-router-dom';
-import { useStartBlockMutation, useStopBlockMutation, usePendingPlannerWrites } from '../../api/queries';
+import { useStartBlockMutation, usePendingPlannerWrites } from '../../api/queries';
 import { useDelayedFlag } from '../lib/useDelayed';
 import { relativeDayTimeLabel } from '../priorities/priorityBucket';
 import { useCurrentOrNext } from './currentOrNext';
 import { useTimezone } from '../settings/useTimezone';
+import { useStopAndPause } from './useStopAndPause';
 
 /** The Now/Next controller shared by the desktop TopBar and the mobile top bar. */
 export function useNowNextControls(now: () => number) {
   const navigate = useNavigate();
   const startBlock = useStartBlockMutation();
-  const stopBlock = useStopBlockMutation();
+  const stopAndPause = useStopAndPause();
   const nowMs = now();
   const zone = useTimezone();
   const { running, nextBlock, startNext: startNextBlock } = useCurrentOrNext(nowMs);
@@ -40,8 +41,9 @@ export function useNowNextControls(now: () => number) {
     start: () => {
       if (nextBlock) startBlock.mutate(nextBlock.id);
     },
+    /** Stop the running block; its task then waits (pause after Stop) and a toast offers Resume. */
     stop: () => {
-      if (running) stopBlock.mutate(running.id);
+      if (running) stopAndPause(running);
     },
     openPlanner: () => void navigate('/'),
   };
