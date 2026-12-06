@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { prisma } from '../../src/client.js';
 import { createUserRepository } from '../../src/repositories/user-repository.js';
-import { createPendingGoogleDeleteRepository } from '../../src/repositories/pending-google-delete-repository.js';
+import { createPendingGoogleDeleteRepository, isDueForRetry } from '../../src/repositories/pending-google-delete-repository.js';
 
 const users = createUserRepository(prisma);
 const repo = createPendingGoogleDeleteRepository(prisma);
@@ -64,5 +64,43 @@ describe('PendingGoogleDeleteRepository', () => {
     await repo.recordAttempt(u.id, [stuck!.id]);
     expect((await repo.listToTry(u.id, 10)).map((r) => r.googleEventId)).toEqual(['later', 'latest', 'stuck']);
     expect((await repo.listToTry(u.id, 2)).map((r) => r.googleEventId)).toEqual(['later', 'latest']);
+  });
+
+  it('recordAttempt stamps lastAttemptAt (given, or the wall clock)', async () => {
+    const u = await users.create({ email: 'pf@example.com' });
+    await repo.enqueue(u.id, [{ calendarId: 'cal', eventId: 'a' }, { calendarId: 'cal', eventId: 'b' }], { now: at(0) });
+    const [a, b] = await repo.listOldest(u.id, 10);
+    expect(a!.lastAttemptAt).toBeNull();
+    await repo.recordAttempt(u.id, [a!.id], at(3));
+    const before = Date.now();
+    await repo.recordAttempt(u.id, [b!.id]);
+    const rows = await repo.listOldest(u.id, 10);
+    expect(rows.find((r) => r.id === a!.id)).toMatchObject({ attempts: 1, lastAttemptAt: at(3) });
+    expect(rows.find((r) => r.id === b!.id)!.lastAttemptAt!.getTime()).toBeGreaterThanOrEqual(before - 1000);
+  });
+
+  it('listToTry with a back-off: only entries due again, filtered BEFORE the limit; the same rule as isDueForRetry', async () => {
+    const u = await users.create({ email: 'pg@example.com' });
+    const M = 60_000;
+    const backoff = { now: at(600), waitMs: [0, 10 * M, 20 * M, 40 * M, 80 * M, 160 * M, 320 * M, 360 * M] };
+    // [event, attempts, minutes before now of the last failed try (null: never)] — created oldest first.
+    const seed: Array<[string, number, number | null]> = [
+      ['one-9min', 1, 9], ['one-10min', 1, 10], ['two-19min', 2, 19], ['two-20min', 2, 20],
+      ['seven-359min', 7, 359], ['nine-360min', 9, 360], ['legacy', 3, null], ['fresh', 0, null],
+    ];
+    for (const [i, [id, attempts, ago]] of seed.entries()) {
+      await repo.enqueue(u.id, [{ calendarId: 'cal', eventId: id }], { now: at(i) });
+      await prisma.pendingGoogleDelete.updateMany({
+        where: { userId: u.id, googleEventId: id }, data: { attempts, lastAttemptAt: ago == null ? null : at(600 - ago) },
+      });
+    }
+    const due = (await repo.listToTry(u.id, 10, backoff)).map((r) => r.googleEventId);
+    expect(due).toEqual(['fresh', 'one-10min', 'two-20min', 'legacy', 'nine-360min']);
+    const all = await repo.listToTry(u.id, 10);
+    expect(all.filter((r) => isDueForRetry(r, backoff)).map((r) => r.googleEventId)).toEqual(due);
+    // The two oldest entries wait: a limit of 1 still gets a due one.
+    expect((await repo.listToTry(u.id, 1, backoff)).map((r) => r.googleEventId)).toEqual(['fresh']);
+    // Without a back-off: every entry, as before.
+    expect(all).toHaveLength(seed.length);
   });
 });

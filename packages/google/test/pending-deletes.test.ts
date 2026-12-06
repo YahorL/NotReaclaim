@@ -5,7 +5,7 @@ import { reconcile, type ReconcileDeps } from '../src/reconcile.js';
 import { syncPrimaryCalendar } from '../src/sync.js';
 import { eventIdFor } from '../src/event-ids.js';
 import {
-  PENDING_DELETE_DRAIN_PER_CYCLE, PENDING_DELETE_MAX_AGE_MS, PENDING_DELETE_MAX_PER_USER, recordPendingDeletes,
+  PENDING_DELETE_BACKOFF_MS, PENDING_DELETE_DRAIN_PER_CYCLE, PENDING_DELETE_MAX_AGE_MS, PENDING_DELETE_MAX_PER_USER, recordPendingDeletes,
 } from '../src/pending-deletes.js';
 import { GoogleApiError, GoogleTimeoutError } from '../src/errors.js';
 import {
@@ -185,7 +185,8 @@ describe('outage → deletes in the app → RESTART → Google answers: every ev
       await w.cycle(t);
       expect(w.events.all(), t).toEqual([]);
     }
-    expect(w.pending.all()[0]).toMatchObject({ googleEventId: 'nre-x', attempts: 3 });
+    // Tried at 08:10 and 08:20; at 08:30 it waits (20 minutes after a second failure: back-off).
+    expect(w.pending.all()[0]).toMatchObject({ googleEventId: 'nre-x', attempts: 2 });
     w.client.deleteEvent = del;
     await w.cycle('08:40');
     expect(w.pending.all()).toEqual([]);
@@ -330,6 +331,33 @@ describe('one entry Google keeps failing on does not hold the others back (head-
     expect(w.pending.all().map((e) => e.googleEventId)).toEqual(['s1', 's2', 'e1', 'e2', 'e3']); // stopped: two in a row
     await w.cycle('08:20');
     expect(w.pending.all().map((e) => [e.googleEventId, e.attempts])).toEqual([['s1', 2], ['s2', 2]]);
+  });
+});
+
+describe('per-entry back-off (2026-12-05): an entry Google keeps failing on is tried less and less often', () => {
+  it('the waits: min(2^attempts × 5 min, 6 h) — 10, 20, 40, 80, 160, 320 minutes, then 6 hours', () => {
+    expect(PENDING_DELETE_BACKOFF_MS.map((ms) => ms / M)).toEqual([5, 10, 20, 40, 80, 160, 320, 360]);
+  });
+
+  it('polled every 5 minutes: a stuck entry is tried at 08:10, 08:20, 08:40, 09:20, 10:40 — while a new entry is drained at once', async () => {
+    const w = world([task('a', 3, 60)]);
+    await w.cycle('08:00');
+    await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: 'stuck' }], at('08:00'));
+    const del = w.client.deleteEvent.bind(w.client);
+    const triedAt: string[] = [];
+    let clock = '';
+    w.client.deleteEvent = async (t, cal, id) => {
+      if (id === 'stuck') { triedAt.push(clock); throw new GoogleApiError(503, 'backend error'); }
+      return del(t, cal, id);
+    };
+    for (let m = 10; m <= 165; m += 5) {
+      clock = `${String(8 + Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+      if (clock === '09:00') await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: 'new' }], at('08:58'));
+      await w.cycle(clock);
+      if (clock === '09:00') expect(w.pending.all().map((e) => e.googleEventId)).toEqual(['stuck']); // 'new' went at once
+    }
+    expect(triedAt).toEqual(['08:10', '08:20', '08:40', '09:20', '10:40']);
+    expect(w.pending.all()).toMatchObject([{ googleEventId: 'stuck', attempts: 5, lastAttemptAt: new Date(at('10:40')) }]);
   });
 });
 

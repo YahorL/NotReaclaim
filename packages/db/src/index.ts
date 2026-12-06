@@ -24,8 +24,8 @@ export type { SubtaskRepository, CreateSubtaskInput, UpdateSubtaskInput } from '
 export type { TaskWithSubtasks } from './repositories/task-repository.js';
 export { createInviteCodeRepository } from './repositories/invite-code-repository.js';
 export type { InviteCodeRepository, CreateInviteCodeInput } from './repositories/invite-code-repository.js';
-export { createPendingGoogleDeleteRepository } from './repositories/pending-google-delete-repository.js';
-export type { PendingGoogleDeleteRepository, PendingDeleteRef, EnqueueOptions } from './repositories/pending-google-delete-repository.js';
+export { createPendingGoogleDeleteRepository, isDueForRetry } from './repositories/pending-google-delete-repository.js';
+export type { PendingGoogleDeleteRepository, PendingDeleteRef, EnqueueOptions, RetryBackoff } from './repositories/pending-google-delete-repository.js';
 export { createNotHereSlotRepository, NOT_HERE_GRACE_MS } from './repositories/not-here-slot-repository.js';
 export type { NotHereSlotRepository, CreateNotHereSlotInput } from './repositories/not-here-slot-repository.js';
 export { createOAuthRepository } from './repositories/oauth-repository.js';

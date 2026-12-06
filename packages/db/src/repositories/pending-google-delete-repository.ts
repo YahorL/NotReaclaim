@@ -17,6 +17,35 @@ export interface EnqueueOptions {
 const OLDEST_FIRST = [{ createdAt: 'asc' as const }, { id: 'asc' as const }];
 
 /**
+ * Per-entry back-off: `waitMs[n]` is how long an entry that has failed `n` times waits after its
+ * last failed try (`lastAttemptAt`); the last value holds for every larger `n`. An entry with no
+ * `lastAttemptAt` (never failed, or failed before the column existed) is always due.
+ */
+export interface RetryBackoff {
+  now: Date;
+  waitMs: readonly number[];
+}
+
+/** Whether an entry is due for another try under `backoff` (the same rule listToTry filters by). */
+export function isDueForRetry(entry: Pick<PendingGoogleDelete, 'attempts' | 'lastAttemptAt'>, backoff: RetryBackoff): boolean {
+  if (entry.lastAttemptAt == null || backoff.waitMs.length === 0) return true;
+  const wait = backoff.waitMs[Math.min(entry.attempts, backoff.waitMs.length - 1)]!;
+  return entry.lastAttemptAt.getTime() <= backoff.now.getTime() - wait;
+}
+
+/** isDueForRetry as a Prisma filter: one branch per back-off level, the last one for all beyond. */
+function dueFilter(backoff: RetryBackoff) {
+  const last = backoff.waitMs.length - 1;
+  const since = (wait: number) => ({ lte: new Date(backoff.now.getTime() - wait) });
+  return {
+    OR: [
+      { lastAttemptAt: null },
+      ...backoff.waitMs.map((wait, n) => ({ attempts: n < last ? n : { gte: n }, lastAttemptAt: since(wait) })),
+    ],
+  };
+}
+
+/**
  * The durable list of Google events whose app row is already gone but whose Google delete has
  * not been confirmed. Callers record an entry only AFTER the row's own delete committed.
  */
@@ -55,11 +84,13 @@ export function createPendingGoogleDeleteRepository(prisma: PrismaClient) {
 
     /**
      * The order a drain tries entries in: fewest failed attempts first, then oldest. An entry
-     * Google keeps failing on sinks behind the others instead of holding them back.
+     * Google keeps failing on sinks behind the others instead of holding them back. With
+     * `backoff`, only the entries due for a try (isDueForRetry) — filtered before the limit, so
+     * entries still waiting never take the places of due ones.
      */
-    listToTry(userId: string, limit: number): Promise<PendingGoogleDelete[]> {
+    listToTry(userId: string, limit: number, backoff?: RetryBackoff): Promise<PendingGoogleDelete[]> {
       return prisma.pendingGoogleDelete.findMany({
-        where: { userId }, orderBy: [{ attempts: 'asc' }, ...OLDEST_FIRST], take: limit,
+        where: { userId, ...(backoff ? dueFilter(backoff) : {}) }, orderBy: [{ attempts: 'asc' }, ...OLDEST_FIRST], take: limit,
       });
     },
 
@@ -76,11 +107,12 @@ export function createPendingGoogleDeleteRepository(prisma: PrismaClient) {
       });
     },
 
-    async recordAttempt(userId: string, ids: readonly string[]): Promise<void> {
+    /** Counts a failed try on each entry, at `at` (its lastAttemptAt; default the wall clock). */
+    async recordAttempt(userId: string, ids: readonly string[], at: Date = new Date()): Promise<void> {
       if (ids.length === 0) return;
       await prisma.pendingGoogleDelete.updateMany({
         where: { userId, id: { in: [...ids] } },
-        data: { attempts: { increment: 1 } },
+        data: { attempts: { increment: 1 }, lastAttemptAt: at },
       });
     },
 

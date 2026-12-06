@@ -232,6 +232,9 @@ model PendingGoogleDelete {
   googleEventId    String
   speculative      Boolean  @default(false)
   attempts         Int      @default(0)
+  /// When a drain last failed on it (null: not since this column exists); the drain skips it
+  /// until lastAttemptAt + min(2^attempts × 5 min, 6 h) (2026-12-05).
+  lastAttemptAt    DateTime? @db.Timestamptz
   createdAt        DateTime @default(now()) @db.Timestamptz
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)

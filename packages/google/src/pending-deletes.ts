@@ -16,6 +16,13 @@ export const PENDING_DELETE_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
 export const PENDING_DELETE_MAX_PER_USER = 1000;
 /** At most this many deletes per healthy cycle, oldest first (most answer 404: nothing there). */
 export const PENDING_DELETE_DRAIN_PER_CYCLE = 25;
+/**
+ * Per-entry back-off (2026-12-05): an entry that failed `n` times is not tried again until
+ * min(2^n × 5 min, 6 h) after its last failed try — 10 min, 20, 40, 80, 160, 320, then 6 h. Index
+ * `n` is the wait after `n` failures; the last value holds beyond (listToTry's RetryBackoff).
+ */
+export const PENDING_DELETE_BACKOFF_MS: readonly number[] = [0, 1, 2, 3, 4, 5, 6, 7]
+  .map((n) => Math.min(2 ** n * 5 * 60_000, 6 * 60 * 60_000));
 
 /** Why entries were dropped without being confirmed: too old, over the bound, or refused for good. */
 export type PendingDropReason = 'age' | 'bound' | 'refused';
@@ -54,13 +61,14 @@ export async function recordPendingDeletes(
 
 /**
  * One healthy cycle's drain: drop (and report) entries past PENDING_DELETE_MAX_AGE_MS, then try
- * at most PENDING_DELETE_DRAIN_PER_CYCLE of the rest — fewest failed attempts first, then oldest
- * (listToTry), so an entry Google keeps failing on sinks behind the others.
+ * at most PENDING_DELETE_DRAIN_PER_CYCLE of the rest that are due (PENDING_DELETE_BACKOFF_MS after
+ * their last failed try) — fewest failed attempts first, then oldest (listToTry), so an entry
+ * Google keeps failing on sinks behind the others and is tried less and less often.
  * - success, 404 or 410 → done (removed);
  * - any other 4xx that is not a usage limit is a definite refusal about that one event → dropped
  *   and reported;
  * - an answer that Google cannot take more (isGoogleUnusable: no answer, 401, 429, a usage limit,
- *   5xx) or a non-Google error → `attempts` + 1, kept. Is it the entry or Google? The next entry
+ *   5xx) or a non-Google error → `attempts` + 1 and `lastAttemptAt` = now, kept (and backed off). Is it the entry or Google? The next entry
  *   is tried: if that one gets an answer, it was the entry and the drain goes on; a SECOND such
  *   failure in a row stops the drain (Google), the rest wait for the next healthy cycle
  *   (head-of-line review, 2026-11-30).
@@ -74,7 +82,7 @@ export async function drainPendingDeletes(
 ): Promise<void> {
   const store = deps.pendingDeletes;
   report(deps.onPendingDropped, 'age', await store.takeOlderThan(userId, new Date(now - PENDING_DELETE_MAX_AGE_MS)));
-  const batch = await store.listToTry(userId, PENDING_DELETE_DRAIN_PER_CYCLE);
+  const batch = await store.listToTry(userId, PENDING_DELETE_DRAIN_PER_CYCLE, { now: new Date(now), waitMs: PENDING_DELETE_BACKOFF_MS });
   const done: string[] = [];
   const refused: PendingGoogleDelete[] = [];
   const failed: string[] = [];
@@ -96,6 +104,6 @@ export async function drainPendingDeletes(
     }
   }
   await store.remove(userId, [...done, ...refused.map((r) => r.id)]);
-  await store.recordAttempt(userId, failed);
+  await store.recordAttempt(userId, failed, new Date(now));
   report(deps.onPendingDropped, 'refused', refused);
 }

@@ -37,7 +37,7 @@ export type { DriftDeps, DriftResult } from './detect-drift.js';
 export { reconcile, STUCK_HOLD_MS, CALENDAR_SETTLE_MS } from './reconcile.js';
 export {
   drainPendingDeletes, recordPendingDeletes,
-  PENDING_DELETE_MAX_AGE_MS, PENDING_DELETE_MAX_PER_USER, PENDING_DELETE_DRAIN_PER_CYCLE,
+  PENDING_DELETE_MAX_AGE_MS, PENDING_DELETE_MAX_PER_USER, PENDING_DELETE_DRAIN_PER_CYCLE, PENDING_DELETE_BACKOFF_MS,
 } from './pending-deletes.js';
 export type { OnPendingDropped, PendingDropReason, PendingDeleteStore } from './pending-deletes.js';
 export type { ReconcileDeps, ReconcileResult } from './reconcile.js';

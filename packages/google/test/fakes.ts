@@ -10,7 +10,9 @@ import type {
   UpsertCalendarEventInput,
   PendingGoogleDelete,
   PendingDeleteRef,
+  RetryBackoff,
 } from '@notreclaim/db';
+import { isDueForRetry } from '@notreclaim/db';
 import type { SchedulingRepositories } from '@notreclaim/core';
 import type {
   GoogleClient,
@@ -579,7 +581,7 @@ export function fakePendingDeleteRepo() {
         if (rows.some((x) => x.userId === userId && x.googleCalendarId === r.calendarId && x.googleEventId === r.eventId)) continue;
         rows.push({
           id: `pd-${String(++n).padStart(6, '0')}`, userId, googleCalendarId: r.calendarId, googleEventId: r.eventId,
-          speculative: r.speculative ?? false, attempts: 0, createdAt,
+          speculative: r.speculative ?? false, attempts: 0, lastAttemptAt: null, createdAt,
         });
       }
       if (opts.maxPerUser === undefined) return { evicted: [] as PendingGoogleDelete[] };
@@ -591,8 +593,9 @@ export function fakePendingDeleteRepo() {
     async listOldest(userId: string, limit: number) {
       return oldestFirst().filter((x) => x.userId === userId).slice(0, limit).map((x) => ({ ...x }));
     },
-    async listToTry(userId: string, limit: number) {
-      return oldestFirst().filter((x) => x.userId === userId).sort((a, b) => a.attempts - b.attempts).slice(0, limit).map((x) => ({ ...x }));
+    async listToTry(userId: string, limit: number, backoff?: RetryBackoff) {
+      return oldestFirst().filter((x) => x.userId === userId && (!backoff || isDueForRetry(x, backoff)))
+        .sort((a, b) => a.attempts - b.attempts).slice(0, limit).map((x) => ({ ...x }));
     },
     async remove(userId: string, ids: readonly string[]) {
       rows = rows.filter((x) => !(x.userId === userId && ids.includes(x.id)));
@@ -600,8 +603,8 @@ export function fakePendingDeleteRepo() {
     async removeEvents(userId: string, calendarId: string, eventIds: readonly string[]) {
       rows = rows.filter((x) => !(x.userId === userId && x.googleCalendarId === calendarId && eventIds.includes(x.googleEventId)));
     },
-    async recordAttempt(userId: string, ids: readonly string[]) {
-      for (const x of rows) if (x.userId === userId && ids.includes(x.id)) x.attempts += 1;
+    async recordAttempt(userId: string, ids: readonly string[], at: Date = new Date()) {
+      for (const x of rows) if (x.userId === userId && ids.includes(x.id)) { x.attempts += 1; x.lastAttemptAt = at; }
     },
     async takeOlderThan(userId: string, cutoff: Date) {
       const old = oldestFirst().filter((x) => x.userId === userId && x.createdAt < cutoff);
