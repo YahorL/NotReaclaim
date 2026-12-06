@@ -57,7 +57,7 @@ A row whose slot is taken (a meeting lands on it) is not settled: it is placed a
 
 ## 3. What happens at deploy
 
-At the first replan, every future habit row whose start lies before its day's band (the 00:xx rows, on weekdays and weekends) moves once, onto the same day: one Google update each, no delete, no create. The next replan writes nothing. Pinned and Started rows are not touched. Pinned by a core test (six seeded midnight rows → six updates, zero deletes, then no writes).
+At the first replan, every future habit row whose start lies before its day's band (the 00:xx rows, on weekdays and weekends) moves once. In the usual case it moves onto the same day: one Google update each, no delete, no create. A row whose day has a better tier with room (its preferred window or working hours) is placed there instead, and a row whose day is full above the band may still go to another day's window or hours first, as before 2026-12-06 (a delete and a create; the design simulation saw 17 updates for 19 such rows in its busiest configuration). The next replan writes nothing. Pinned and Started rows are not touched. Pinned by a core test (six seeded midnight rows → six updates, zero deletes, then no writes).
 
 The owner can count the affected rows beforehand:
 
@@ -98,10 +98,10 @@ Calendar writes after the first plan (create / update / delete), habit positions
 | New York, DST (16) | 498/2,070/18 → 492/1,207/13 | equal | 399 → 3 | 174 → 0 | equal | 371,280 → 371,040 |
 | **all (32)** | **1,320/4,888/72 → 1,306/2,716/60** | **equal** | **698 → 3** | **360 → 0** | **equal** | **688,980 → 689,280** |
 
-- **Midnight is gone:** 3 habit positions before 06:00 in all 32 configurations (an evening full to midnight sends a habit to the early part), against 698; none left at the end.
+- **Midnight is gone:** 3 habit positions before 06:00 in all 32 configurations, against 698; none left at the end. All three were traced (New York, seed 3, Monday 9 March): Monday's evening was booked to midnight by landed meetings and another habit, the working hours were full, and the morning was booked up to 05:15 / 05:45, so the latest free slot before work was 04:15–05:15 (twice, buffer 0 and 10) and 05:00–05:45. That is the rule working as designed (§4, evening stacking).
 - **Dated-task shortfall is identical to `main` in every one of the 32 configurations**, including those where habits outrank the tasks, at buffer 0 and 10, and across the DST change. Task writes are identical too. That is by construction: tasks use working hours, and the after-work band starts one buffer after them.
 - **Habit updates fall 44 % overall** (4,888 → 2,716): manual −49 % (tasks first) and −57 % (habits outrank); automatic with tasks first −10 %. Automatic with habits outranking rises slightly, 278 → 288 (+4 %; two configurations go from 0 to 2). Habit creates and deletes fall a little.
-- **Habit missed minutes** move by under 0.1 % either way (the rule changes where, not whether).
+- **Habit missed minutes** are essentially unchanged: +0.04 % overall (688,980 → 689,280); per group between −0.16 % (automatic, habits outrank) and +0.23 % (automatic, tasks first). The rule changes where a habit goes, not whether it fits.
 
 **Committed checks.** The polled zero-churn test (24 worlds, every poll replanned twice at the same instant) writes nothing on the second run. The settle test: 149 habit updates with S, 547 with S switched off (bound 300). The fixed-point failure of the prototype (1 poll in about 52,000) is the seed-15 case of §2, fixed and pinned.
 
