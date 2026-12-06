@@ -422,6 +422,40 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
     expect(res.json()).toMatchObject({ startsAt: '2026-01-05T09:30:00.000Z', endsAt: '2026-01-05T10:30:00.000Z' });
   });
 
+  describe('Start on a block that has already ENDED (API only; the web never offers it): keeps its times and ends nothing else (2026-12-05)', () => {
+    // At 09:30: E 08:00–09:00 has ended. Running: an auto piece A of another task (09:00–10:00), a
+    // Started block S (09:10–10:10), a Started block P begun before E (07:50–10:00) and an auto
+    // piece X1 of E's own task (09:15–10:15).
+    const running = () => [
+      block({ id: 'a', taskId: 'tA', engineKey: 'task:tA:0', startsAt: iso('09:00'), endsAt: iso('10:00'), googleEventId: 'g-a', googleCalendarId: 'cal-auto' }),
+      block({ id: 'p', taskId: 'tP', engineKey: null, pinned: true, startedAt: iso('07:50'), startsAt: iso('07:50'), endsAt: iso('10:00') }),
+      block({ id: 's', taskId: 'tS', engineKey: null, pinned: true, startedAt: iso('09:10'), startsAt: iso('09:10'), endsAt: iso('10:10'), googleEventId: 'g-s', googleCalendarId: 'cal-auto' }),
+      block({ id: 'x1', taskId: 'tE', engineKey: 'task:tE:1', startsAt: iso('09:15'), endsAt: iso('10:15') }),
+    ];
+    const ended = () => block({ id: 'e', taskId: 'tE', engineKey: 'task:tE:0', startsAt: iso('08:00'), endsAt: iso('09:00') });
+
+    it.each([false, true])('manual tracking %s: E is stamped and pinned with its times kept; every running block is left exactly as it was', async (manual) => {
+      const blocks = [ended(), ...running()];
+      const before = running();
+      const { res, row, deleted } = await start({ now: '09:30', id: 'e', manual, blocks });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ id: 'e', startsAt: '2026-01-05T08:00:00.000Z', endsAt: '2026-01-05T09:00:00.000Z', pinned: true });
+      for (const b of before) expect(await row(b.id), b.id).toMatchObject({ startsAt: b.startsAt, endsAt: b.endsAt, pinned: b.pinned, startedAt: b.startedAt });
+      expect(deleted).toEqual([]);
+    });
+
+    it('manual tracking: an ended block off the quarter grid keeps its start too (round15 would have moved it to 09:00)', async () => {
+      const { res } = await start({ now: '09:06', id: 'e', manual: true, blocks: [block({ id: 'e', taskId: 'tE', engineKey: 'task:tE:0', startsAt: iso('08:00'), endsAt: iso('09:05') })] });
+      expect(res.json()).toMatchObject({ startsAt: '2026-01-05T08:00:00.000Z', endsAt: '2026-01-05T09:05:00.000Z', pinned: true, startedAt: '2026-01-05T09:06:00.000Z' });
+    });
+
+    it('ended at exactly the arrival instant counts as ended', async () => {
+      const { res, row } = await start({ now: '09:00', id: 'e', blocks: [ended(), block({ id: 'a', taskId: 'tA', engineKey: 'task:tA:0', startsAt: iso('08:30'), endsAt: iso('10:00') })] });
+      expect(res.json()).toMatchObject({ startsAt: '2026-01-05T08:00:00.000Z', endsAt: '2026-01-05T09:00:00.000Z' });
+      expect(await row('a')).toMatchObject({ startsAt: iso('08:30'), endsAt: iso('10:00'), pinned: false });
+    });
+  });
+
   describe('Start at the exact minute: a hand-placed running block that begins at or after the snapped start is cut, not left whole', () => {
     async function trackedAfter(ctx: Awaited<ReturnType<typeof start>>['ctx'], taskIds: string[], at: string) {
       const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));

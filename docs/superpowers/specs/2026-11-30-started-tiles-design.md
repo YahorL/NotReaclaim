@@ -51,7 +51,7 @@
     - Still applies: blocks begun under 7.5 minutes ago are removed (auto pieces, or Started ones), and a hand-placed block begun within the press's very second is left whole.
     - **The overlap stays counted on both.** Example: Y 09:00–10:00 running, H 09:30–10:30 over it, Start on Y at 09:40. H ends at 09:40; 09:30–09:40 counts on both (70 tracked for 60 of wall time). That is the user's own overlap (two blocks ran at once); the alternative, rewriting Y's start or H's record, would drop time that was counting.
     - A Started block still running is left exactly as it is (`{pinned: true}`; `startedAt` kept); other running blocks are not touched.
-    - Start on a block that has already ENDED keeps its times and ends nothing else.
+    - Start on a block that has already ENDED (`endsAt <= now` on the arrival clock; only reachable through the API, the web never offers it, and there is no MCP Start tool) keeps its times and ends nothing else, in both tracking modes: it is stamped and pinned only. Until 2026-12-05 the hand-over still ran from the block's past start and cut the blocks running at the press (an auto piece ended at round15(now), a Started block begun before it ended at its start); in manual tracking an ended block off the quarter grid also had its start moved to round15(now).
   - Manual tracking: a running **Started** block ends at the hand-over through `endRunningPieces`, with the same rules as automatic tracking: begun under 7.5 minutes ago it is removed. Un-started blocks are never touched.
 - **MCP `unpin_block`:** the text says "a started block cannot be unpinned: it is tracked work and stays where it is — to end it, use Stop in the app." It already refused Started blocks.
 
