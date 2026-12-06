@@ -347,6 +347,13 @@ export async function assembleScheduleInput(
     if (t.notBefore) {
       allowedWindows = intersectIntervals(allowedWindows, [{ start: t.notBefore.getTime(), end: horizonEnd.getTime() }]);
     }
+    // Pause after Stop (2026-12-05): no new piece of a task the user just stopped before its stored
+    // `pausedUntil`. A fixed instant, so every replan in the pause clips the same way (no churn),
+    // and one already past clips nothing (the windows start at now). Pinned and Started rows are
+    // not windows-bound, so the user's own blocks are unaffected.
+    if (t.pausedUntil && t.pausedUntil.getTime() > now) {
+      allowedWindows = intersectIntervals(allowedWindows, [{ start: t.pausedUntil.getTime(), end: horizonEnd.getTime() }]);
+    }
     // Kept off the closed partial last day — unless the task is due on it, or already has a piece
     // there (planned there earlier, e.g. by the dated fallback in computeDesiredSchedule: keeping
     // it is what stops the plan flipping between the two from one poll to the next).

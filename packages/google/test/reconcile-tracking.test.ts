@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import type { ScheduledBlock, CreateScheduledBlockInput, UpdateScheduledBlockInput, Settings, Task, CalendarEvent, NotHereSlot } from '@notreclaim/db';
-import { computeSpentMs, exactStartMs, startBlockPatch, stopBlockEndMs, type SchedulingRepositories } from '@notreclaim/core';
+import { computeSpentMs, exactStartMs, startBlockPatch, stopBlockEndMs, stopPauseUntilMs, type SchedulingRepositories } from '@notreclaim/core';
 import { reconcile } from '../src/reconcile.js';
 import type { GoogleEvent, GoogleEventWrite, ListEventsArgs, ListEventsResult } from '../src/client.js';
 import { FakeGoogleClient, fakeTokenProvider, fakeUserRepo, makeScheduledBlock, makeSettings, makeTask, makeUser } from './fakes.js';
@@ -395,6 +395,33 @@ describe('a Started task through Google: nothing changes at the press, the rest 
     expect(w.writes().insert - before.insert).toBe(1);
     expect(w.client.times()).toEqual(['09:00–09:15', '09:15–10:00']);
     expect(w.spentH(at('10:00'))).toBe(1);
+  });
+});
+
+describe('pause after Stop through Google (2026-12-05)', () => {
+  it.each([false, true])('Stop at 09:15: the rest is inserted once at 09:45, and polls across the pause end write nothing more (manual tracking: %s)', async (manual) => {
+    const t = task(1);
+    const w = world({ requireStartToTrack: manual, tasks: [t] });
+    await w.poll(at('08:00'));
+    const p0 = w.store.rows()[0]!;
+    w.client.clock = at('09:00');
+    await w.store.update('u1', p0.id, startBlockPatch(p0.startsAt.getTime(), p0.endsAt.getTime(), at('09:00')));
+    await w.poll(at('09:00'));
+    w.client.clock = at('09:15');
+    const end = stopBlockEndMs(p0.startsAt.getTime(), p0.endsAt.getTime(), at('09:15'));
+    await w.store.update('u1', p0.id, { endsAt: new Date(end), pinned: true });
+    t.pausedUntil = new Date(stopPauseUntilMs(at('09:15'), end)); // the Stop route's task write
+    const before = w.writes();
+    await w.poll(at('09:15'));
+    expect(w.writes().insert - before.insert).toBe(1);
+    expect(w.writes().delete - before.delete).toBe(0);
+    expect(w.client.times()).toEqual(['09:00–09:15', '09:45–10:30']);
+    const settled = w.writes();
+    // During the pause, at its end, and (automatic: the piece is then frozen) after it.
+    for (const tick of manual ? ['09:20', '09:40', '09:45'] : ['09:20', '09:40', '09:45', '09:50', '10:30', '10:35']) await w.poll(at(tick));
+    expect(w.writes()).toEqual(settled);
+    expect(w.client.times()).toEqual(['09:00–09:15', '09:45–10:30']);
+    if (!manual) expect(w.spentH(at('10:35'))).toBe(1);
   });
 });
 

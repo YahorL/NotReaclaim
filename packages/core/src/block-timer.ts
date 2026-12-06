@@ -73,6 +73,34 @@ export function exactStartMs(now: number, startsToCut: number[]): number | null 
   return minute > Math.max(...cuttable) ? minute : second;
 }
 
+/** How long the rest of a task waits after Stop (owner decision 2026-12-05). */
+export const STOP_PAUSE_MS = 30 * MINUTE_MS;
+/** The placement grid (scheduler placement.ts): a pause ends on it. */
+const PAUSE_GRID_MS = 5 * MINUTE_MS;
+
+/**
+ * Whether Stop may act on a block at `now`: a task block that is running — begun and not ended,
+ * or Started and not ended (Start snaps to the NEAREST quarter, so a Started block may begin up to
+ * 7.5 minutes ahead; a Started block dragged ahead is "running" too). The union of the web's
+ * "running" rules for both tracking modes (currentOrNext.ts isRunningBlock), so Stop is never
+ * offered on a block the server refuses. A block still to come, or already ended, is not.
+ */
+export function isStoppable(
+  b: { taskId: string | null; startsAt: Date; endsAt: Date; startedAt: Date | null }, now: number,
+): boolean {
+  return b.taskId != null && b.endsAt.getTime() > now && (b.startsAt.getTime() <= now || b.startedAt != null);
+}
+
+/**
+ * Pause after Stop (2026-12-05): the stopped task's rest is not planned before this instant. Counted
+ * from the press or the block's new end, whichever is later (Stop can leave the end up to 15
+ * minutes ahead), rounded UP to the 5-minute placement grid, plus STOP_PAUSE_MS. A stored, fixed
+ * instant: every replan during the pause sees the same boundary, so idle replans write nothing.
+ */
+export function stopPauseUntilMs(pressMs: number, newEndMs: number): number {
+  return Math.ceil(Math.max(pressMs, newEndMs) / PAUSE_GRID_MS) * PAUSE_GRID_MS + STOP_PAUSE_MS;
+}
+
 /** Stop: end at round15(now), never before start+15min, never after the original end. */
 export function stopBlockEndMs(startsAtMs: number, endsAtMs: number, now: number): number {
   const minEnd = startsAtMs + QUARTER_HOUR_MS;
