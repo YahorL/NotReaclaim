@@ -537,6 +537,7 @@ export function makeTask(over: Partial<Task> = {}): Task {
     durationMs: 1800000,
     dueBy: new Date('2026-01-05T17:00:00.000Z'),
     notBefore: null,
+    pausedUntil: null,
     minChunkMs: 1800000,
     maxChunkMs: 1800000,
     categoryId: null,

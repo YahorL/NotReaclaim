@@ -79,7 +79,7 @@ const settings: Settings = {
   createdAt: new Date(0), updatedAt: new Date(0),
 };
 const task: Task = {
-  id: 'X', userId: 'u1', title: 'X', priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null,
+  id: 'X', userId: 'u1', title: 'X', priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null, pausedUntil: null,
   minChunkMs: 1_800_000, maxChunkMs: 1_800_000, categoryId: null, status: 'pending', completedAt: null,
   createdAt: new Date(0), updatedAt: new Date(0),
 };

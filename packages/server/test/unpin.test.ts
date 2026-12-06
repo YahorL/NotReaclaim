@@ -32,7 +32,7 @@ const settings = (): Settings => ({
   createdAt: new Date(0), updatedAt: new Date(0),
 });
 const task = (): Task => ({
-  id: 't1', userId: 'u1', title: 'Focus', priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null,
+  id: 't1', userId: 'u1', title: 'Focus', priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null, pausedUntil: null,
   minChunkMs: 3_600_000, maxChunkMs: 3_600_000, categoryId: null, status: 'pending', completedAt: null,
   createdAt: new Date(0), updatedAt: new Date(0),
 });

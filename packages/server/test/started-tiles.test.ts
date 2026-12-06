@@ -36,7 +36,7 @@ async function app(blocks: ScheduledBlock[], at: string, opts: { manual?: boolea
   const ctx = buildTestApp({
     blocks, settings: settings({ requireStartToTrack: opts.manual ?? false }), now: () => clock,
     tasks: (opts.tasks ?? []).map((id) => ({
-      id, userId: 'u1', title: id, priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null,
+      id, userId: 'u1', title: id, priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null, pausedUntil: null,
       minChunkMs: 1_800_000, maxChunkMs: 3_600_000, categoryId: null, status: 'pending' as const, completedAt: null,
       createdAt: new Date(0), updatedAt: new Date(0),
     })),

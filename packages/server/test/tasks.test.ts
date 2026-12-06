@@ -251,14 +251,14 @@ describe('task routes', () => {
     const oldCompleted = {
       id: 'old-done', userId: 'u1', title: 'old', priority: 1, sortOrder: 0,
       durationMs: 1, dueBy: new Date(0), minChunkMs: 1, maxChunkMs: 1,
-      categoryId: null, notBefore: null, status: 'completed', completedAt: THIRTY_ONE_DAYS_AGO,
+      categoryId: null, notBefore: null, pausedUntil: null, status: 'completed', completedAt: THIRTY_ONE_DAYS_AGO,
       createdAt: new Date(0), updatedAt: new Date(0), subtasks: [],
     } as unknown as import('@notreclaim/db').Task;
 
     const recentCompleted = {
       id: 'recent-done', userId: 'u1', title: 'recent', priority: 1, sortOrder: 0,
       durationMs: 1, dueBy: new Date(0), minChunkMs: 1, maxChunkMs: 1,
-      categoryId: null, notBefore: null, status: 'completed', completedAt: FIVE_DAYS_AGO,
+      categoryId: null, notBefore: null, pausedUntil: null, status: 'completed', completedAt: FIVE_DAYS_AGO,
       createdAt: new Date(0), updatedAt: new Date(0), subtasks: [],
     } as unknown as import('@notreclaim/db').Task;
 
@@ -277,7 +277,7 @@ describe('task routes', () => {
 describe('GET /tasks spentMs', () => {
   const taskRow = {
     id: 't1', userId: 'u1', title: 'T', priority: 1, sortOrder: 0, durationMs: 3_600_000,
-    dueBy: new Date('2026-01-09T17:00:00.000Z'), notBefore: null, minChunkMs: 1, maxChunkMs: 1,
+    dueBy: new Date('2026-01-09T17:00:00.000Z'), notBefore: null, pausedUntil: null, minChunkMs: 1, maxChunkMs: 1,
     categoryId: null, status: 'pending', completedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0), subtasks: [],
   };
@@ -363,7 +363,7 @@ describe('min/max chunk order', () => {
   // A row stored with min > max before the server checked chunk order (or written out of band).
   const conflicting = {
     id: 'task-legacy', userId: 'u1', title: 'Legacy', priority: 1, sortOrder: 0,
-    durationMs: 90 * M, dueBy: null, notBefore: null, minChunkMs: 60 * M, maxChunkMs: 30 * M,
+    durationMs: 90 * M, dueBy: null, notBefore: null, pausedUntil: null, minChunkMs: 60 * M, maxChunkMs: 30 * M,
     categoryId: null, status: 'pending', completedAt: null, createdAt: new Date(0), updatedAt: new Date(0),
   } as Task;
   const setup = async (tasks: Task[] = []) => {
@@ -425,7 +425,7 @@ describe('PATCH /tasks/:id taking a task out of the plan while one of its pieces
   const NOW = Date.parse('2026-01-05T09:37:00.000Z'); // round15 → 09:30
   const iso = (hm: string) => new Date(`2026-01-05T${hm}:00.000Z`);
   const taskRow = (id: string): Task => ({
-    id, userId: 'u1', title: id, priority: 1, sortOrder: 0, durationMs: 7_200_000, dueBy: null, notBefore: null,
+    id, userId: 'u1', title: id, priority: 1, sortOrder: 0, durationMs: 7_200_000, dueBy: null, notBefore: null, pausedUntil: null,
     minChunkMs: 1_800_000, maxChunkMs: 3_600_000, categoryId: null, status: 'pending', completedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0),
   });

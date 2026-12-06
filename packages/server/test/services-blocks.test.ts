@@ -10,7 +10,7 @@ const NOW = Date.parse('2026-01-05T08:00:00.000Z'); // Monday, before every bloc
 const HOUR = 3_600_000;
 const iso = (hm: string) => new Date(`2026-01-05T${hm}:00.000Z`);
 const taskRow = (id: string, over: Partial<Task> = {}): Task => ({
-  id, userId: 'u1', title: `Task ${id}`, priority: 1, sortOrder: 0, durationMs: 2 * HOUR, dueBy: null, notBefore: null,
+  id, userId: 'u1', title: `Task ${id}`, priority: 1, sortOrder: 0, durationMs: 2 * HOUR, dueBy: null, notBefore: null, pausedUntil: null,
   minChunkMs: HOUR, maxChunkMs: HOUR, categoryId: null, status: 'pending', completedAt: null,
   createdAt: new Date(0), updatedAt: new Date(0), ...over,
 });

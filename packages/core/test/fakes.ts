@@ -54,6 +54,7 @@ export function makeTask(over: Partial<Task> = {}): Task {
     minChunkMs: 900000,
     maxChunkMs: 1800000,
     notBefore: null,
+    pausedUntil: null,
     categoryId: null,
     status: 'pending',
     completedAt: null,

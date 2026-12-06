@@ -5,7 +5,7 @@ import { boardColumns, boardPosition, planBoardMove, sortBucket, taskMovePatch }
 
 const task = (over: Partial<Task> = {}): Task => ({
   id: 't1', userId: 'u1', title: 'T', priority: 2, sortOrder: 0, durationMs: 1,
-  dueBy: null, notBefore: null, minChunkMs: 1, maxChunkMs: 1, categoryId: null, status: 'pending',
+  dueBy: null, notBefore: null, pausedUntil: null, minChunkMs: 1, maxChunkMs: 1, categoryId: null, status: 'pending',
   completedAt: null, createdAt: new Date(0), updatedAt: new Date(0), ...over,
 });
 

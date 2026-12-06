@@ -65,6 +65,17 @@ describe('TaskRepository', () => {
     expect(cleared.notBefore).toBeNull();
   });
 
+  it('pausedUntil starts null, is set and cleared by update', async () => {
+    const user = await users.create({ email: 'pause@example.com' });
+    const created = await repo.create(user.id, taskInput());
+    expect(created.pausedUntil).toBeNull();
+    const paused = await repo.update(user.id, created.id, { pausedUntil: new Date('2026-01-06T09:45:00.000Z') });
+    expect(paused.pausedUntil?.toISOString()).toBe('2026-01-06T09:45:00.000Z');
+    expect((await repo.findById(user.id, created.id))?.pausedUntil?.toISOString()).toBe('2026-01-06T09:45:00.000Z');
+    const resumed = await repo.update(user.id, created.id, { pausedUntil: null });
+    expect(resumed.pausedUntil).toBeNull();
+  });
+
   it('defaults sortOrder to max+1 within the user (bottom of the board)', async () => {
     const user = await users.create({ email: 'so1@example.com' });
     const a = await repo.create(user.id, taskInput({ title: 'A' }));

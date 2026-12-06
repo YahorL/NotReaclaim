@@ -41,7 +41,7 @@ describe('schedule routes', () => {
       tasks: [{
         id: 't1', userId: 'u1', title: 'T', priority: 1, durationMs: 1800000,
         dueBy: new Date('2026-01-05T17:00:00.000Z'), minChunkMs: 1800000, maxChunkMs: 1800000,
-        sortOrder: 0, notBefore: null, categoryId: null, status: 'pending', completedAt: null,
+        sortOrder: 0, notBefore: null, pausedUntil: null, categoryId: null, status: 'pending', completedAt: null,
         createdAt: new Date(0), updatedAt: new Date(0),
       }],
     });
@@ -166,7 +166,7 @@ describe('schedule routes', () => {
   describe('DELETE of a Started block re-plans its task right away (decision 2026-11-28); any other block still does not', () => {
     const at = (hm: string) => new Date(`2026-01-05T${hm}:00.000Z`);
     const taskX = {
-      id: 'tX', userId: 'u1', title: 'tX', priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null,
+      id: 'tX', userId: 'u1', title: 'tX', priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null, pausedUntil: null,
       minChunkMs: 1_800_000, maxChunkMs: 3_600_000, categoryId: null, status: 'pending' as const, completedAt: null,
       createdAt: new Date(0), updatedAt: new Date(0),
     };
@@ -258,7 +258,7 @@ describe('schedule routes', () => {
 describe('POST /schedule', () => {
   const seedTask = { id: 'task-1', userId: 'u1', title: 'Deep work', priority: 2, durationMs: 3_600_000,
     dueBy: new Date('2026-01-09T17:00:00.000Z'), minChunkMs: 3_600_000, maxChunkMs: 3_600_000, categoryId: null,
-    notBefore: null, status: 'pending', createdAt: new Date(0), updatedAt: new Date(0), subtasks: [] };
+    notBefore: null, pausedUntil: null, status: 'pending', createdAt: new Date(0), updatedAt: new Date(0), subtasks: [] };
   const body = { taskId: 'task-1', startsAt: '2026-01-06T09:00:00.000Z', endsAt: '2026-01-06T10:00:00.000Z' };
 
   it('creates a pinned block for an owned task, reflows, 201', async () => {
@@ -324,7 +324,7 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
   /** 'HH:MM' or 'HH:MM:SS'. */
   const iso = (hm: string) => new Date(`2026-01-05T${hm.length === 5 ? `${hm}:00` : hm}.000Z`);
   const taskRow = (id: string) => ({
-    id, userId: 'u1', title: id, priority: 1, sortOrder: 0, durationMs: 7_200_000, dueBy: null, notBefore: null,
+    id, userId: 'u1', title: id, priority: 1, sortOrder: 0, durationMs: 7_200_000, dueBy: null, notBefore: null, pausedUntil: null,
     minChunkMs: 1_800_000, maxChunkMs: 3_600_000, categoryId: null, status: 'pending' as const, completedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0),
   });
@@ -1025,7 +1025,7 @@ describe('POST /schedule/:id/stop', () => {
     expect(res.json()).toMatchObject({ startsAt: '2026-01-05T09:00:00.000Z', endsAt: '2026-01-05T09:30:00.000Z', pinned: true, startedAt: null });
 
     const task = {
-      id: 't1', userId: 'u1', title: 'Focus', priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null,
+      id: 't1', userId: 'u1', title: 'Focus', priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null, pausedUntil: null,
       minChunkMs: 1_800_000, maxChunkMs: 1_800_000, categoryId: null, status: 'pending' as const, completedAt: null,
       createdAt: new Date(0), updatedAt: new Date(0),
     };
@@ -1263,7 +1263,7 @@ describe('unpinning a hand-placed block (the unpin zombie)', () => {
       createdAt: new Date(0), updatedAt: new Date(0),
     };
     const task = {
-      id: 't1', userId: 'u1', title: 'Focus', priority: 1, sortOrder: 0, durationMs: 1800000, dueBy: null, notBefore: null,
+      id: 't1', userId: 'u1', title: 'Focus', priority: 1, sortOrder: 0, durationMs: 1800000, dueBy: null, notBefore: null, pausedUntil: null,
       minChunkMs: 1800000, maxChunkMs: 1800000, categoryId: null, status: 'pending' as const, completedAt: null,
       createdAt: new Date(0), updatedAt: new Date(0),
     };
@@ -1319,7 +1319,7 @@ describe('POST /schedule/replan with a row that fails to save', () => {
     let ctx!: ReturnType<typeof buildTestApp>;
     const warn = vi.fn();
     const task = (id: string) => ({
-      id, userId: 'u1', title: id, priority: 1, sortOrder: 0, durationMs: 1800000, dueBy: null, notBefore: null,
+      id, userId: 'u1', title: id, priority: 1, sortOrder: 0, durationMs: 1800000, dueBy: null, notBefore: null, pausedUntil: null,
       minChunkMs: 1800000, maxChunkMs: 1800000, categoryId: null, status: 'pending' as const, completedAt: null,
       createdAt: new Date(0), updatedAt: new Date(0),
     });

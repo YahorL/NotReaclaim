@@ -31,7 +31,7 @@ function block(over: Partial<ScheduledBlock> = {}): ScheduledBlock {
 const mirrored = (id: string, over: Partial<ScheduledBlock> = {}) =>
   block({ id, googleEventId: `g-${id}`, googleCalendarId: 'cal-auto', ...over });
 const task = (over: Partial<Task> = {}): Task => ({
-  id: 't1', userId: 'u1', title: 'Focus', priority: 1, sortOrder: 0, durationMs: 1800000, dueBy: null, notBefore: null,
+  id: 't1', userId: 'u1', title: 'Focus', priority: 1, sortOrder: 0, durationMs: 1800000, dueBy: null, notBefore: null, pausedUntil: null,
   minChunkMs: 1800000, maxChunkMs: 1800000, categoryId: null, status: 'pending', completedAt: null,
   createdAt: new Date(0), updatedAt: new Date(0), ...over,
 });

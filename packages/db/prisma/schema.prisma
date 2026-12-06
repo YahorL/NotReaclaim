@@ -121,6 +121,10 @@ model Task {
   durationMs   Int
   dueBy        DateTime?  @db.Timestamptz
   notBefore    DateTime?  @db.Timestamptz
+  /// Pause after Stop (2026-12-05): set by Stop on a running block of this task; no new piece of
+  /// it is planned before this instant. Cleared by Start on any of its blocks or by Resume
+  /// (PATCH pausedUntil: null). Null, or already past, = no pause.
+  pausedUntil  DateTime?  @db.Timestamptz
   minChunkMs   Int
   maxChunkMs   Int
   categoryId   String?

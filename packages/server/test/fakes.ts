@@ -29,7 +29,7 @@ export function fakeTaskRepo(seed: Task[] = [], onDeleted: OnDeleted = () => {})
   let n = seed.length;
   const make = (userId: string, data: CreateTaskInput): TaskWithSubtasks => ({
     id: `task-${++n}`, userId, sortOrder: 0,
-    dueBy: new Date(0), categoryId: null, notBefore: null,
+    dueBy: new Date(0), categoryId: null, notBefore: null, pausedUntil: null,
     status: 'pending', completedAt: null, createdAt: new Date(0), updatedAt: new Date(0),
     subtasks: [],
     ...data,

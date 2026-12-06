@@ -15,7 +15,7 @@ const settings = (): Settings => ({
   createdAt: new Date(0), updatedAt: new Date(0),
 });
 const taskRow = (id: string, title: string, userId = 'u1'): Task => ({
-  id, userId, title, priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null,
+  id, userId, title, priority: 1, sortOrder: 0, durationMs: 3_600_000, dueBy: null, notBefore: null, pausedUntil: null,
   minChunkMs: 1_800_000, maxChunkMs: 3_600_000, categoryId: null, status: 'pending', completedAt: null,
   createdAt: new Date(0), updatedAt: new Date(0),
 });

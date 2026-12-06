@@ -29,6 +29,8 @@ export interface CreateTaskInput {
 export type UpdateTaskInput = Partial<CreateTaskInput> & {
   status?: TaskStatus;
   completedAt?: Date | null;
+  /** Pause after Stop: set by the Stop route, cleared (null) by Start or Resume. */
+  pausedUntil?: Date | null;
 };
 
 export function createTaskRepository(prisma: PrismaClient) {
