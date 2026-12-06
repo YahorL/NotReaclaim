@@ -27,7 +27,7 @@
   - `assemble.ts`: beyond-horizon Started coverage;
   - `apply.ts`: the first loop's pinned branch, so the row is never matched, moved, swept or replaced, and its echo is skipped.
 - Started keys are never issued by assemble, so the pinned branch never releases one in practice. A plan that names one anyway gets the pinned holder's treatment: the key is released and the block created anew; the Started row's times are untouched.
-- The pinned pass (`mirrorPinnedBlocks`) uses `isPinnedRow` too (review A): a legacy un-pinned Started row that never got a Google event gets it once. A steady state writes nothing to Google; this is tested in core and through `reconcile`, poll after poll, in both modes.
+- The pinned pass (`mirrorPinnedBlocks`) uses `isPinnedRow` too (review A): a legacy un-pinned Started row that never got a Google event gets it once, in one insert: apply's send of a running frozen row skips Started rows, which the pinned pass owns (until 2026-12-05 a running one was sent by both in the same apply; the second insert was answered 409 and adopted). A steady state writes nothing to Google; this is tested in core and through `reconcile`, poll after poll, in both modes.
 - **Drift** (`google/src/detect-drift.ts` `googleWins`) arbitrates an un-pinned Started row like a pinned one: the newer copy wins, instead of Google always winning. This keeps it consistent with the pinned pass, which may push such a row.
 - Deferred planning (`hold.ts` `isHeldMirrored`) still excludes Started rows: they keep their own (now pinned) rules.
 - The trailing task buffer is unchanged: an ended un-pinned Started row is already frozen in automatic tracking.

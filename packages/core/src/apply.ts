@@ -686,6 +686,10 @@ export async function applyDesiredSchedule(
   if (mirror) {
     for (const b of existing) {
       if (b.googleEventId != null || b.endsAt.getTime() <= now || !isFrozenTaskRow(b, now, opts)) continue;
+      // A Started row is pinned whatever its flag (isPinnedRow): the pinned pass below sends it. A
+      // legacy un-pinned one is frozen too, and `existing` does not see this pass's id write, so
+      // sending it here as well inserted it twice in one apply (the second adopted after a 409).
+      if (isPinnedRow(b)) continue;
       if ((await attachEvent(toScheduledBlock(b), b)) === 'stored') attached += 1;
     }
   }

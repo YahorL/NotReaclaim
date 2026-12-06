@@ -15,8 +15,11 @@ import {
  */
 const NOW = Date.parse('2026-01-05T00:00:00.000Z'); // Monday; the engine places t1 at 09:00–09:30
 
-function world(seed: Parameters<typeof fakeScheduledBlockStore>[0], store: Partial<NonNullable<FakeGoogleClient['eventStore']>> = {}) {
-  const blocks = fakeScheduledBlockStore(seed);
+function world(
+  seed: Parameters<typeof fakeScheduledBlockStore>[0], store: Partial<NonNullable<FakeGoogleClient['eventStore']>> = {},
+  blockOpts: Parameters<typeof fakeScheduledBlockStore>[1] = {},
+) {
+  const blocks = fakeScheduledBlockStore(seed, blockOpts);
   const client = new FakeGoogleClient();
   client.eventStore = { reserveDeletedIds: false, writeToDeleted: 'notFound', ...store };
   const deps = {
@@ -185,5 +188,31 @@ describe('reconcile adopts a block\'s event with a PUT (G9)', () => {
     await reconcile(deps, 'u1', NOW);
 
     expect(client.liveEvent('cal-auto', eventIdFor('block', 'b1'))!.extra).toEqual({});
+  });
+});
+
+describe('reconcile: a legacy UN-pinned Started row running now gets its event in ONE insert (2026-12-05)', () => {
+  // Left un-pinned by the old Unpin button and never sent: in automatic tracking it is both a
+  // running frozen row (the attach pass) and a pinned row (isPinnedRow, the pinned pass). Each pass
+  // used to send it: a second insert in the same apply, answered 409 and adopted with a PUT.
+  it('one insert, no adopting PUT; the next cycle writes nothing', async () => {
+    const legacy = makeScheduledBlock({
+      id: 'legacy', taskId: 't1', pinned: false, startedAt: at('09:00'), startsAt: at('09:00'), endsAt: at('10:00'),
+    });
+    // Reads are copies, as off the wire: a row read before a write does not see it.
+    const { blocks, client, deps } = world([legacy], {}, { snapshotReads: true });
+    const calls = { insert: 0, update: 0 };
+    const insert = client.insertEvent.bind(client);
+    const update = client.updateEvent.bind(client);
+    client.insertEvent = async (...args) => { calls.insert += 1; return insert(...args); };
+    client.updateEvent = async (...args) => { calls.update += 1; return update(...args); };
+
+    await reconcile(deps, 'u1', Date.parse('2026-01-05T09:20:00.000Z'));
+
+    expect(calls).toEqual({ insert: 1, update: 0 });
+    expect(blocks.all().find((b) => b.id === 'legacy')).toMatchObject({ googleEventId: eventIdFor('block', 'legacy'), googleCalendarId: 'cal-auto' });
+    expect(client.liveEvents('cal-auto').map((e) => e.id)).toEqual([eventIdFor('block', 'legacy')]);
+    await reconcile(deps, 'u1', Date.parse('2026-01-05T09:25:00.000Z'));
+    expect(calls).toEqual({ insert: 1, update: 0 });
   });
 });
