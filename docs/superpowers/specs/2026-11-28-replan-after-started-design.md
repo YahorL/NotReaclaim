@@ -103,7 +103,7 @@ Even an on-time Start on a 2-hour, two-part task swept the second part at the pr
 
 ## 4. Known limits
 
-- **Buffer 0 in automatic tracking.** A Stop that ends the block at `now` puts the rest straight back. It starts counting at once, and the top bar shows it running again. The same is already true for Stop on a never-Started piece. Accepted (Q3); a pause needs a stop marker.
+- ~~**Buffer 0 in automatic tracking.** A Stop that ends the block at `now` puts the rest straight back. It starts counting at once, and the top bar shows it running again. The same is already true for Stop on a never-Started piece. Accepted (Q3); a pause needs a stop marker.~~ **Fixed 2026-12-05** (`2026-12-05-pause-after-stop-design.md`): after Stop the rest of the task waits 30 minutes.
 - **Restarts.** Timers do not survive a restart, so boot re-arms every Started block still running or ahead. A Started block that ends WHILE the server is down is not armed (it has already ended): its task's rest is planned at the user's next replan (the next poll for Google users, the next edit or Re-plan otherwise).
 - ~~**Unpin on a Started tile**~~ and ~~**Un-pinned, keyed Started block ahead**~~ — **fixed 2026-11-30** (`2026-11-30-started-tiles-design.md`): a Started block counts as pinned in planning and apply whatever its flag (rows already un-pinned are protected with no migration), Unpin is no longer offered on it, and the API refuses it.
 - **Arming is best effort.** After a transient DB error on the latest arming read, there may be no timer until the user's next replan (logged).

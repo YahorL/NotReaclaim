@@ -81,14 +81,14 @@ The count is the number of un-pinned Started blocks still running or ahead. The 
 
 ## 4. Known limits
 
-- **Buffer 0 in automatic tracking** (replan-after-Started spec, unchanged): a Stop that ends the block at `now` puts the rest straight back.
+- ~~**Buffer 0 in automatic tracking** (replan-after-Started spec, unchanged): a Stop that ends the block at `now` puts the rest straight back.~~ Fixed 2026-12-05 (`2026-12-05-pause-after-stop-design.md`).
 - **The wake-up timer is lost on a restart.** Boot re-arms Started blocks still running or ahead.
 - **A Started block dragged into the future** is "running" by the web's rule. It cannot be deleted until it has ended; Stop on it gives start + 15 minutes.
 - **A running never-Started piece (automatic tracking):** the API still deletes it; only the web hides its ×.
 - **The manual-tracking hand-over has no web control.** The web offers no Start while a Started block runs in manual tracking, so the rule is reachable through the API only.
 - **Clock skew near a block's end.** If the browser thinks a block has ended a moment before the server does, × is offered and the server answers 400. The toast then shows the server's message ("This block is running… Use Stop…").
 - **The hand-over overlap** (§2, review A): time two blocks ran at once before a Start stays counted on both.
-- **Pause after an explicit Stop:** not built. It needs a stop marker.
+- ~~**Pause after an explicit Stop:** not built. It needs a stop marker.~~ Built 2026-12-05 (`2026-12-05-pause-after-stop-design.md`): a `Task.pausedUntil` column, not a block marker.
 - **The legacy un-pinned flag stays on old rows.** It is harmless, since planning ignores it for Started rows.
 
 ## 5. Part 2: "not here" — built 2026-12-01, see `2026-12-01-not-here-design.md`
