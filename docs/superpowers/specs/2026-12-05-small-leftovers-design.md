@@ -15,7 +15,7 @@ Five follow-ups from earlier review ledgers. Each was checked in the code first 
 
 - Tools: `create_task`, `update_task`, `complete_task`, `delete_task`, `move_task_on_board` (only when it moves), `pin_task`, `move_block`, `unpin_block`. Subtask and read tools never carry it. When Google is fine the answers are exactly as before (no field).
 - **How it is decided:** after the tool has waited for its replan, from the same state the web's quiet note shows (`google-reachability.ts` `unreachableSince`, served by `GET /auth/google/status`). That replan is what marks Google unusable or usable again, so `afterMutation` did not need to hand its result back.
-- A broken connection (revoked grant) never sets that state, so it gives no note. The red banner in the app covers it.
+- A broken connection (revoked grant) never sets that state, so it gives no note. The replan in that case does report `googleDeferred: true` (with `googleBroken`), and the app shows its red banner, but an assistant calling over MCP is told nothing. **Open owner question:** should the tools say "Google Calendar needs reconnecting" then?
 - Tests: `server/test/mcp/outage.test.ts` (through the real router and reconcile, and per tool).
 
 ## 2. Per-entry back-off for pending Google deletes
@@ -29,7 +29,7 @@ Five follow-ups from earlier review ledgers. Each was checked in the code first 
 - **The rule** is the one the pending-deletes spec named: an entry that failed `n` times is not tried again until `min(2^n × 5 min, 6 h)` after its last failed try. That is 10, 20, 40, 80, 160 and 320 minutes, then every 6 hours. It is `PENDING_DELETE_BACKOFF_MS` in `google/src/pending-deletes.ts`.
 - An entry with no `lastAttemptAt` is always due: never failed, or failed before the column existed.
 - **The filter runs in the query, before the 25-per-cycle limit,** so entries still waiting never take the places of due ones.
-- The two entries a Google-wide stop lands on are backed off too: they wait 10 minutes.
+- The two entries a Google-wide stop lands on are backed off too. Each healthy cycle that hits such a stop raises their `attempts`, so after hours of Google failing on deletes while the rest of the cycle works, they can wait up to 6 hours after Google is fine again. **Veto alternative:** do not stamp `lastAttemptAt` on the entries a two-in-a-row stop lands on (count the attempt only).
 - An entry stuck for the whole 30 days now costs about 125 calls instead of about 8,600. The other rules are unchanged: fewest attempts first, two failures in a row stop the drain, 30 days, 1,000 per user.
 - **Rejected:** a `nextAttemptAt` column. It would put the policy into the data, and the ledger named `lastAttemptAt`. Also rejected: a back-off derived from the poll interval, which the google package does not know.
 - Tests:
@@ -64,11 +64,13 @@ Five follow-ups from earlier review ledgers. Each was checked in the code first 
 **Was it real?** Yes. It is reachable only through the API: the web offers Start only on a running or coming block, and there is no MCP Start tool. The started-tiles spec already said such a Start "keeps its times and ends nothing else", but the hand-over still ran from the ended block's past start:
 
 - automatic tracking: running auto pieces were ended at round15(now), and a Started block begun before it was cut at its start;
-- manual tracking: such a Started block was cut too, and an ended block off the quarter grid had its start moved to round15(now).
+- manual tracking: such a Started block was cut too.
 
-**What changed.** A block with `endsAt <= now` on the arrival clock is only stamped and pinned, in both modes. Its times are kept and no other block is touched (`schedule-routes.ts`). The route answers 200 as the spec says, so the existing test of that behaviour stands.
+**What changed.** For a block with `endsAt <= now` on the arrival clock the hand-over is skipped in both modes: no other block is touched (`schedule-routes.ts`). The block's own write is unchanged. Automatic tracking stamps and pins it with its times kept; the route answers 200 as the spec says, so the existing test of that behaviour stands.
 
-**Alternative for the owner:** answer 409 ("this block has already ended") instead. That would change the spec and the existing test.
+**Owner questions.**
+- **409 instead?** The route could refuse ("this block has already ended"). That would change the spec and the existing test.
+- **Manual tracking, off the quarter grid.** Manual tracking still pulls the start to round15(now) when that lies before the end, as for any Start there (un-started time never counted). So an ended block 08:00–09:05 Started at 09:06 becomes 09:00–09:05 and counts 5 minutes; on the grid its times are kept. Left as it was on purpose: changing what manual tracking counts was not this ticket.
 
 ## Commits
 
