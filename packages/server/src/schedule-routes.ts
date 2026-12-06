@@ -135,8 +135,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
    * the current second is still left whole. Manual tracking: only the block itself is written. In
    * both modes the block is never moved back over a block that has just ended and counts (see
    * recentEnds; a block deleted here is running, never among them). A block that has already ended
-   * is only stamped and pinned: its times are kept and no other block is touched. 404 for an unknown
-   * block, 400 for a non-task one (nothing written).
+   * gets only its own write (automatic: times kept; manual: as above) and no other block is touched.
+   * 404 for an unknown block, 400 for a non-task one (nothing written).
    */
   app.post('/schedule/:id/start', guard, async (request, reply) => {
     const now = deps.now();
@@ -165,12 +165,12 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       // to round15(now): un-started time never counted there.
       const alreadyStarted = automatic && row.startedAt != null && row.endsAt.getTime() > now;
       // A block that has already ENDED (reachable only through the API: the web offers Start on a
-      // running or coming block) keeps its times and ends nothing else, in both modes (2026-12-05):
-      // there is no hand-over, and ending the running blocks at its past start cut work still going on.
+      // running or coming block) ends nothing else, in both modes (2026-12-05): there is no
+      // hand-over, and ending the running blocks at its past start cut work still going on.
       const ended = row.endsAt.getTime() <= now;
       let patch: UpdateScheduledBlockInput = alreadyStarted
         ? { pinned: true }
-        : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, undefined, automatic || ended);
+        : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, undefined, automatic);
       if (!automatic && !ended) {
         // Manual tracking (decision 2026-11-30): a Started block still running ends at the hand-over
         // (no 15-minute Stop-floor overlap); begun under 7.5 minutes ago it is removed, as in
