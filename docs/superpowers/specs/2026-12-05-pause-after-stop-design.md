@@ -4,7 +4,7 @@
 
 **Follow-up from:** owner decision Q3 of 2026-11-28 (`2026-11-28-replan-after-started-design.md`): "after Stop the rest may be planned right away; a pause after an explicit Stop is a possible follow-up".
 
-**Design note with the options considered:** `~/.claude/projects/-home-nyx-ai-Projects-NotReclaim/notes/design-pause-after-stop.md`.
+**Options considered:** a design note kept outside the repo compared three designs; this is design A, the one the owner chose: a per-task pause instant that clips the task's windows.
 
 ## 1. Owner decisions (2026-12-05)
 
@@ -120,6 +120,7 @@ A task whose `pausedUntil` is still ahead has its allowed windows clipped to sta
 5. **The toast says "30 min",** while the real end may be later: from the block's new end in the 15-minute-floor case, and rounded up to 5 minutes. The card and drawer show the exact time.
 6. **Clock skew.** If the browser still thinks a block runs a moment after it has ended on the server, Stop answers 400 with the plain message.
 7. **Stale values.** An expired `pausedUntil` stays stored. It is ignored by planning, the web and MCP.
+8. **"Start next" right after Stop.** If Start on another task deletes the just-stopped block (begun under 7.5 minutes before), the stopped task stays paused. Its rest still waits for the pause end, or for Start or Resume on it.
 
 ## 8. Tests
 
