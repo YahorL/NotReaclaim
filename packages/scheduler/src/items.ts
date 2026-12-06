@@ -6,7 +6,7 @@ import type {
   UnscheduledItem,
 } from './types.js';
 import { intersectIntervals, mergeIntervals, subtractIntervals } from './intervals.js';
-import { placeItem, placeTaskPieces, splitDuration } from './placement.js';
+import { placeItem, placeItemLatest, placeTaskPieces, splitDuration } from './placement.js';
 
 export interface ScheduleItemResult {
   blocks: ScheduledBlock[];
@@ -171,12 +171,13 @@ function tiersAboveWholeDay(
  * Place one occurrence in the tiers above the whole day, trying ever-wider windows:
  *   1. `preferred` — what the user asked for;
  *   2. `bound ∩ workingWindows` — the user is awake and available there.
- * `undefined` when neither has room; the caller then falls back to tier 3, `bound` —
- * the whole eligible day, which starts at midnight. Last resort.
+ * `undefined` when neither has room; the caller then falls back below them (`placeBelow`):
+ * after work, then just before it, when `ScheduleInput.daySpans` is given (`afterWork`);
+ * without day spans, `bound` — the whole eligible day, which starts at midnight.
  *
- * Tier 2 is what keeps a habit whose preference is booked out from landing at
- * 00:00; it is skipped when the caller supplies no working windows (direct
- * engine callers) or when they do not overlap `bound` at all.
+ * Tier 2 keeps a habit whose preference is booked out inside the user's day; it is
+ * skipped when the caller supplies no working windows (direct engine callers) or
+ * when they do not overlap `bound` at all.
  *
  * Every tier is the SAME plain `placeItem` call (R25): the block buffer applies
  * inside a preferred window exactly as it does anywhere else, so the tiers differ
@@ -202,12 +203,84 @@ function placeAboveWholeDay(
   return undefined;
 }
 
+/**
+ * The fallback below working hours, "after work" (owner decision 2026-12-06; replaces the whole day's
+ * earliest minute, which was midnight on every day but today). Built only from
+ * `ScheduleInput.daySpans` — the user's working day per calendar day — and the habit's day windows.
+ *
+ * On each allowed day (a whole wall-clock day, as `expandHabit` emits it):
+ *   - the BAND runs from one buffer after the day's span end to midnight — from the usual start on a
+ *     day without working hours (zero-length span). Tier 3: earliest day with room, earliest slot.
+ *     Starting a buffer past the span keeps the occurrence's ± buffer out of working hours, so no
+ *     task loses time to it, and keeps it clear of task pieces sliding inside the hours;
+ *   - EARLY is the rest of the morning, up to one buffer before the span start (before the usual
+ *     start on a day without hours). Tier 4: earliest day with room, LATEST slot — as close to the
+ *     start of work as possible, never midnight while anything later is free.
+ * Slot rank (sticky slots): 3 in the band, 4 anywhere else outside the tiers above.
+ */
+interface AfterWork {
+  /** Rank of a slot outside the preferred window and working hours: 3 in its day's band, else 4. */
+  rank(slot: Interval): 3 | 4;
+  /** The band of the allowed day holding `time`, clipped to `within`. */
+  bandOn(time: number, within: Interval[]): Interval[];
+  /** Tier 3, then tier 4, over `bound` (allowed days, possibly clipped to a period). */
+  place(free: Interval[], chunkMs: number, deadline: number, bound: Interval[], gapMs: number): ReturnType<typeof placeItem>;
+}
+
+function afterWork(allowed: Interval[], daySpans: Interval[], gapMs: number): AfterWork {
+  const dayOf = (time: number) => allowed.find((w) => time >= w.start && time < w.end);
+  // The span of a day: the one starting inside it. A day without one (a caller passing fewer spans
+  // than days) keeps the whole day as its band, as before.
+  const spanOf = (day: Interval) => daySpans.find((s) => s.start >= day.start && s.start < day.end);
+  const bandStart = (day: Interval): number => {
+    const span = spanOf(day);
+    if (!span) return day.start;
+    return span.end > span.start ? span.end + gapMs : span.start;
+  };
+  const earlyEnd = (day: Interval): number => {
+    const span = spanOf(day);
+    if (!span) return day.start;
+    return span.end > span.start ? span.start - gapMs : span.start;
+  };
+  const band = (day: Interval): Interval[] => (bandStart(day) < day.end ? [{ start: bandStart(day), end: day.end }] : []);
+  const early = (day: Interval): Interval[] => (earlyEnd(day) > day.start ? [{ start: day.start, end: Math.min(earlyEnd(day), day.end) }] : []);
+  // Each allowed day's band (or morning), cut to `bound` — in day order. Never derived from `bound`'s
+  // own pieces: `intersectIntervals` merges adjacent open days into ONE piece (Thursday 00:00 to
+  // Saturday 00:00), and treating that as Thursday ran Thursday's band past midnight — a slot at
+  // Friday 00:15 counted as "after work", then the next run re-judged it as Friday's morning and moved
+  // it (the prototype's fixed-point failure, seed 15).
+  const per = (bound: Interval[], part: (day: Interval) => Interval[]) =>
+    allowed.flatMap((day) => intersectIntervals(part(day), bound));
+  return {
+    rank(slot) {
+      const day = dayOf(slot.start);
+      return !day || slot.start >= bandStart(day) ? 3 : 4;
+    },
+    bandOn(time, within) {
+      const day = dayOf(time);
+      return day ? intersectIntervals(band(day), within) : [];
+    },
+    place(free, chunkMs, deadline, bound, gap) {
+      const inBand = placeItem(free, [chunkMs], deadline, per(bound, band), gap);
+      if (inBand.placements.length > 0) return inBand;
+      return placeItemLatest(free, chunkMs, deadline, per(bound, early), gap);
+    },
+  };
+}
+
 export function scheduleHabit(
   free: Interval[],
   habit: Habit,
   gapMs = 0,
   workingWindows?: Interval[],
+  daySpans?: Interval[],
 ): ScheduleItemResult {
+  // Capped habits only: an uncapped one (no day windows; direct engine callers) has no day to anchor.
+  const after = daySpans && habit.allowedWindows ? afterWork(habit.allowedWindows, daySpans, gapMs) : undefined;
+  // The fallback below the tiers above the whole day: after work, else (no spans) the whole day.
+  const placeBelow = (freeNow: Interval[], deadline: number, bound: Interval[]) => (after
+    ? after.place(freeNow, habit.chunkMs, deadline, bound, gapMs)
+    : placeItem(freeNow, [habit.chunkMs], deadline, bound, gapMs));
   let remainingFree = free;
   const blocks: ScheduledBlock[] = [];
   let missed = 0;
@@ -267,10 +340,11 @@ export function scheduleHabit(
     const inPeriod = (habit.existingSlots ?? []).filter(
       (s) => s.start >= period.start && s.end <= period.end,
     );
-    // 1 inside the preferred window, 2 inside working hours, 3 anywhere else (the whole day).
+    // 1 inside the preferred window, 2 inside working hours, 3 anywhere else (the whole day) — with
+    // day spans, 3 in the after-work band and 4 anywhere else (see `afterWork`).
     const slotRank = (s: Interval): number =>
       preferredBounds && insidePreferred(preferredBounds, s) ? 1
-        : workingWindows && within(workingWindows, s) ? 2 : 3;
+        : workingWindows && within(workingWindows, s) ? 2 : after ? after.rank(s) : 3;
     const slots = inPeriod.length > target
       ? [...inPeriod].sort((x, y) => slotRank(x) - slotRank(y) || x.start - y.start)
       : inPeriod;
@@ -289,6 +363,24 @@ export function scheduleHabit(
         { start: slot.start - gapMs, end: slot.end + gapMs },
       ]);
       emit(slot.start, slot.end);
+    };
+    // Re-judge (after work): a slot before its day's band (rank 4 — a row left at 00:xx, or one placed
+    // early while every evening was full) moves into that band on its own day once it has room. The
+    // same day keeps the occurrence's key: one calendar update, never a delete and a create.
+    const intoBand = (slot: Interval): ReturnType<typeof placeItem> | undefined => {
+      if (!after || slotRank(slot) !== 4) return undefined;
+      const res = placeItem(remainingFree, [habit.chunkMs], period.end, after.bandOn(slot.start, periodWindow), gapMs);
+      return res.placements.length > 0 ? res : undefined;
+    };
+    // Keep `slot`, or move it into its day's band when the re-judge says so.
+    const keepOrRejudge = (slot: Interval): void => {
+      const moved = intoBand(slot);
+      if (!moved) {
+        keep(slot);
+        return;
+      }
+      remainingFree = moved.free;
+      emit(moved.placements[0]!.start, moved.placements[0]!.end);
     };
 
     for (const slot of slots) {
@@ -325,11 +417,11 @@ export function scheduleHabit(
 
       if (wholeDayOnly) {
         if (canKeep) {
-          keep(slot);
+          keepOrRejudge(slot);
           placed++;
           continue;
         }
-        const res = placeItem(remainingFree, [habit.chunkMs], period.end, dayBound, gapMs);
+        const res = placeBelow(remainingFree, period.end, dayBound);
         if (res.placements.length === 0) continue;
         remainingFree = res.free;
         emit(res.placements[0]!.start, res.placements[0]!.end);
@@ -338,6 +430,22 @@ export function scheduleHabit(
       }
 
       const rank = slotRank(slot);
+      // Settled after work (owner decision 2026-12-06): a row in its day's after-work band stays put —
+      // it does not move up into working hours that free up, nor to another day. Only its own day's
+      // preferred window, once free, pulls it away. Without this the band only adds churn: several
+      // habits queue after work, and each one moving up into the hours shifts the others along.
+      if (after && canKeep && rank === 3) {
+        const windowTier = tiers.find((tier) => tier.rank === 1);
+        const res = windowTier && placeAboveWholeDay(remainingFree, habit.chunkMs, period.end, [windowTier], gapMs);
+        if (res) {
+          remainingFree = res.free;
+          emit(res.placements[0]!.start, res.placements[0]!.end);
+        } else {
+          keep(slot);
+        }
+        placed++;
+        continue;
+      }
       let settled = false;
       for (const tier of tiers) {
         if (canKeep && rank <= tier.rank) {
@@ -371,11 +479,11 @@ export function scheduleHabit(
         // No day offers better than the whole day: a slot that was waiting for one stays put.
         const waiting = deferred.findIndex(keepable);
         if (waiting >= 0) {
-          keep(deferred[waiting]!);
+          keepOrRejudge(deferred[waiting]!);
           deferred.splice(0, waiting + 1);
           continue;
         }
-        res = placeItem(remainingFree, [habit.chunkMs], period.end, bound, gapMs);
+        res = placeBelow(remainingFree, period.end, bound);
       }
 
       if (res.placements.length === 0) {

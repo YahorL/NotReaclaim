@@ -99,6 +99,40 @@ export function placeItem(
 }
 
 /**
+ * One chunk as LATE as possible: the windows are tried in the order given (callers pass one per day,
+ * earliest day first), and inside a window the latest free slot that fits wins. The end is the slot's
+ * end (or the deadline, if earlier); the start is moved DOWN to the 5-minute grid when the chunk still
+ * fits the slot, else the exact fit is kept — `placeItem`'s grid rule mirrored, so an exactly-sized
+ * gap is still used. The buffer is reserved on both sides exactly as in `placeItem`.
+ */
+export function placeItemLatest(
+  free: Interval[],
+  size: number,
+  deadline: number,
+  windows: Interval[],
+  gapMs = 0,
+): PlaceItemResult {
+  const merged = mergeIntervals(free);
+  for (const w of windows) {
+    const candidates = intersectIntervals(merged, [w]);
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const slot = candidates[i]!;
+      const end = Math.min(slot.end, deadline);
+      if (end - slot.start < size) continue;
+      const aligned = Math.floor((end - size) / GRID_MS) * GRID_MS;
+      const start = aligned >= slot.start ? aligned : end - size;
+      const placement: Placement = { start, end: start + size };
+      return {
+        placements: [placement],
+        free: subtractIntervals(merged, [{ start: placement.start - gapMs, end: placement.end + gapMs }]),
+        unplaced: [],
+      };
+    }
+  }
+  return { placements: [], free: merged, unplaced: [size] };
+}
+
+/**
  * True when `ms` of work can be cut into pieces that are each within [min, max] (0 trivially
  * can). The fewest pieces that respect max is `ceil(ms / max)`; that count is the best chance
  * for min too, so it decides.
