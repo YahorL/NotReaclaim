@@ -81,6 +81,7 @@ A task whose `pausedUntil` is still ahead has its allowed windows clipped to sta
 
 - **Time passing:** nothing runs. The clip simply stops mattering.
 - **Start on any block of the task** (`POST /schedule/:id/start`, both tracking modes) clears it in the same locked section. It writes the task only when a pause is still ahead; one already over is left as it is.
+  - Start on a block that has already ended is refused before anything is read or written (400 "This block has already ended.", `ENDED_START_MESSAGE`, small leftovers 2026-12-06), so it leaves the pause as it is.
   - Pressing Start early on the waiting piece is the natural resume: Start before a block moves it to round15(now).
   - "Start next" on *another* task leaves the paused one paused.
 - **Resume:** `PATCH /tasks/:id { "pausedUntil": null }`, followed by the usual task replan. PATCH accepts only `null`: a pause is set by Stop alone, so a date answers 400.
@@ -170,7 +171,7 @@ A block the user drags onto the planner inside the pause (POST /schedule: a pinn
   - not-running blocks (ahead, ended, ending now, and in manual tracking a begun never-Started one) are refused with nothing written, announced or re-planned;
   - completed, backlog and archived clear the pause (route and MCP tools); a PATCH that keeps the task in the plan does not; reopening plans straight away;
   - a Started block snapped ahead can be stopped;
-  - Start clears the pause (both modes); Start on another task does not; Start with no pause, or one already over, writes no task;
+  - Start clears the pause (both modes); Start on another task does not; Start on an ended block of the paused task is refused and keeps the pause; Start with no pause, or one already over, writes no task;
   - Resume; PATCH cannot set a pause;
   - the hand-over that deletes a just-stopped block keeps the pause.
 
