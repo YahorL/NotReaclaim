@@ -20,12 +20,14 @@ When a habit fits neither its preferred window nor the schedulable hours (workin
 
 Across days nothing changes: the earliest day with room wins, as before. Today is clipped at "now" as always, so after work it is the next 5-minute mark (as before); before work with the day booked it is now 17:10, not "now".
 
-Because every after-work band keeps one buffer off the working blocks, a habit's own buffer never reaches into working hours. Task time is not taken by construction.
+Because every after-work band keeps one buffer off the working blocks, a habit's own buffer never reaches into the Settings working hours, so task time there is not taken by construction. A band can overlap a category window, but only time that was too short to hold the habit there in the first place.
 
 Engine slot ranks: 1 preferred window, 2 schedulable hours, **3 after work** (inside one of the day's bands), **4 anything else** (before work, or legacy rows).
 
 ### Re-judge (R)
-A row before its day's bands (rank 4: one placed before work while every band was full) moves into **its own day's** first band with room once there is room. Same day, same occurrence key: one calendar update, never a delete and a create. It applies where a row used to be kept as is: the "whole day only" keep (a weekend-only habit) and the deferred keep ("no day offers better").
+A row before its day's bands (rank 4: one placed before work while every band was full) moves into **its own day's** first band with room once there is room. Same day, same occurrence key: one calendar update, never a delete and a create.
+
+Otherwise it **stays on its day** (2026-12-07): its own day's preferred window and hours still pull it, but it is no longer sent to another day's window or hours. Before, such a row was deferred to other days first — which disagreed with the own-day re-place of a taken row below: a taken Tue 17:10 row went to Tue 08:20 (its own day, evening full) and the next run moved it to Monday 09:00, a write at a second replan with nothing changed. A scheduler test pins the fixed point.
 
 ### Never kept before 06:00
 A row below the tiers above that starts before 06:00 (a 00:xx row left by the old rule) is not kept: it is re-placed like a taken row (below).
@@ -80,7 +82,7 @@ WHERE "habitId" IS NOT NULL AND "pinned" = false AND "startedAt" IS NULL
 
 - **Evening stacking.** Several no-preference habits queue after work, each one buffer after the last; with many, the band reaches late evening. Before work is only used when every band is full to midnight.
 - **Morning habits** with a booked 07:00 window go to 17:10, not 08:20 ("same rule", owner decision; a side-of-work rule would need a "how early is too early" limit).
-- **Weekend rows stay on the weekend** and **evening rows stay on their day** (S, above).
+- **Weekend rows stay on the weekend,** and **evening and before-work rows stay on their day** (S and R, above): a before-work row is no longer sent to another day's free hours.
 - **A day booked from 06:00 to midnight** no longer gets a fallback occurrence at night: it is missed and reported (D3). Measured in §5.
 - **Night shifts** (00:00–06:00 + 22:00–24:00): a pushed-out habit goes right after the morning block, one buffer after 06:00 (06:10), where `main` put it at the first free minute (06:00 when a meeting, not a task, ends the block). A shift ending before 06:00 starts its band at 06:00.
 - **The horizon's last day:** a habit whose window and hours are booked there is placed only once its after-work time is inside; meanwhile nothing is reported. If the evening is then full, the occurrence waits until the day is no longer the last one (its before-work time is used then) and is reported only if it still fits nowhere.
@@ -102,15 +104,15 @@ Writes after the first plan (create / update / delete); moves of a row in the ho
 
 | Group (worlds) | Habit c/u/d main → branch | Task c/u/d main → branch | Last-day moves | Out-and-back | Fallback rows < 06:00 (all) | Habit missed (main's night-fallback min) | Dated shortfall | 2nd replan |
 |---|---|---|---|---|---|---|---|---|
-| **all (144)** | **676/2,291/61 → 670/1,746/49** | 285/14,324/492 → 282/14,298/489 | 3 → 3 | 417 → 104 | **1,089 (1,629) → 0 (499)** | 318,285 (1,195,485) → 316,455 | equal | **0 → 0** |
+| **all (144)** | **676/2,291/61 → 667/1,746/46** | 285/14,324/492 → 282/14,298/489 | 3 → 3 | 417 → 104 | **1,089 (1,629) → 0 (499)** | 318,285 (1,195,485) → 316,455 | equal | **0 → 0** |
 | std (24) | 103/348/4 → 103/247/4 | 48/2,311/108 → 47/2,297/107 | 0 → 0 | 53 → 2 | 151 → 0 | 49,155 → 49,695 | equal | 0 → 0 |
 | split (21) | 83/421/3 → 82/287/2 | equal | 2 → 2 | 69 → 1 | 164 → 0 | 15,030 → 15,030 | equal | 0 → 0 |
 | night (28) | 157/628/10 → 156/441/9 | 93/2,448/138 → 91/2,436/136 | 0 → 0 | 199 → 88 | 108 → 0 | 38,640 → 38,520 | equal | 0 → 0 |
-| late 14–24 (16) | 85/263/17 → 85/262/17 | equal | 0 → 0 | 6 → 8 | 140 → 0 | 65,820 → 66,660 | equal | 0 → 0 |
+| late 14–24 (16) | 85/263/17 → 82/262/14 | equal | 0 → 0 | 6 → 8 | 140 → 0 | 65,820 → 66,660 | equal | 0 → 0 |
 | no hours (23) | 112/155/16 → 115/154/14 | none | 1 → 1 | 1 → 0 | 367 → 0 | 63,795 → 60,855 | none | 0 → 0 |
 | six-day (32) | 136/476/11 → 129/355/3 | equal | 0 → 0 | 89 → 5 | 159 → 0 | 85,845 → 85,695 | equal | 0 → 0 |
-| manual (66) | 301/1,553/42 → 296/1,015/37 | 194/13,061/368 → 191/13,035/365 | 2 → 2 | 399 → 94 | 472 → 0 | 108,630 → 107,790 | equal | 0 → 0 |
-| automatic (78) | 375/738/19 → 374/731/12 | equal | 1 → 1 | 18 → 10 | 617 → 0 | 209,655 → 208,665 | equal | 0 → 0 |
+| manual (66) | 301/1,553/42 → 294/1,015/35 | 194/13,061/368 → 191/13,035/365 | 2 → 2 | 399 → 94 | 472 → 0 | 108,630 → 107,790 | equal | 0 → 0 |
+| automatic (78) | 375/738/19 → 373/731/11 | equal | 1 → 1 | 18 → 10 | 617 → 0 | 209,655 → 208,665 | equal | 0 → 0 |
 | habits outrank (80) | 373/949/32 → 367/847/23 | 177/8,310/288 → 176/8,296/287 | 3 → 3 | 67 → 9 | 577 → 0 | 123,765 → 123,465 | equal | 0 → 0 |
 
 Each of the six zones, buffer 0 and 10, and fill short gaps on and off: 0 fallback rows before 06:00, dated shortfall equal, 0 second-replan writes; habit updates fall in every one of them.
@@ -118,14 +120,16 @@ Each of the six zones, buffer 0 and 10, and fill short gaps on and off: 0 fallba
 - **Never before 06:00:** no fallback-placed habit position before 06:00 in 144 worlds (1,089 on `main`). The 499 positions still before 06:00 are in a preferred window (05:00) or in working hours (the night shift), which D3 leaves alone.
 - **Dated-task shortfall is identical to `main` in all 144 worlds.**
 - **Task writes** differ in 3 worlds, all manual with fill short gaps (−3 creates, −26 updates, −3 deletes in total). Traced on one (Lord Howe, 2026-04-03, a habit outranking the tasks): on `main` the habit moves back into working hours when room appears (Fri 16:05) and a task takes the short gap behind it, re-cutting its other pieces; on the branch the habit stays settled after work (17:00), so the task's pieces are not re-cut. The difference is in where the hours' time goes, not in shortfall.
-- **Habit writes:** updates −24 % (2,291 → 1,746), deletes 61 → 49 (standard hours 4 → 4), creates about equal. Out-and-back moves 417 → 104; 84 of the remaining 104 are one manual night-shift world (UTC, buffer 10) that oscillates on `main` too (106 there); not traced further — no fallback position before 06:00 in it.
-- **Last day:** 3 → 3 moves of rows in the horizon's last 24 hours. The committed F1 test pins the reviewer's case (Mon–Fri 09–17 booked, buffer 10, three daily habits, polled for two days: 0 updates, 0 deletes, nothing reported missed).
-- **Habit missed minutes** fall overall (318,285 → 316,455). On split hours they are equal. They rise in 5 worlds (four late 14–24, one std; +60 to +720 minutes), and every one of them is a world where `main` placed fallback occurrences before 06:00 (D3 forbids those); no world without such placements misses more.
+- **Habit writes:** updates −24 % (2,291 → 1,746), deletes 61 → 46 (standard hours 4 → 4), creates about equal (676 → 667). Out-and-back moves 417 → 104; 84 of the remaining 104 are one manual night-shift world (UTC, buffer 10) that oscillates on `main` too (106 there); not traced further — no fallback position before 06:00 in it.
+- **Last day:** 3 → 3 moves of rows in the horizon's last 24 hours. This harness's metric was not shown to detect the F1 bounce (the reviewer measured 11 on `main` and 223 on the first round), so it is no evidence either way. The evidence for F1 is the committed polled test of the reviewer's case (Mon–Fri 09–17 booked, buffer 10, three daily habits, polled for two days: 0 updates, 0 deletes, nothing reported missed), which fails when before work is allowed on the clipped last day.
+- **Habit missed minutes** fall overall (318,285 → 316,455). On split hours they are equal. They rise in 5 worlds (four late 14–24, one std; +60 to +720 minutes). `main` places fallback occurrences before 06:00 in almost every world, so that alone does not prove D3 is the cause; the largest one (std, Asia/Kolkata, +720) was traced: `main` ran Wednesday's occurrence at Wed 00:xx, while on the branch Wednesday's evening after work is taken by another habit, so the occurrence is missed — the trade D3 makes. The other four are consistent with D3, not traced.
 
 ### First round (2026-12-06)
 32 configurations (automatic / manual × buffer 0 / 10 × UTC / New York DST × tasks first / habits outrank × meetings landing or not) × 8 worlds, Mon–Fri 09–17, polled for 3 days: habit updates 4,888 → 2,716, habit positions before 06:00 698 → 3, dated shortfall and task writes equal. Those 3 were the before-work rule placing at 04:15 and 05:00 when the morning was booked up to the slot's end — which D3 now forbids.
 
-**Committed checks.** The polled zero-churn test (24 worlds, every poll replanned twice at the same instant) writes nothing on the second run. The settle test: 149 habit updates with S, 547 with S switched off (bound 300; re-measured after the review round, unchanged). The F1 polled test: no move of a last-day occurrence. The fixed-point failure of the prototype (1 poll in about 52,000) is the seed-15 case of §2, fixed and pinned.
+Re-measured after the fixed-point fix (§1, Re-judge: before-work rows stay on their day): only habit creates and deletes moved (670 → 667, 49 → 46); every other number is as shown.
+
+**Committed checks.** The polled zero-churn test (24 worlds, every poll replanned twice at the same instant) writes nothing on the second run; a scheduler test pins the before-work fixed point (a taken Tue 17:10 row → Tue 08:20 → stays). The settle test: 149 habit updates with S, 547 with S switched off (bound 300; re-measured after the review round, unchanged). The F1 polled test: no move of a last-day occurrence. The fixed-point failure of the prototype (1 poll in about 52,000) is the seed-15 case of §2, fixed and pinned.
 
 **Limits.** Scratch harness, one world per seed; compare across columns only. No categories in the generated worlds (the assemble test covers category windows not moving "after work").
 
@@ -137,14 +141,19 @@ Each of the six zones, buffer 0 and 10, and fill short gaps on and off: 0 fallba
   - fresh placement (no work days = old rule; weekday after work, weekend 09:00; buffer 0; buffer never in hours; today after and before work; preferred-time habits; stacking; a day without a work day; uncapped habits);
   - re-judge (00:30 → 17:10 same key; a full evening → 08:20 the same day, never kept before 06:00; a 06:30 row is kept; an 08:20 row moves after work once there is room; weekend-only 00:00 → 09:00; the seed-15 day-by-day case; an early row is a fixed point);
   - settle (hours free up, own preferred window pulls, other day's window does not, Saturday stays Saturday, slot taken → own day's hours first);
-  - 2026-12-07: the lunch gap first, a too-short lunch gap, between a morning and an evening block, the night shift (06:10 / 06:00), hours ending before 06:00, 14:00–24:00 (13:20), only 05:00–05:30 free → missed, a preferred window before 06:00 still used, the clipped last day (no before work), a weekend last day clipped before its usual start (nothing at 00:00), a taken evening row stays on its day with its key, and goes to another day only when its own has no room from 06:00.
+  - 2026-12-07: the lunch gap first, a too-short lunch gap, between a morning and an evening block, the night shift (06:10 / 06:00), hours ending before 06:00, 14:00–24:00 (13:20), only 05:00–05:30 free → missed, a preferred window before 06:00 still used, the clipped last day (no before work), a weekend last day clipped before its usual start (nothing at 00:00), a taken evening row stays on its day with its key; sent before work on its own day it stays there at the next run (the fixed point); it goes to another day only when its own has no room from 06:00.
 - `scheduler/test/habit-stay-on-day-spans.test.ts`: every layout of `habit-stay-on-day.test.ts` again with work days. The original file is unchanged and keeps pinning the path without them. Five layouts differ on purpose: the midnight row kept "when no day is better" → `09T17:00` (R); the Saturday 10:00 row stays `12T10:00` instead of moving to Monday (S); the weekend-only re-place → `13T09:00`, not 00:00; the two A4 layouts (a meeting takes the Monday 21:00 after-work slot) → Monday 20:05 with the same key, not Tuesday's preferred window or hours (a taken row stays on its day).
-- `core/test/after-work-fallback.test.ts`: the work days assemble builds (working hours only — categories ignored —, weekend usual start, 06:00 floor); deploy (midnight rows move once with one update each, then no writes); New York across the 8 March 2026 DST change; before work is the LATEST slot (08:20, not 06:00); a legacy 00:30 row on a day with nothing free from 06:00 is dropped and reported missed; the night shift (06:10 weekdays, 09:00 weekend); the horizon's last day polled for two days (no move, nothing missed); a weekend habit with a booked 06:00 window at Saturday 07:30 (next Saturday created once at 09:00); polled generated worlds where every poll is replanned twice and must write nothing; the settle bound.
+- `core/test/after-work-fallback.test.ts`: the work days assemble builds (working hours only — categories ignored —, weekend usual start, 06:00 floor); hours 09–17 and a 19–21 category window both booked → 17:10; deploy (midnight rows move once with one update each, then no writes); New York across the 8 March 2026 DST change; before work is the LATEST slot (08:20, not 06:00); a legacy 00:30 row on a day with nothing free from 06:00 is dropped and reported missed; the night shift (06:10 weekdays, 09:00 weekend); the horizon's last day polled for two days (no move, nothing missed); a weekend habit with a booked 06:00 window at Saturday 07:30 (next Saturday created once at 09:00); polled generated worlds where every poll is replanned twice and must write nothing; the settle bound.
 - `core/test/time-windows.test.ts`: `usualStartMinute` (including the 06:00 rule), `expandWorkDays` (unclipped, weekend days, separate and merged blocks, 24:00, New York DST).
 
 **Changed on purpose (pre-existing tests)**
 - `core/test/apply.test.ts` "freezes a preference-less habit block once its start has passed": the fixture planned at 08:00 with the day booked to get an occurrence at "now"; it now plans at 18:00, inside the after-work band. Same intent.
 - `core/test/habit-horizon-edge.test.ts`: the whole-day-only edge day opens at 09:45, not 00:45 (two assemble tests); the 30-day poll's weekend habit `W` lands at 09:00, not 00:00, and no habit has a midnight row (four configs).
-- No other pre-existing assertion changed in the review round.
+- Changed in the review round, in tests added by the first round (`ba29909`):
+  - `scheduler/test/after-work-fallback.test.ts` "…and stays put when that band has no room": a 00:30 row with its evening full was kept at 00:30; it now moves to 08:20 the same day, same key (never kept before 06:00);
+  - `scheduler/test/habit-stay-on-day-spans.test.ts`: now with work days; the two A4 layouts flip (Monday 20:05, not Tuesday);
+  - `core/test/after-work-fallback.test.ts` "assemble: day spans" → "assemble: work days" (new shape; a category window no longer counts);
+  - `core/test/time-windows.test.ts`: the `expandDaySpans` tests are replaced by `expandWorkDays` tests.
+- No other pre-existing assertion changed.
 
-**Mutants** (each fails at least one test): S off (settle bound, settle tests); R off (the 08:20-row re-judge test); bands from the working-hours start (fresh-placement tests, DST test); bands from the bound's merged pieces (seed-15 test, polled fixed-point test); edge anchor at 00:00 (edge tests, 30-day poll); before work on the clipped last day (scheduler last-day tests, both core last-day tests); earliest instead of latest before work (three scheduler tests and the core 08:20 test); no 06:00 floor (three scheduler tests, the core legacy-row test); a taken row not tried on its own day first (six scheduler tests); after the last block only (three scheduler tests, the core night-shift test); the open last day not held (the core last-day polled test).
+**Mutants** (each fails at least one test): S off (settle bound, settle tests); R off (the 08:20-row re-judge test); bands from the working-hours start (fresh-placement tests, DST test); bands from the bound's merged pieces (seed-15 test, polled fixed-point test); edge anchor at 00:00 (edge tests, 30-day poll); before work on the clipped last day (scheduler last-day tests, both core last-day tests); earliest instead of latest before work (three scheduler tests and the core 08:20 test); no 06:00 floor (three scheduler tests, the core legacy-row test); a taken row not tried on its own day first (six scheduler tests); after the last block only (three scheduler tests, the core night-shift test); the open last day not held (the core last-day polled test); a before-work row deferred to other days (the scheduler fixed-point test); category windows in the work days (the assemble work-days test).
