@@ -19,6 +19,15 @@
 
 Also decided: Stop refuses a block that is not running.
 
+Review round (2026-12-06):
+
+| # | Question | Decision |
+|---|---|---|
+| A | Stop that does not shorten the block (the snapped end is the planned end, e.g. Stop in the last 7.5 minutes)? | **No pause**, no "paused" toast. Later parts stay where they are. |
+| B | Stop that leaves the task nothing to plan (time left ≤ 0 after it)? | **No pause**, no toast, no "Paused until" line. The toast follows what the server did, not a guess. |
+| C | A part the user places by hand inside the 30 minutes? | **It stays, runs and counts** (current behaviour, now pinned by tests). |
+| D | Completing, backlogging or archiving a paused task? | **Ends the pause.** Reopening plans it straight away; the UI shows no pause for a task out of the plan. |
+
 ## 2. The problem it fixes
 
 Before this change, Stop ended the block and the replan put the rest of the task straight back:
@@ -30,16 +39,24 @@ Before this change, Stop ended the block and the replan put the rest of the task
 ### Stop (`POST /schedule/:id/stop`)
 
 **Only a running block can be stopped.**
-- "Running" is core `isStoppable`: a task block that has begun and not ended, or a Started block that has not ended. A Started block may begin up to 7.5 minutes ahead, because Start snaps to the nearest quarter.
-- This is the union of the web's two "running" rules (`currentOrNext.ts` `isRunningBlock`, manual and automatic). So the web never offers Stop on a block the server refuses: the planner shows Stop only for a running block, and so do the top bar and the Next-up card.
-- A block still to come, or one that has already ended (including one ending exactly now), gets **400** "This block is not running, so there is nothing to stop."
+- "Running" is core `isStoppable(block, now, requireStartToTrack)`, the web's own rule for the tracking mode (`currentOrNext.ts` `isRunningBlock`):
+  - both modes: a Started block that has not ended. It may begin up to 7.5 minutes ahead, because Start snaps to the nearest quarter;
+  - automatic tracking also: a block that has begun and not ended, Started or not (it counts by itself).
+  - In manual tracking a begun block that was never Started never counts, so there is nothing to stop. The owner's Q6 was about automatic tracking only.
+- So the web never offers Stop on a block the server refuses: the planner's detail card, the top bar and the Next-up card show Stop only for a block running by that same rule.
+- Everything else gets **400** "This block is not running, so there is nothing to stop.": a block still to come, one that has already ended (including one ending exactly now), and in manual tracking a begun block never Started.
   - Nothing is written, announced or re-planned.
   - Before, such a Stop answered 200: it pinned an ended block, and it cut a future block to start + 15 minutes. Only the API could reach that.
 - Unchanged: 404 for an unknown block, 400 for a non-task block.
+- With no settings row, the mode is manual for this check (the web's `trackingModeOf`), while the spent rule below follows the task view (`withSpent`, automatic). Both mirror the code they must agree with; a user without settings has no planned blocks in practice.
 
 **The write.** Under the user lock, with the arrival clock:
 - The block ends at `stopBlockEndMs`, as before: round15(now), never before start + 15 minutes, never after its end. It is pinned.
-- Its task's `pausedUntil` is set to `stopPauseUntilMs(press, newEnd)` = the later of the press and the new end, **rounded up to 5 minutes** (the placement grid), **+ 30 minutes** (`STOP_PAUSE_MS`).
+- Whether the task pauses is core `stopPauseFor`, decided from the rows as they were before the write:
+  - **A:** the Stop did not shorten the block (new end = planned end): no pause. An earlier pause, if any, is left as it is.
+  - **B:** the task has no time left after the Stop: no pause, and an earlier pause still stored is cleared. "Time left" is the task view's: duration minus spent, where spent is `computeSpentMs` in the current tracking mode over the task's other finished blocks, plus the stopped block at its new length when it counts (always in automatic tracking; Started in manual). It counts even when its new end is still ahead (the 15-minute floor).
+  - Otherwise the task's `pausedUntil` is set to `stopPauseUntilMs(press, newEnd)` = the later of the press and the new end, **rounded up to 5 minutes** (the placement grid), **+ 30 minutes** (`STOP_PAUSE_MS`).
+- **The answer** is the stopped block plus `taskPausedUntil`: the pause this Stop set (ISO), or null when it paused nothing. The web's toast follows it.
 
 Examples (1-hour block Started at 09:00):
 
@@ -63,10 +80,15 @@ A task whose `pausedUntil` is still ahead has its allowed windows clipped to sta
 ### Ending the pause
 
 - **Time passing:** nothing runs. The clip simply stops mattering.
-- **Start on any block of the task** (`POST /schedule/:id/start`, both tracking modes) clears it in the same locked section. It writes the task only when it was paused.
+- **Start on any block of the task** (`POST /schedule/:id/start`, both tracking modes) clears it in the same locked section. It writes the task only when a pause is still ahead; one already over is left as it is.
   - Pressing Start early on the waiting piece is the natural resume: Start before a block moves it to round15(now).
   - "Start next" on *another* task leaves the paused one paused.
 - **Resume:** `PATCH /tasks/:id { "pausedUntil": null }`, followed by the usual task replan. PATCH accepts only `null`: a pause is set by Stop alone, so a date answers 400.
+- **Leaving the plan** (decision D): a status change to completed, backlog or archived clears `pausedUntil` in the same write (`services/tasks.ts` `updateTask`, the one path for the route and the MCP `update_task` / `complete_task` tools). Reopening the task plans it straight away.
+
+### A part placed by hand inside the pause (decision C)
+
+A block the user drags onto the planner inside the pause (POST /schedule: a pinned row) stays there. Pinned blocks are not window-bound, so the clip never moves it. It runs and counts like any block of the task: by itself in automatic tracking, once Started in manual tracking (and Start on it ends the pause).
 
 ### Not changed
 
@@ -87,11 +109,12 @@ A task whose `pausedUntil` is still ahead has its allowed windows clipped to sta
 ### Web
 
 - **Stop** from the top bar, the mobile bar, the Next-up card or the block detail card (`useStopAndPause`):
-  - Once the server has answered, a toast reads **"‹title› paused for 30 min"**, with a **Resume now** button, for 8 seconds.
-  - The toast gives no time. The exact end (which can be up to 45 minutes after the press, in the 15-minute-floor case) is on the card and in the drawer.
+  - Only when the server's answer says this Stop paused the task (`taskPausedUntil`), a toast reads **"‹task title› paused until 9:45 AM"** (the end the server set, in `settings.timezone`; the task's own title, not a tile's "Task: Subtask" label), with a **Resume now** button, for 8 seconds. It stays while its button is hovered or focused, then runs out the time it had left.
+  - A Stop that paused nothing (decisions A and B) shows no toast.
   - A failed Resume says "Couldn't resume the task. Try Resume on its card."
-  - A refused Stop shows the server's message through the usual planner-write feedback, and no "paused" toast.
-- **Planner task panel card** and **task drawer:** a line "Paused until 9:45 AM" (or "Paused until Tomorrow 12:20 AM") in `settings.timezone`, with a **Resume** button, while the pause lasts. The drawer's line leaves by itself at the pause end.
+  - A refused Stop shows the server's plain message through the usual planner-write feedback, and no "paused" toast. The schedule and tasks are refetched (the Stop mutation refreshes both on failure), so a block that was not running any more leaves the Stop control.
+- **Planner task panel card** and **task drawer:** a line "Paused until 9:45 AM" (or "Paused until Tomorrow 12:20 AM") in `settings.timezone`, with a **Resume** button, while the pause lasts and the task is pending or scheduled. Both lines leave by themselves at the pause end: the planner re-renders then (as it does at block boundaries), and so does the drawer.
+- **Resume** (`useResumeTaskMutation`, from the card, the drawer or the toast) takes the pause off the cached task at once, so the line goes; a failure puts it back. The card's and drawer's buttons are disabled while it is sent.
 - **Next-up card and top bar:** no rule change. They show what is running or next. During the pause that may be another task, or the stopped task's leftover at the pause end ("Next · X · 9:45").
 
 ### MCP
@@ -105,7 +128,7 @@ A task whose `pausedUntil` is still ahead has its allowed windows clipped to sta
   - X's block ends at 09:15. The rest of X (45 minutes) appears at **09:45–10:30**, instead of at 09:15, where it counted at once.
   - The freed 09:15–09:45 is re-flowed like any free time:
     - A task ranked above X would have taken it before too.
-    - One ranked below X moves in only if a piece of it fits in 30 minutes: a short task, a small minimum piece, or "Fill short gaps".
+    - One ranked below X moves in only if it is 30 minutes long or less, or "Fill short gaps" is on. A small minimum piece alone does not do it: the engine places a longer task in its full-size pieces (a test pins this).
     - Otherwise the half hour stays empty.
   - At 09:45 X's piece begins and, as any planned piece in automatic tracking, counts by itself unless the user stops it again.
 - **Manual tracking:** the same placement. The rest sits at 09:45, then slides with the clock once that time has come, until Started, as un-started pieces always do there.
@@ -117,19 +140,25 @@ A task whose `pausedUntil` is still ahead has its allowed windows clipped to sta
 2. **The freed half hour is usually empty.** X takes the first slot after the pause; only a lower-ranked piece that fits the gap moves in. This is intended (only the stopped task waits), but it can look like a break.
 3. **Deadlines.** A pause can make a dated task late, which raises the warning (owner decision Q4). Resume fixes it.
 4. **Google unreachable.** While planning is deferred, a mirrored piece of the paused task that lies inside the pause stays where Google shows it, because held rows are not moved. The first healthy reconcile moves it. New rows respect the pause.
-5. **The toast says "30 min",** while the real end may be later: from the block's new end in the 15-minute-floor case, and rounded up to 5 minutes. The card and drawer show the exact time.
-6. **Clock skew.** If the browser still thinks a block runs a moment after it has ended on the server, Stop answers 400 with the plain message.
+5. **The pause can end well past 30 minutes after the press:** up to about 52.5 minutes. Start snaps to the nearest quarter, so a Started block may begin up to 7.5 minutes ahead; an immediate Stop then keeps the 15-minute floor (its end up to 22.5 minutes ahead), and the pause counts 30 minutes from that end, rounded up to 5. The toast, the card and the drawer all show the exact end.
+6. **A Stop refused as not running (400).** Stop is offered on a block the browser thinks is running, and the server decides with its own clock. Three ways this shows up:
+   - the browser's clock is behind: it still thinks a block runs a moment after it has ended on the server;
+   - the browser's clock is ahead: just before an automatic piece begins on the server, the browser already shows it as running (automatic tracking);
+   - a tab woken from sleep after the block's end still shows the old "Now".
+
+   In each case the web shows the server's plain message and refetches the schedule and tasks, so the stale Stop goes away.
 7. **Stale values.** An expired `pausedUntil` stays stored. It is ignored by planning, the web and MCP.
 8. **"Start next" right after Stop.** If Start on another task deletes the just-stopped block (begun under 7.5 minutes before), the stopped task stays paused. Its rest still waits for the pause end, or for Start or Resume on it.
 
 ## 8. Tests
 
 - **core** `test/pause-after-stop.test.ts`:
-  - `stopPauseUntilMs` and `isStoppable`;
+  - `stopPauseUntilMs`, `isStoppable` in both modes, and `stopPauseFor` (A; B with the floor case and with each mode's spent rule);
+  - a hand-placed part inside the pause stays and counts (C, both modes); a lower-ranked task longer than the gap stays out even with a small minimum piece;
   - the assemble clip: only the paused task; an expired pause gives byte-identical input; the later of "schedule after" and the pause wins;
   - timelines in both tracking modes, buffers 0 and 10: Stop at 09:15, at 09:05 (end ahead) and at 09:20;
   - idle replans during the pause and at its end write nothing;
-  - Start clears the pause; Resume; a 2-hour task's later part waits too; "Fill short gaps";
+  - the plan once Start or Resume has cleared the pause (the clearing itself is the server's write, tested there); a 2-hour task's later part waits too; "Fill short gaps";
   - Stop on a never-Started piece;
   - a lower-ranked task that fits takes the freed time, and one that does not fit leaves it empty;
   - a dated task made late is reported unscheduled.
@@ -137,9 +166,11 @@ A task whose `pausedUntil` is still ahead has its allowed windows clipped to sta
 - **server** `test/pause-after-stop.test.ts`:
   - Stop sets the pause (both modes, the floor and press cases, a never-Started piece) and the replan places the rest after it;
   - only the stopped task is paused;
-  - not-running blocks (ahead, ended, ending now) are refused with nothing written, announced or re-planned;
+  - the answer's `taskPausedUntil`; A and B in both modes (B clears an earlier pause; B follows each mode's spent rule); A keeps an earlier pause;
+  - not-running blocks (ahead, ended, ending now, and in manual tracking a begun never-Started one) are refused with nothing written, announced or re-planned;
+  - completed, backlog and archived clear the pause (route and MCP tools); a PATCH that keeps the task in the plan does not; reopening plans straight away;
   - a Started block snapped ahead can be stopped;
-  - Start clears the pause (both modes); Start on another task does not; Start with no pause writes no task;
+  - Start clears the pause (both modes); Start on another task does not; Start with no pause, or one already over, writes no task;
   - Resume; PATCH cannot set a pause;
   - the hand-over that deletes a just-stopped block keeps the pause.
 
@@ -147,7 +178,10 @@ A task whose `pausedUntil` is still ahead has its allowed windows clipped to sta
 - **server MCP:** `get_task` shows a pause while it lasts and null after.
 - **db:** `pausedUntil` round-trips and clears.
 - **web:**
-  - `pause.test.ts`: the labels in the settings zone;
-  - the panel card's line and Resume;
+  - `pause.test.ts`: the labels and the toast text in the settings zone; no pause off the plan; the next pause end;
+  - the panel card's line, Resume, and its disabled state while sent;
+  - the planner: the card's line leaves by itself at the pause end (checked to fail without the re-render); Resume takes it off at once;
   - the drawer's line and Resume;
-  - the Next-up card's Stop toast and Resume now; a refused Stop gives no "paused" toast.
+  - `useResumeTaskMutation`: optimistic, rolled back on failure; the Stop answer's extra field kept out of the schedule cache; a refused Stop refetches;
+  - the Next-up card: the toast only when the server paused, with the end; none when it paused nothing; a refused Stop shows the plain message and refetches;
+  - the toast holds while its button is hovered or focused.
