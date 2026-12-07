@@ -33,8 +33,12 @@ export function isDueForRetry(entry: Pick<PendingGoogleDelete, 'attempts' | 'las
   return entry.lastAttemptAt.getTime() <= backoff.now.getTime() - wait;
 }
 
-/** isDueForRetry as a Prisma filter: one branch per back-off level, the last one for all beyond. */
+/**
+ * isDueForRetry as a Prisma filter: one branch per back-off level, the last one for all beyond. No
+ * levels at all is no back-off: every entry is due, as isDueForRetry says.
+ */
 function dueFilter(backoff: RetryBackoff) {
+  if (backoff.waitMs.length === 0) return {};
   const last = backoff.waitMs.length - 1;
   const since = (wait: number) => ({ lte: new Date(backoff.now.getTime() - wait) });
   return {

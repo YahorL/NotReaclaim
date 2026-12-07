@@ -132,7 +132,11 @@ export function fakeSettingsRepo(seed: Settings | null = null) {
   };
 }
 
-export function fakeScheduledBlockRepo(seed: ScheduledBlock[] = []) {
+/**
+ * Every update stamps `updatedAt` with `clock`, like Prisma's @updatedAt — by default the wall
+ * clock, as Prisma does (not the app's injected clock: its reads are counted by some tests).
+ */
+export function fakeScheduledBlockRepo(seed: ScheduledBlock[] = [], clock: () => number = () => Date.now()) {
   let rows = [...seed];
   return {
     async listByUserInRange(userId: string, start: Date, end: Date): Promise<ScheduledBlock[]> {
@@ -152,7 +156,7 @@ export function fakeScheduledBlockRepo(seed: ScheduledBlock[] = []) {
     async update(userId: string, id: string, data: UpdateScheduledBlockInput): Promise<ScheduledBlock> {
       const row = rows.find((b) => b.id === id && b.userId === userId);
       if (!row) throw new NotFoundError(`ScheduledBlock ${id}`);
-      Object.assign(row, data); return row;
+      Object.assign(row, data, { updatedAt: new Date(clock()) }); return row;
     },
     async delete(userId: string, id: string): Promise<void> {
       const before = rows.length;

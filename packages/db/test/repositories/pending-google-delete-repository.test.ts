@@ -100,7 +100,11 @@ describe('PendingGoogleDeleteRepository', () => {
     expect(all.filter((r) => isDueForRetry(r, backoff)).map((r) => r.googleEventId)).toEqual(due);
     // The two oldest entries wait: a limit of 1 still gets a due one.
     expect((await repo.listToTry(u.id, 1, backoff)).map((r) => r.googleEventId)).toEqual(['fresh']);
-    // Without a back-off: every entry, as before.
+    // Without a back-off: every entry, as before — and an empty wait list is no back-off either,
+    // in the query as in isDueForRetry.
     expect(all).toHaveLength(seed.length);
+    const none = { now: backoff.now, waitMs: [] };
+    expect(await repo.listToTry(u.id, 10, none)).toEqual(all);
+    expect(all.every((r) => isDueForRetry(r, none))).toBe(true);
   });
 });

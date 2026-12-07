@@ -258,7 +258,9 @@ describe('update_task and complete_task', () => {
     const out = await completeTaskTool(toolContext(viaTool), { taskId: 't1' });
 
     expect(await stored(viaTool, 't1')).toEqual(await stored(viaRoute, 't1'));
-    expect(await viaTool.scheduledBlocks.findById('u1', 'running')).toEqual(await viaRoute.scheduledBlocks.findById('u1', 'running'));
+    // updatedAt is the wall-clock moment of each write (as Prisma stamps it): compared apart.
+    const withoutStamp = (b: ScheduledBlock | null) => ({ ...b!, updatedAt: null });
+    expect(withoutStamp(await viaTool.scheduledBlocks.findById('u1', 'running'))).toEqual(withoutStamp(await viaRoute.scheduledBlocks.findById('u1', 'running')));
     expect(viaTool.emitted).toEqual(viaRoute.emitted);
     expect(viaTool.reconcileCalls).toHaveLength(1);
     expect(out.task).toMatchObject({ id: 't1', status: 'completed' });
