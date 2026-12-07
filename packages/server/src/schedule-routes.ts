@@ -24,6 +24,9 @@ export const NOT_HERE_MAX_PER_USER = 200;
 export const RUNNING_DELETE_MESSAGE =
   'This block is running: it cannot be deleted. Use Stop to end it (the time worked is kept); once it has ended you can remove it from the record.';
 
+/** Why Start on a block that has already ended is refused (400, like the other refusals here). */
+export const ENDED_START_MESSAGE = 'This block has already ended.';
+
 /**
  * Every block write below runs its read-modify-write under `deps.withUserLock` (POST and PATCH
  * in services/blocks.ts), the same per-user lock a replan holds around its compute + apply
@@ -134,9 +137,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
    * (exactStartMs) and every running block begun before that ends exactly there; one begun within
    * the current second is still left whole. Manual tracking: only the block itself is written. In
    * both modes the block is never moved back over a block that has just ended and counts (see
-   * recentEnds; a block deleted here is running, never among them). A block that has already ended
-   * gets only its own write (automatic: times kept; manual: as above) and no other block is touched.
-   * 404 for an unknown block, 400 for a non-task one (nothing written).
+   * recentEnds; a block deleted here is running, never among them). 404 for an unknown block, 400
+   * for a non-task one or one that has already ended (ENDED_START_MESSAGE; nothing written).
    */
   app.post('/schedule/:id/start', guard, async (request, reply) => {
     const now = deps.now();
@@ -152,6 +154,10 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       const row = await deps.repos.scheduledBlocks.findById(userId, id);
       if (!row) throw new NotFoundError(`ScheduledBlock ${id} not found`);
       if (!row.taskId) return null;
+      // A block that has already ENDED (arrival clock) is refused, nothing written (owner decision
+      // 2026-12-06). Only reachable through the API: the web offers Start on coming blocks only.
+      // Before, it ran the hand-over from that block's past start and cut blocks still running.
+      if (row.endsAt.getTime() <= now) throw new BadRequestError(ENDED_START_MESSAGE);
       const automatic = (await deps.repos.settings.getByUserId(userId))?.requireStartToTrack === false;
       // Ends of the other task blocks that ended in the last 7.5 minutes and count as spent (every
       // one in automatic tracking, the Started ones in manual): Start never moves this block back
@@ -164,14 +170,10 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       // exactly as it is (a second press changes nothing). Manual tracking keeps pulling the start
       // to round15(now): un-started time never counted there.
       const alreadyStarted = automatic && row.startedAt != null && row.endsAt.getTime() > now;
-      // A block that has already ENDED (reachable only through the API: the web offers Start on a
-      // running or coming block) ends nothing else, in both modes (2026-12-05): there is no
-      // hand-over, and ending the running blocks at its past start cut work still going on.
-      const ended = row.endsAt.getTime() <= now;
       let patch: UpdateScheduledBlockInput = alreadyStarted
         ? { pinned: true }
         : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, undefined, automatic);
-      if (!automatic && !ended) {
+      if (!automatic) {
         // Manual tracking (decision 2026-11-30): a Started block still running ends at the hand-over
         // (no 15-minute Stop-floor overlap); begun under 7.5 minutes ago it is removed, as in
         // automatic tracking. Un-started blocks never counted and are left to the replan.
@@ -180,7 +182,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
         const ended = await endRunningPieces(app, deps, userId, now, targets, token, started, removedPieces);
         if (ended === 'needs-token') return 'needs-token' as const;
       }
-      if (automatic && !alreadyStarted && !ended) {
+      if (automatic && !alreadyStarted) {
         const targets = await runningTargets(deps, userId, now, others);
         // Start at the exact minute (owner decision): a hand-placed (or Started) running block that begins at or
         // after the snapped start would be left whole beside the Started block (both counting).

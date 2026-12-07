@@ -66,16 +66,14 @@ Five follow-ups from earlier review ledgers. Each was checked in the code first 
 
 ## 5. `POST /schedule/:id/start` on a block that has already ended
 
-**Was it real?** Yes. It is reachable only through the API: the web offers Start only on a running or coming block, and there is no MCP Start tool. The started-tiles spec already said such a Start "keeps its times and ends nothing else", but the hand-over still ran from the ended block's past start:
+**Was it real?** Yes. It is reachable only through the API: the web offers Start only on blocks still to come, and there is no MCP Start tool. The started-tiles spec already said such a Start "keeps its times and ends nothing else", but the hand-over still ran from the ended block's past start:
 
 - automatic tracking: running auto pieces were ended at round15(now), and a Started block begun before it was cut at its start;
 - manual tracking: such a Started block was cut too.
 
-**What changed.** For a block with `endsAt <= now` on the arrival clock the hand-over is skipped in both modes: no other block is touched (`schedule-routes.ts`). The block's own write is unchanged. Automatic tracking stamps and pins it with its times kept; the route answers 200 as the spec says, so the existing test of that behaviour stands.
+**What changed (owner decision 2026-12-06).** Start on a block with `endsAt <= now` on the arrival clock is refused: 400 `bad_request`, "This block has already ended.", and nothing is written, announced or re-planned (`schedule-routes.ts`, `ENDED_START_MESSAGE`). The route's comparable refusals (deleting a running Started block, unpinning a Started block) answer 400, so this does too. This replaces the first fix of this branch, which kept the ended block's times and only skipped the hand-over. The started-tiles spec and the tests that pinned the old 200 were changed with it.
 
-**Owner questions.**
-- **409 instead?** The route could refuse ("this block has already ended"). That would change the spec and the existing test.
-- **Manual tracking, off the quarter grid.** Manual tracking still pulls the start to round15(now) when that lies before the end, as for any Start there (un-started time never counted). So an ended block 08:00–09:05 Started at 09:06 becomes 09:00–09:05 and counts 5 minutes; on the grid its times are kept. Left as it was on purpose: changing what manual tracking counts was not this ticket.
+No web path sends it: the web Starts only `nextBlock` or `startNext`, both of which begin after now on the client's clock (`web/src/app/shell/currentOrNext.ts`).
 
 ## Commits
 

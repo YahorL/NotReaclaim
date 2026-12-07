@@ -242,23 +242,31 @@ describe('GET /schedule manual-mode sweep: order', () => {
 });
 
 describe('POST /schedule/:id/start and /stop: time snapping', () => {
-  it('Start on a block that ends at or before round15(now) keeps its start, but still stamps startedAt and pins', async () => {
+  it('Start on a block that has ended (endsAt <= now, here at and before now) is refused with 400, nothing written (owner decision 2026-12-06)', async () => {
     const h = harness({
       settings: settings(),
       blocks: [
         block({ id: 'past', startsAt: T('2026-01-04T23:00:00.000Z'), endsAt: T('2026-01-04T23:30:00.000Z') }),
-        block({ id: 'edge', startsAt: T('2026-01-04T23:30:00.000Z'), endsAt: T('2026-01-05T00:00:00.000Z') }), // endsAt === round15(now)
+        block({ id: 'edge', startsAt: T('2026-01-04T23:30:00.000Z'), endsAt: T('2026-01-05T00:00:00.000Z') }), // endsAt === now
       ],
     });
-    const past = await h.send('POST', '/schedule/past/start');
-    expect(past.statusCode).toBe(200);
-    expect(past.json()).toMatchObject({
-      startsAt: '2026-01-04T23:00:00.000Z', endsAt: '2026-01-04T23:30:00.000Z', startedAt: '2026-01-05T00:00:00.000Z', pinned: true,
+    for (const id of ['past', 'edge']) {
+      const res = await h.send('POST', `/schedule/${id}/start`);
+      expect(res.statusCode, id).toBe(400);
+      expect(res.json(), id).toEqual({ code: 'bad_request', message: 'This block has already ended.' });
+    }
+  });
+
+  it('manual tracking: Start on a running block that ends at or before round15(now) keeps its start, but still stamps startedAt and pins', async () => {
+    const now = T('2026-01-04T23:56:00.000Z').getTime(); // round15 = 00:00
+    const h = harness({
+      settings: settings({ requireStartToTrack: true }), now: () => now,
+      blocks: [block({ id: 'edge', startsAt: T('2026-01-04T23:30:00.000Z'), endsAt: T('2026-01-05T00:00:00.000Z') })], // endsAt === round15(now)
     });
     const edge = await h.send('POST', '/schedule/edge/start');
     expect(edge.statusCode).toBe(200);
     expect(edge.json()).toMatchObject({
-      startsAt: '2026-01-04T23:30:00.000Z', endsAt: '2026-01-05T00:00:00.000Z', startedAt: '2026-01-05T00:00:00.000Z', pinned: true,
+      startsAt: '2026-01-04T23:30:00.000Z', endsAt: '2026-01-05T00:00:00.000Z', startedAt: '2026-01-04T23:56:00.000Z', pinned: true,
     });
   });
 

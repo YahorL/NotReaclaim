@@ -4,6 +4,7 @@ import { GoogleApiError } from '@notreclaim/google';
 import { computeDesiredSchedule, computeSpentMs, planLocally } from '@notreclaim/core';
 import { makeReplan } from '../src/replan-router.js';
 import { withBlockEndWake } from '../src/block-end-wake.js';
+import { ENDED_START_MESSAGE } from '../src/schedule-routes.js';
 import { buildTestApp, tokenFor } from './fakes.js';
 
 function block(over: Partial<ScheduledBlock> = {}): ScheduledBlock {
@@ -422,32 +423,43 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
     expect(res.json()).toMatchObject({ startsAt: '2026-01-05T09:30:00.000Z', endsAt: '2026-01-05T10:30:00.000Z' });
   });
 
-  describe('Start on a block that has already ENDED (API only; the web never offers it): ends nothing else (2026-12-05)', () => {
+  describe('Start on a block that has already ENDED (API only; the web never offers it): refused, nothing written (owner decision 2026-12-06)', () => {
     // At 09:30: E 08:00–09:00 has ended. Running: an auto piece A of another task (09:00–10:00), a
     // Started block S (09:10–10:10), a Started block P begun before E (07:50–10:00) and an auto
-    // piece X1 of E's own task (09:15–10:15).
+    // piece X1 of E's own task (09:15–10:15). Before 2026-12-05 the hand-over cut A, X1 and P.
     const running = () => [
       block({ id: 'a', taskId: 'tA', engineKey: 'task:tA:0', startsAt: iso('09:00'), endsAt: iso('10:00'), googleEventId: 'g-a', googleCalendarId: 'cal-auto' }),
       block({ id: 'p', taskId: 'tP', engineKey: null, pinned: true, startedAt: iso('07:50'), startsAt: iso('07:50'), endsAt: iso('10:00') }),
       block({ id: 's', taskId: 'tS', engineKey: null, pinned: true, startedAt: iso('09:10'), startsAt: iso('09:10'), endsAt: iso('10:10'), googleEventId: 'g-s', googleCalendarId: 'cal-auto' }),
       block({ id: 'x1', taskId: 'tE', engineKey: 'task:tE:1', startsAt: iso('09:15'), endsAt: iso('10:15') }),
     ];
-    const ended = () => block({ id: 'e', taskId: 'tE', engineKey: 'task:tE:0', startsAt: iso('08:00'), endsAt: iso('09:00') });
+    const ended = (over: Partial<ScheduledBlock> = {}) => block({ id: 'e', taskId: 'tE', engineKey: 'task:tE:0', startsAt: iso('08:00'), endsAt: iso('09:00'), ...over });
 
-    it.each([false, true])('manual tracking %s: E is stamped and pinned (its on-grid times kept); every running block is left exactly as it was', async (manual) => {
+    it.each([false, true])('manual tracking %s: 400 "This block has already ended."; no row written, nothing announced or re-planned', async (manual) => {
       const blocks = [ended(), ...running()];
-      const before = running();
-      const { res, row, deleted } = await start({ now: '09:30', id: 'e', manual, blocks });
-      expect(res.statusCode).toBe(200);
-      expect(res.json()).toMatchObject({ id: 'e', startsAt: '2026-01-05T08:00:00.000Z', endsAt: '2026-01-05T09:00:00.000Z', pinned: true });
-      for (const b of before) expect(await row(b.id), b.id).toMatchObject({ startsAt: b.startsAt, endsAt: b.endsAt, pinned: b.pinned, startedAt: b.startedAt });
+      const before = [ended(), ...running()];
+      const { res, row, deleted, ctx } = await start({ now: '09:30', id: 'e', manual, blocks });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ code: 'bad_request', message: ENDED_START_MESSAGE });
+      expect(ENDED_START_MESSAGE).toBe('This block has already ended.');
+      for (const b of before) expect(await row(b.id), b.id).toEqual(b);
       expect(deleted).toEqual([]);
+      expect(ctx.emitted).toEqual([]);
+      expect(ctx.reconcileCalls).toHaveLength(0);
     });
 
-    it('ended at exactly the arrival instant counts as ended', async () => {
-      const { res, row } = await start({ now: '09:00', id: 'e', blocks: [ended(), block({ id: 'a', taskId: 'tA', engineKey: 'task:tA:0', startsAt: iso('08:30'), endsAt: iso('10:00') })] });
-      expect(res.json()).toMatchObject({ startsAt: '2026-01-05T08:00:00.000Z', endsAt: '2026-01-05T09:00:00.000Z' });
-      expect(await row('a')).toMatchObject({ startsAt: iso('08:30'), endsAt: iso('10:00'), pinned: false });
+    it('a Started block that has ended is refused too', async () => {
+      const { res, row } = await start({ now: '09:30', id: 'e', blocks: [ended({ pinned: true, startedAt: iso('08:00') })] });
+      expect(res.statusCode).toBe(400);
+      expect(await row('e')).toMatchObject({ startedAt: iso('08:00'), endsAt: iso('09:00') });
+    });
+
+    it('ended at exactly the arrival instant counts as ended; 1 ms before its end it is still started', async () => {
+      const blocks = () => [ended(), block({ id: 'a', taskId: 'tA', engineKey: 'task:tA:0', startsAt: iso('08:30'), endsAt: iso('10:00') })];
+      expect((await start({ now: '09:00', id: 'e', blocks: blocks() })).res.statusCode).toBe(400);
+      const { res } = await start({ now: '09:00', ms: -1, id: 'e', blocks: blocks() });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ id: 'e', pinned: true });
     });
   });
 
@@ -594,10 +606,11 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
       expect(await row('h')).toMatchObject({ endsAt: iso('09:15') });
     });
 
-    it('fallback: a begun Y that has already ended keeps its times (automatic, since 2026-11-30), and H is left whole', async () => {
-      // Y 08:00–09:16, Start at 09:17 (outside the web: it has ended) → kept (was round15: 09:15–09:16, dropping 75 minutes).
+    it('a begun Y that has already ended is refused (owner decision 2026-12-06): Y and H are left as they are', async () => {
+      // Y 08:00–09:16, Start at 09:17 (outside the web: it has ended).
       const { res, row } = await start({ now: '09:17', id: 'y', blocks: [h(), y({ startsAt: iso('08:00'), endsAt: iso('09:16') })] });
-      expect(res.json()).toMatchObject({ startsAt: '2026-01-05T08:00:00.000Z', endsAt: '2026-01-05T09:16:00.000Z' });
+      expect(res.statusCode).toBe(400);
+      expect(await row('y')).toMatchObject({ startsAt: iso('08:00'), endsAt: iso('09:16'), pinned: false, startedAt: null });
       expect(await row('h')).toMatchObject({ startsAt: iso('09:15'), endsAt: iso('10:15') });
     });
 
