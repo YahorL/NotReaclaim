@@ -167,6 +167,27 @@ describe('Stop says whether it paused the task (taskPausedUntil), and pauses onl
     expect(await s.pausedUntil('tX')).toBeNull();
   });
 
+  it('the rest placed by hand beyond the horizon (planning ignores it) does not cancel the pause, nor clear an earlier one', async () => {
+    const far = block('p', 'tX', '11:00', '11:45', { pinned: true, engineKey: null, startsAt: new Date('2026-01-15T11:00:00.000Z'), endsAt: new Date('2026-01-15T11:45:00.000Z') });
+    const s = await session({
+      blocks: [started('b1', 'tX', '09:00', '10:00'), far], tasks: [task('tX', { pausedUntil: iso('09:40') })],
+    }); // horizon 7 days: it ends on 12 Jan
+    expect((await s.send('POST', '/schedule/b1/stop', '09:15')).json()).toMatchObject({ taskPausedUntil: '2026-01-05T09:45:00.000Z' });
+    expect(await s.pausedUntil('tX')).toEqual(iso('09:45'));
+    await planLocally(s.ctx.deps.repos, s.ctx.scheduledBlocks, 'u1', iso('09:15').getTime());
+    const placed = (await s.rows()).filter((r) => r.id !== 'b1' && r.id !== 'p');
+    expect(placed.length).toBeGreaterThan(0);
+    expect(placed.every((r) => r.startsAt >= iso('09:45'))).toBe(true);
+  });
+
+  it('another task\'s part placed by hand ahead does not cancel the pause', async () => {
+    const s = await session({
+      blocks: [started('b1', 'tX', '09:00', '10:00'), block('y', 'tY', '11:00', '11:45', { pinned: true, engineKey: null })],
+      tasks: [task('tX'), task('tY')],
+    });
+    expect((await s.send('POST', '/schedule/b1/stop', '09:15')).json()).toMatchObject({ taskPausedUntil: '2026-01-05T09:45:00.000Z' });
+  });
+
   it.each(['completed', 'backlog', 'archived'] as const)('a task already %s (Complete raced the Stop) is not paused', async (status) => {
     const s = await session({ blocks: [started('b1', 'tX', '09:00', '10:00')], tasks: [task('tX', { status })] });
     const res = await s.send('POST', '/schedule/b1/stop', '09:15');

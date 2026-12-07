@@ -62,6 +62,26 @@ export function isFrozenTaskRow(
 }
 
 /**
+ * Whether a TASK row covers its task's time as planning counts it (assemble's coverage: the
+ * engine then places that much less of the task). It has not ended, and
+ * - it starts before the horizon end and is pinned, Started, or frozen (automatic tracking: a
+ *   piece running by itself), its full length counting while it runs; or
+ * - it starts at or after the horizon end and is Started (a Started block dragged further out).
+ *   A merely pinned row out there is not read by planning, so it covers nothing.
+ * Shared by assemble and Stop's pause decision (block-timer.ts stopPauseFor), so they cannot drift.
+ */
+export function coversTaskTime(
+  b: Pick<ScheduledBlock, 'taskId' | 'pinned' | 'startedAt' | 'startsAt' | 'endsAt'>,
+  now: number,
+  mode: TrackingMode,
+  horizonEndMs: number,
+): boolean {
+  if (b.taskId == null || b.endsAt.getTime() <= now) return false;
+  if (b.startsAt.getTime() >= horizonEndMs) return b.startedAt != null;
+  return isPinnedRow(b) || isFrozenTaskRow(b, now, mode);
+}
+
+/**
  * Manual mode: an un-started task block that has ended never counts as spent, so it is discarded
  * — unless it ended at or before `requireStartSince` (history kept from automatic tracking,
  * pinned or not). Null `requireStartSince`: everything un-started and ended goes, as before.

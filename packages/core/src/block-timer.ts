@@ -1,5 +1,5 @@
 import type { ScheduledBlock } from '@notreclaim/db';
-import { computeSpentMs, isFrozenTaskRow, isPinnedRow } from './spent.js';
+import { computeSpentMs, coversTaskTime } from './spent.js';
 import { QUARTER_HOUR_MS, round15 } from './time-windows.js';
 
 export interface StartBlockPatch {
@@ -113,8 +113,9 @@ export const STOP_PAUSE_LEAD_MS = 5 * MINUTE_MS;
  * - `toPlanMs`: what planning would still place once the block ends at `newEndMs`, counted as
  *   assemble does: the duration, minus spent by the task view's rule in this mode (computeSpentMs
  *   over its other finished blocks), minus the stopped block at its new length (spent, or pinned
- *   coverage while its floor end is still ahead), minus the full length of its other pinned,
- *   Started or frozen parts that have not ended (coverage, placed by the user or running).
+ *   coverage while its floor end is still ahead), minus the full length of its other parts that
+ *   cover time as planning counts them (spent.ts coversTaskTime: pinned, Started or running, not
+ *   ended; beyond the horizon only Started ones).
  */
 export function stopPauseFor(input: {
   task: { id: string; durationMs: number; status: string };
@@ -123,11 +124,13 @@ export function stopPauseFor(input: {
   blocks: readonly ScheduledBlock[];
   requireStartToTrack: boolean;
   now: number;
+  /** The planning horizon's end (horizonEndMs): beyond it only a Started part covers time. */
+  horizonEndMs: number;
 }): { untilMs: number | null; toPlanMs: number } {
   const { task, stopped, newEndMs, requireStartToTrack, now } = input;
   const others = input.blocks.filter((b) => b.taskId === task.id && b.id !== stopped.id);
   const coveredAheadMs = others
-    .filter((b) => b.endsAt.getTime() > now && (isPinnedRow(b) || isFrozenTaskRow(b, now, { requireStartToTrack })))
+    .filter((b) => coversTaskTime(b, now, { requireStartToTrack }, input.horizonEndMs))
     .reduce((sum, b) => sum + (b.endsAt.getTime() - b.startsAt.getTime()), 0);
   const toPlanMs = task.durationMs
     - computeSpentMs(task.id, others, requireStartToTrack, now)

@@ -124,6 +124,7 @@ function world(tasks: Task[], over: Partial<Settings> = {}) {
     const t = taskOf(r.taskId!);
     const { untilMs, toPlanMs } = stopPauseFor({
       task: t, stopped: r, newEndMs: end, blocks: store.rows(), requireStartToTrack: settings.requireStartToTrack, now,
+      horizonEndMs: horizonEndMs(now, settings.horizonDays),
     });
     Object.assign(r, { endsAt: new Date(end), pinned: true });
     if (untilMs != null) t.pausedUntil = new Date(untilMs);
@@ -174,7 +175,7 @@ describe('stopPauseFor: whether a Stop pauses its task (2026-12-06/07: the 5-min
     const newEndMs = stopBlockEndMs(o.stopped.startsAt.getTime(), o.stopped.endsAt.getTime(), now);
     return stopPauseFor({
       task: { id: 'X', durationMs: (o.durationH ?? 1) * H, status: o.status ?? 'pending' }, stopped: o.stopped, newEndMs,
-      blocks: o.blocks, requireStartToTrack: o.manual ?? false, now,
+      blocks: o.blocks, requireStartToTrack: o.manual ?? false, now, horizonEndMs: horizonEndMs(now, 7),
     });
   };
 
@@ -227,6 +228,30 @@ describe('stopPauseFor: whether a Stop pauses its task (2026-12-06/07: the 5-min
     // An auto-planned (un-pinned) piece ahead is not the user's: it is re-planned, so it waits.
     const autoAhead = makeBlock({ id: 'p', taskId: 'X', startsAt: new Date(at('11:00')), endsAt: new Date(at('11:45')) });
     expect(decide({ blocks: [b, autoAhead], stopped: b, press: '09:15' })).toEqual({ untilMs: at('09:45'), toPlanMs: 45 * M });
+  });
+
+  it('a part placed by hand beyond the horizon covers nothing (planning ignores it), unless it is Started', () => {
+    const b = row('b', '09:00', '10:00');
+    const far = (startedAt: Date | null) => makeBlock({
+      id: 'p', taskId: 'X', startsAt: new Date(at('11:00', '2026-01-15')), endsAt: new Date(at('11:45', '2026-01-15')), pinned: true, startedAt,
+    });
+    expect(decide({ blocks: [b, far(null)], stopped: b, press: '09:15' })).toEqual({ untilMs: at('09:45'), toPlanMs: 45 * M });
+    expect(decide({ blocks: [b, far(new Date(at('09:00')))], stopped: b, press: '09:15' })).toEqual({ untilMs: null, toPlanMs: 0 });
+  });
+
+  it('two parts of the task running at once: the other running part covers its length in automatic tracking (it counts by itself), not in manual', () => {
+    const b = row('b', '09:00', '10:00');
+    const running = makeBlock({ id: 'f', taskId: 'X', startsAt: new Date(at('09:00')), endsAt: new Date(at('10:15')) }); // auto-planned, never Started
+    // 90 min − 15 (stopped at 09:15) − 75 (the other running part) = nothing to plan.
+    expect(decide({ durationH: 1.5, blocks: [b, running], stopped: b, press: '09:15' })).toEqual({ untilMs: null, toPlanMs: 0 });
+    expect(decide({ durationH: 1.5, blocks: [b, running], stopped: b, press: '09:15', manual: true })).toEqual({ untilMs: at('09:45'), toPlanMs: 75 * M });
+  });
+
+  it('another task\'s parts placed by hand or Started ahead do not cancel the pause', () => {
+    const b = row('b', '09:00', '10:00');
+    const otherPinned = makeBlock({ id: 'y1', taskId: 'Y', startsAt: new Date(at('11:00')), endsAt: new Date(at('11:45')), pinned: true });
+    const otherStarted = makeBlock({ id: 'y2', taskId: 'Y', startsAt: new Date(at('09:00')), endsAt: new Date(at('10:00')), pinned: true, startedAt: new Date(at('09:00')) });
+    expect(decide({ blocks: [b, otherPinned, otherStarted], stopped: b, press: '09:15' })).toEqual({ untilMs: at('09:45'), toPlanMs: 45 * M });
   });
 
   it.each(['completed', 'backlog', 'archived'] as const)('a task already %s (Complete, then Stop) is never paused', (status) => {

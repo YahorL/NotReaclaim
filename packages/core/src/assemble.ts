@@ -22,7 +22,7 @@ import { toFixedEvent, toFlexibleTask, toScheduledBlock } from '@notreclaim/db/m
 import { atMinuteOfDay, expandWorkingWindows, horizonEndMs, isValidTimezone, type WorkingHourEntry } from './time-windows.js';
 import { currentWeekStart, edgeTierEnd, expandHabit, horizonEdgeDay, withoutEdgeDay } from './habit-expansion.js';
 import { SettingsRequiredError } from './errors.js';
-import { computeSpentMs, isFrozenTaskRow, isPinnedRow } from './spent.js';
+import { computeSpentMs, coversTaskTime, isFrozenTaskRow, isPinnedRow } from './spent.js';
 import { isHeldRow } from './hold.js';
 
 /** The repository surface the scheduling layer reads from (DI seam). */
@@ -228,16 +228,14 @@ export async function assembleScheduleInput(
   // Pinned-block coverage (running frozen pieces included) reduces the work the engine must
   // (re)place. A frozen piece's full length counts while it runs and its finished length counts
   // as spent once it ends (`end > now` vs `end <= now`), so it is never counted twice.
-  const taskCoverageMs = new Map<string, number>();
-  for (const b of pinnedBlocks) {
-    if (b.sourceType === 'task') {
-      taskCoverageMs.set(b.sourceId, (taskCoverageMs.get(b.sourceId) ?? 0) + (b.end - b.start));
-    }
-  }
   // A Started row beyond the horizon covers its length like a pinned block inside it (a Started
-  // row counts as pinned whatever its flag: isPinnedRow, decision 2026-11-30).
-  for (const b of startedBeyond) {
-    if (isPinnedRow(b)) taskCoverageMs.set(b.taskId!, (taskCoverageMs.get(b.taskId!) ?? 0) + (b.endsAt.getTime() - b.startsAt.getTime()));
+  // row counts as pinned whatever its flag: isPinnedRow, decision 2026-11-30). One rule for both:
+  // coversTaskTime, which Stop's pause decision shares.
+  const taskCoverageMs = new Map<string, number>();
+  for (const b of [...blocks, ...startedBeyond]) {
+    if (b.taskId != null && coversTaskTime(b, now, settings, horizonEnd.getTime())) {
+      taskCoverageMs.set(b.taskId, (taskCoverageMs.get(b.taskId) ?? 0) + (b.endsAt.getTime() - b.startsAt.getTime()));
+    }
   }
 
   // Stable keys: number a task's remaining pieces after the highest `task:<id>:<i>` key that a
