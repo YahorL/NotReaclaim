@@ -66,7 +66,7 @@ Before this change, Stop ended the block and the replan put the rest of the task
     - the duration;
     - minus spent by the task view's rule (`computeSpentMs` in the current tracking mode over the task's other finished blocks);
     - minus the stopped block at its new length. It always counts: Stop only accepts a block that counts in the current mode. It counts even when its new end is still ahead (the 15-minute floor);
-    - minus the full length of the task's other pinned, Started or (automatic tracking) running parts that have not ended — the parts the user has already placed by hand ahead. So a 1-hour task Started 09:00–10:00 with its rest dragged onto 11:00–11:45, Stopped at 09:15, is not paused: there is nothing to wait for.
+    - minus the full length of the task's other pinned, Started or (automatic tracking) running parts that have not ended — the parts the user has already placed by hand ahead. Beyond the planning horizon only a Started part counts, as in planning: a part merely pinned out there is not read by planning, so it covers nothing (the rest is planned now, so it waits). One predicate decides this for both: core `spent.ts` `coversTaskTime`. So a 1-hour task Started 09:00–10:00 with its rest dragged onto 11:00–11:45, Stopped at 09:15, is not paused: there is nothing to wait for.
   - B and the off-plan rule apply whenever the press would pause; the manual-tracking refusal comes before all of this (nothing is written).
   - Otherwise the task's `pausedUntil` is set to `stopPauseUntilMs(press, newEnd)` = the later of the press and the new end, **rounded up to 5 minutes** (the placement grid), **+ 30 minutes** (`STOP_PAUSE_MS`).
 - **The answer** is the stopped block plus `taskPausedUntil`: the pause this Stop set (ISO), or null when it paused nothing. The web's toast follows it.
@@ -165,6 +165,7 @@ A block the user drags onto the planner inside the pause (POST /schedule: a pinn
 8. **"Start next" right after Stop.** If Start on another task deletes the just-stopped block (begun under 7.5 minutes before), the stopped task stays paused. Its rest still waits for the pause end, or for Start or Resume on it.
 9. **A user without a settings row: two defaults.** The Stop check treats the mode as manual (the web's `trackingModeOf`, and the Start route), while the time-left rule follows the task view (`withSpent`, automatic). Each mirrors the code it must agree with; a user without settings has no planned blocks in practice.
 10. **Stop reads every block of the user** (past and ahead) under the lock, to count spent time and the parts placed by hand ahead. GET /tasks' spent time reads the whole history the same way. A per-task read would need a new repository method (db, the server's repository interface and every fake); left for a separate change.
+11. **Complete and Stop at the same moment.** PATCH /tasks writes the status outside the user lock, so a Stop whose locked section read the task just before a Complete landed can still write a pause onto the now-completed task. Mostly harmless: planning skips the task and the web shows no pause for it. But if the task is reopened before that pause runs out, it waits until then (Resume ends it), and MCP's task view shows the pause until it runs out.
 
 ## 8. Tests
 
