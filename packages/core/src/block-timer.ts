@@ -1,5 +1,5 @@
 import type { ScheduledBlock } from '@notreclaim/db';
-import { computeSpentMs } from './spent.js';
+import { computeSpentMs, isFrozenTaskRow, isPinnedRow } from './spent.js';
 import { QUARTER_HOUR_MS, round15 } from './time-windows.js';
 
 export interface StartBlockPatch {
@@ -98,34 +98,44 @@ export function isStoppable(
   return b.startedAt != null || (!requireStartToTrack && b.startsAt.getTime() <= now);
 }
 
+/** Stop pauses only when pressed MORE than this before the block's planned end (owner decision 2026-12-07). */
+export const STOP_PAUSE_LEAD_MS = 5 * MINUTE_MS;
+
 /**
- * Whether a Stop pauses its task (decisions 2026-12-05 and A/B of 2026-12-06), from the rows as
- * they are before the Stop's write:
- * - `untilMs`: the pause end (stopPauseUntilMs), or null when this Stop pauses nothing —
- *   A: it did not shorten the block (its new end is its planned end, e.g. Stop in the last 7.5
- *      minutes), so there is no freed time to keep the task out of;
- *   B: the task has nothing left to plan after it (`leftMs` <= 0).
- * - `leftMs`: the task's time left once the block ends at `newEndMs`, by the task view's spent
- *   rule in this tracking mode (computeSpentMs): its other finished blocks, plus the stopped block
- *   at its new length when it counts (always in automatic tracking; Started in manual) — even
- *   when that new end is still ahead (the 15-minute floor).
+ * Whether a Stop pauses its task (decisions of 2026-12-05/06/07), from the rows as they are before
+ * the Stop's write. `stopped` must be stoppable in this tracking mode (isStoppable), so it always
+ * counts: every running block does in automatic tracking, and only Started ones run in manual.
+ * - `untilMs`: the pause end (stopPauseUntilMs), or null when this Stop pauses nothing:
+ *   - pressed 5 minutes or less before the block's planned end (STOP_PAUSE_LEAD_MS; strictly more
+ *     pauses, whether or not Stop shortens the block — a 15-minute piece cannot be shortened);
+ *   - the task has left the plan (completed, backlog, archived: a Complete that raced the Stop);
+ *   - B: nothing of the task is left to plan (`toPlanMs` <= 0).
+ * - `toPlanMs`: what planning would still place once the block ends at `newEndMs`, counted as
+ *   assemble does: the duration, minus spent by the task view's rule in this mode (computeSpentMs
+ *   over its other finished blocks), minus the stopped block at its new length (spent, or pinned
+ *   coverage while its floor end is still ahead), minus the full length of its other pinned,
+ *   Started or frozen parts that have not ended (coverage, placed by the user or running).
  */
 export function stopPauseFor(input: {
-  task: { id: string; durationMs: number };
+  task: { id: string; durationMs: number; status: string };
   stopped: ScheduledBlock;
   newEndMs: number;
   blocks: readonly ScheduledBlock[];
   requireStartToTrack: boolean;
   now: number;
-}): { untilMs: number | null; leftMs: number } {
+}): { untilMs: number | null; toPlanMs: number } {
   const { task, stopped, newEndMs, requireStartToTrack, now } = input;
-  const others = input.blocks.filter((b) => b.id !== stopped.id);
-  const counts = !requireStartToTrack || stopped.startedAt != null;
-  const spent = computeSpentMs(task.id, others, requireStartToTrack, now)
-    + (counts ? newEndMs - stopped.startsAt.getTime() : 0);
-  const leftMs = task.durationMs - spent;
-  const shortened = newEndMs < stopped.endsAt.getTime();
-  return { untilMs: shortened && leftMs > 0 ? stopPauseUntilMs(now, newEndMs) : null, leftMs };
+  const others = input.blocks.filter((b) => b.taskId === task.id && b.id !== stopped.id);
+  const coveredAheadMs = others
+    .filter((b) => b.endsAt.getTime() > now && (isPinnedRow(b) || isFrozenTaskRow(b, now, { requireStartToTrack })))
+    .reduce((sum, b) => sum + (b.endsAt.getTime() - b.startsAt.getTime()), 0);
+  const toPlanMs = task.durationMs
+    - computeSpentMs(task.id, others, requireStartToTrack, now)
+    - (newEndMs - stopped.startsAt.getTime())
+    - coveredAheadMs;
+  const inPlan = task.status === 'pending' || task.status === 'scheduled';
+  const early = stopped.endsAt.getTime() - now > STOP_PAUSE_LEAD_MS;
+  return { untilMs: inPlan && early && toPlanMs > 0 ? stopPauseUntilMs(now, newEndMs) : null, toPlanMs };
 }
 
 /**

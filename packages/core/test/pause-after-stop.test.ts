@@ -122,12 +122,12 @@ function world(tasks: Task[], over: Partial<Settings> = {}) {
     expect(isStoppable(r, now, settings.requireStartToTrack)).toBe(true);
     const end = stopBlockEndMs(r.startsAt.getTime(), r.endsAt.getTime(), now);
     const t = taskOf(r.taskId!);
-    const { untilMs, leftMs } = stopPauseFor({
+    const { untilMs, toPlanMs } = stopPauseFor({
       task: t, stopped: r, newEndMs: end, blocks: store.rows(), requireStartToTrack: settings.requireStartToTrack, now,
     });
     Object.assign(r, { endsAt: new Date(end), pinned: true });
     if (untilMs != null) t.pausedUntil = new Date(untilMs);
-    else if (leftMs <= 0) t.pausedUntil = null;
+    else if (toPlanMs <= 0) t.pausedUntil = null;
     return r;
   };
   /** Un-started rows of the task (what the replan places). */
@@ -166,41 +166,72 @@ describe('stopPauseUntilMs and isStoppable', () => {
   });
 });
 
-describe('stopPauseFor: whether a Stop pauses its task (decisions A and B, 2026-12-06)', () => {
+describe('stopPauseFor: whether a Stop pauses its task (2026-12-06/07: the 5-minute rule, B, nothing off the plan)', () => {
   const row = (id: string, s: string, e: string, startedAt: string | null = s) =>
     makeBlock({ id, taskId: 'X', startsAt: new Date(at(s)), endsAt: new Date(at(e)), startedAt: startedAt ? new Date(at(startedAt)) : null, pinned: startedAt != null });
-  const decide = (o: { durationH?: number; blocks: DbScheduledBlock[]; stopped: DbScheduledBlock; press: string; manual?: boolean }) => {
-    const now = at(o.press);
+  const decide = (o: { durationH?: number; blocks: DbScheduledBlock[]; stopped: DbScheduledBlock; press: string | number; manual?: boolean; status?: Task['status'] }) => {
+    const now = typeof o.press === 'number' ? o.press : at(o.press);
     const newEndMs = stopBlockEndMs(o.stopped.startsAt.getTime(), o.stopped.endsAt.getTime(), now);
     return stopPauseFor({
-      task: { id: 'X', durationMs: (o.durationH ?? 1) * H }, stopped: o.stopped, newEndMs,
+      task: { id: 'X', durationMs: (o.durationH ?? 1) * H, status: o.status ?? 'pending' }, stopped: o.stopped, newEndMs,
       blocks: o.blocks, requireStartToTrack: o.manual ?? false, now,
     });
   };
 
-  it('a Stop that shortens the block, with time left, pauses: 30 minutes on', () => {
+  it('a Stop well before the planned end, with time left, pauses: 30 minutes on', () => {
     const b = row('b', '09:00', '10:00');
-    expect(decide({ blocks: [b], stopped: b, press: '09:15' })).toEqual({ untilMs: at('09:45'), leftMs: 45 * M });
+    expect(decide({ blocks: [b], stopped: b, press: '09:15' })).toEqual({ untilMs: at('09:45'), toPlanMs: 45 * M });
   });
 
-  it('A: a Stop that does not shorten the block (snapped end = planned end) pauses nothing', () => {
-    const b = row('b', '09:00', '10:00');
-    expect(decide({ durationH: 2, blocks: [b], stopped: b, press: '09:55' })).toEqual({ untilMs: null, leftMs: 60 * M });
-  });
+  for (const manual of [false, true]) {
+    const mode = manual ? 'manual' : 'automatic';
+    it(`${mode}: Stop pauses when pressed MORE than 5 minutes before the planned end — exactly 5 minutes, or later, does not`, () => {
+      const b = () => row('b', '09:00', '10:00');
+      // 09:54:59 — the end does not move (round15 = 10:00), but it is more than 5 minutes before it.
+      expect(decide({ durationH: 2, blocks: [b()], stopped: b(), press: at('09:55') - 1000, manual }).untilMs).toBe(at('10:30'));
+      expect(decide({ durationH: 2, blocks: [b()], stopped: b(), press: '09:55', manual })).toEqual({ untilMs: null, toPlanMs: 60 * M });
+      expect(decide({ durationH: 2, blocks: [b()], stopped: b(), press: '09:58', manual }).untilMs).toBeNull();
+    });
+
+    it(`${mode}: a 15-minute piece Stopped at 09:02 pauses, though Stop cannot shorten it: until ceil5(09:15) + 30`, () => {
+      const b = row('b', '09:00', '09:15');
+      expect(decide({ blocks: [b], stopped: b, press: '09:02', manual })).toEqual({ untilMs: at('09:45'), toPlanMs: 45 * M });
+    });
+  }
 
   it('B: nothing left after the stop pauses nothing; the stopped block counts at its new end, even one still ahead (15-minute floor)', () => {
     const before = row('a', '08:00', '08:45');
     const b = row('b', '09:00', '10:00');
-    expect(decide({ blocks: [before, b], stopped: b, press: '09:15' })).toEqual({ untilMs: null, leftMs: 0 });
+    expect(decide({ blocks: [before, b], stopped: b, press: '09:15' })).toEqual({ untilMs: null, toPlanMs: 0 });
     // Stop at 09:05: the end stays at 09:15, still ahead — 45 + 15 = the whole hour.
-    expect(decide({ blocks: [before, b], stopped: b, press: '09:05' })).toEqual({ untilMs: null, leftMs: 0 });
+    expect(decide({ blocks: [before, b], stopped: b, press: '09:05' })).toEqual({ untilMs: null, toPlanMs: 0 });
+    // A 15-minute task in one 15-minute piece: Stop early leaves nothing.
+    const only = row('c', '09:00', '09:15');
+    expect(decide({ durationH: 0.25, blocks: [only], stopped: only, press: '09:02' })).toEqual({ untilMs: null, toPlanMs: 0 });
   });
 
   it('B follows the tracking mode\'s spent rule: a finished never-Started block counts in automatic tracking only', () => {
     const before = row('a', '08:00', '08:45', null);
     const b = row('b', '09:00', '10:00');
-    expect(decide({ blocks: [before, b], stopped: b, press: '09:15' })).toEqual({ untilMs: null, leftMs: 0 });
-    expect(decide({ blocks: [before, b], stopped: b, press: '09:15', manual: true })).toEqual({ untilMs: at('09:45'), leftMs: 45 * M });
+    expect(decide({ blocks: [before, b], stopped: b, press: '09:15' })).toEqual({ untilMs: null, toPlanMs: 0 });
+    expect(decide({ blocks: [before, b], stopped: b, press: '09:15', manual: true })).toEqual({ untilMs: at('09:45'), toPlanMs: 45 * M });
+  });
+
+  it('nothing to plan when the rest is already placed by hand ahead (pinned or Started parts), as planning counts them', () => {
+    const b = row('b', '09:00', '10:00');
+    const pinnedAhead = makeBlock({ id: 'p', taskId: 'X', startsAt: new Date(at('11:00')), endsAt: new Date(at('11:45')), pinned: true });
+    expect(decide({ blocks: [b, pinnedAhead], stopped: b, press: '09:15' })).toEqual({ untilMs: null, toPlanMs: 0 });
+    // Only part of the rest placed by hand: the remainder still waits.
+    const shortAhead = makeBlock({ id: 'p', taskId: 'X', startsAt: new Date(at('11:00')), endsAt: new Date(at('11:30')), pinned: true });
+    expect(decide({ blocks: [b, shortAhead], stopped: b, press: '09:15' })).toEqual({ untilMs: at('09:45'), toPlanMs: 15 * M });
+    // An auto-planned (un-pinned) piece ahead is not the user's: it is re-planned, so it waits.
+    const autoAhead = makeBlock({ id: 'p', taskId: 'X', startsAt: new Date(at('11:00')), endsAt: new Date(at('11:45')) });
+    expect(decide({ blocks: [b, autoAhead], stopped: b, press: '09:15' })).toEqual({ untilMs: at('09:45'), toPlanMs: 45 * M });
+  });
+
+  it.each(['completed', 'backlog', 'archived'] as const)('a task already %s (Complete, then Stop) is never paused', (status) => {
+    const b = row('b', '09:00', '10:00');
+    expect(decide({ blocks: [b], stopped: b, press: '09:15', status }).untilMs).toBeNull();
   });
 });
 
@@ -269,6 +300,21 @@ describe('timelines: after Stop the rest of the task waits 30 minutes', () => {
       expect(w.times('X')).toEqual(['09:00–09:15*']); // still held
       await w.replan(at('09:15')); // the block-end wake-up
       expect(w.times('X')).toEqual(['09:00–09:15*', '09:45–10:30']);
+    });
+
+    it(`${mode}: a task planned in 15-minute pieces, Started 09:00 and Stopped 09:02 → the next piece waits until 09:45 (it used to follow at 09:15)`, async () => {
+      const w = world([task('X', 1, { minChunkMs: 15 * M, maxChunkMs: 15 * M })], { requireStartToTrack });
+      await w.replan(at('08:00'));
+      expect(w.times('X')[0]).toBe('09:00–09:15');
+      const r = w.start('X', 0, at('09:00'));
+      await w.replan(at('09:00'));
+      w.stop(r, at('09:02')); // Stop cannot shorten a 15-minute block: it still ends at 09:15
+      expect(r.endsAt.getTime()).toBe(at('09:15'));
+      expect(w.taskOf('X').pausedUntil?.getTime()).toBe(at('09:45'));
+      await w.replan(at('09:02'));
+      await w.replan(at('09:15')); // the block-end wake-up
+      expect(w.minutes('X')).toBe(60);
+      expect(w.planned('X').every((p) => p.startsAt.getTime() >= at('09:45'))).toBe(true);
     });
 
     it(`${mode}: Stopped 09:20 (end snapped back to 09:15) → the pause counts from the press: the rest at 09:50`, async () => {

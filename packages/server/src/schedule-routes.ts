@@ -218,12 +218,13 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
   });
 
   /**
-   * Stop (pause after Stop, decisions 2026-12-05/06): ends a RUNNING task block at round15(now)
+   * Stop (pause after Stop, decisions 2026-12-05/06/07): ends a RUNNING task block at round15(now)
    * (never before start + 15 min, never after its end) and pins it; and the rest of its task waits
    * — the task's `pausedUntil` is set to 30 minutes after the press or the new end, whichever is
    * later (core stopPauseUntilMs), so the replan places nothing of it before then. Other tasks are
-   * not paused. No pause when the Stop did not shorten the block, nor when the task has nothing
-   * left after it (core stopPauseFor); in that last case an earlier pause is cleared too. The
+   * not paused. No pause when pressed 5 minutes or less before the block's planned end, when the
+   * task has left the plan, or when nothing of it is left to plan (core stopPauseFor); in that last
+   * case an earlier pause is cleared too. The
    * answer is the block plus `taskPausedUntil`: the pause THIS Stop set, or null — what the web's
    * "paused" toast follows. All under the lock, from the arrival clock. A block that is not running
    * by the tracking mode's rule (core isStoppable: still to come, already ended, or in manual
@@ -242,19 +243,21 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       // The web's mode rule (trackingModeOf): automatic only when it says so.
       if (!isStoppable(row, now, settings?.requireStartToTrack !== false)) throw new BadRequestError(NOT_RUNNING_STOP_MESSAGE);
       const end = stopBlockEndMs(row.startsAt.getTime(), row.endsAt.getTime(), now);
-      // Decided from the rows as they are before the write, by the task view's spent rule (withSpent).
+      // Decided from the rows as they are before the write: spent by the task view's rule (withSpent)
+      // and the parts placed by hand ahead (coverage, as planning counts it) — every row, past and
+      // ahead (the repository has no per-task read).
       // The block's task always exists (cascade); a missing one only means nothing to pause.
       const task = await deps.repos.tasks.findById(userId, row.taskId);
-      const blocks = await deps.repos.scheduledBlocks.listByUserInRange(userId, new Date(0), new Date(now));
+      const blocks = await deps.repos.scheduledBlocks.listByUserInRange(userId, new Date(0), new Date(8.64e15));
       const decision = task && stopPauseFor({
         task, stopped: row, newEndMs: end, blocks, requireStartToTrack: settings?.requireStartToTrack ?? false, now,
       });
       const stopped = await deps.repos.scheduledBlocks.update(userId, row.id, { endsAt: new Date(end), pinned: true });
       if (!task || !decision) return { stopped, pausedUntil: null };
-      const { untilMs, leftMs } = decision;
+      const { untilMs, toPlanMs } = decision;
       if (untilMs != null) {
         await deps.repos.tasks.update(userId, task.id, { pausedUntil: new Date(untilMs) });
-      } else if (leftMs <= 0 && task.pausedUntil != null) {
+      } else if (toPlanMs <= 0 && task.pausedUntil != null) {
         await deps.repos.tasks.update(userId, task.id, { pausedUntil: null });
       }
       return { stopped, pausedUntil: untilMs == null ? null : new Date(untilMs) };

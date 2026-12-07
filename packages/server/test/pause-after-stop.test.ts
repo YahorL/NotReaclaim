@@ -101,7 +101,7 @@ describe('Stop says whether it paused the task (taskPausedUntil), and pauses onl
 
   for (const manual of [false, true]) {
     const mode = manual ? 'manual' : 'automatic';
-    it(`${mode}, A: Stop that does not shorten the block (the last 7.5 minutes) pauses nothing; the later part stays`, async () => {
+    it(`${mode}: Stop exactly 5 minutes before the planned end (or later) pauses nothing; the later part stays`, async () => {
       const s = await session({
         blocks: [started('b1', 'tX', '09:00', '10:00'), block('b2', 'tX', '11:00', '12:00', { engineKey: 'task:tX:1' })],
         tasks: [task('tX', { durationMs: 2 * 3_600_000 })], manual,
@@ -110,6 +110,26 @@ describe('Stop says whether it paused the task (taskPausedUntil), and pauses onl
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({ endsAt: '2026-01-05T10:00:00.000Z', pinned: true, taskPausedUntil: null });
       expect(await s.pausedUntil('tX')).toBeNull();
+    });
+
+    it(`${mode}: Stop more than 5 minutes before the planned end pauses, though the end does not move`, async () => {
+      const s = await session({ blocks: [started('b1', 'tX', '09:00', '10:00')], tasks: [task('tX', { durationMs: 2 * 3_600_000 })], manual });
+      const res = await s.send('POST', '/schedule/b1/stop', '09:54:59');
+      expect(res.json()).toMatchObject({ endsAt: '2026-01-05T10:00:00.000Z', taskPausedUntil: '2026-01-05T10:30:00.000Z' });
+      expect(await s.pausedUntil('tX')).toEqual(iso('10:30'));
+    });
+
+    it(`${mode}: a 15-minute piece Started 09:00 and Stopped 09:02 pauses the task until 09:45; the replan puts the next piece there`, async () => {
+      const s = await session({
+        blocks: [started('b1', 'tX', '09:00', '09:15')],
+        tasks: [task('tX', { minChunkMs: 900_000, maxChunkMs: 900_000 })], manual,
+      });
+      const res = await s.send('POST', '/schedule/b1/stop', '09:02');
+      expect(res.json()).toMatchObject({ endsAt: '2026-01-05T09:15:00.000Z', taskPausedUntil: '2026-01-05T09:45:00.000Z' });
+      await planLocally(s.ctx.deps.repos, s.ctx.scheduledBlocks, 'u1', iso('09:15').getTime());
+      const rest = (await s.rows()).filter((r) => r.id !== 'b1');
+      expect(rest.length).toBeGreaterThan(0);
+      expect(rest.every((r) => r.startsAt >= iso('09:45'))).toBe(true);
     });
 
     it(`${mode}, B: Stop that leaves the task nothing to plan pauses nothing (the stopped block counted at its new end)`, async () => {
@@ -139,7 +159,29 @@ describe('Stop says whether it paused the task (taskPausedUntil), and pauses onl
     expect((await manual.send('POST', '/schedule/b1/stop', '09:15')).json()).toMatchObject({ taskPausedUntil: '2026-01-05T09:45:00.000Z' });
   });
 
-  it('A with time left keeps an earlier pause as it is', async () => {
+  it('B: the rest already placed by hand ahead (pinned) leaves nothing to plan: no pause, no wait for nothing', async () => {
+    const s = await session({
+      blocks: [started('b1', 'tX', '09:00', '10:00'), block('p', 'tX', '11:00', '11:45', { pinned: true, engineKey: null })], tasks: [task('tX')],
+    });
+    expect((await s.send('POST', '/schedule/b1/stop', '09:15')).json()).toMatchObject({ taskPausedUntil: null });
+    expect(await s.pausedUntil('tX')).toBeNull();
+  });
+
+  it.each(['completed', 'backlog', 'archived'] as const)('a task already %s (Complete raced the Stop) is not paused', async (status) => {
+    const s = await session({ blocks: [started('b1', 'tX', '09:00', '10:00')], tasks: [task('tX', { status })] });
+    const res = await s.send('POST', '/schedule/b1/stop', '09:15');
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ taskPausedUntil: null });
+    expect(await s.pausedUntil('tX')).toBeNull();
+  });
+
+  it('the manual-tracking refusal comes first: a never-Started piece pressed early is refused, not paused', async () => {
+    const s = await session({ blocks: [block('b1', 'tX', '09:00', '09:15')], tasks: [task('tX')], manual: true });
+    expect((await s.send('POST', '/schedule/b1/stop', '09:02')).statusCode).toBe(400);
+    expect(await s.pausedUntil('tX')).toBeNull();
+  });
+
+  it('Stop in the last 5 minutes with time left keeps an earlier pause as it is', async () => {
     const s = await session({
       blocks: [started('b1', 'tX', '09:00', '10:00')], tasks: [task('tX', { durationMs: 2 * 3_600_000, pausedUntil: iso('10:05') })],
     });
