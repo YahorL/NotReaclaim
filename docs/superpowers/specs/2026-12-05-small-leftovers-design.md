@@ -53,10 +53,10 @@ Five follow-ups from earlier review ledgers. Each was checked in the code first 
 
 **What changed.** A marker now stops counting once a row of the task is created **or changed** at or after it: `max(createdAt, updatedAt)` in `assemble.ts` `notHereBudgetMs`.
 
-- Any write after the × is conservative. A write that did not re-place the hour (a Google id stored, a drift pull) when the hour found no room only makes that hour wait for the hold to end, like the existing "placed only in part" residual.
+- **Known limit, accepted by the owner (2026-12-06):** any later write to one of the task's rows retires the marker, not only the write that re-placed the hour (a Google id stored, a drift pull). If the removed hour had found no room, it then waits until the running Started block ends, and its unscheduled warning disappears until then. At the block's end both come back. A test pins this: never above the task's remaining time, and the warning returns once the block has ended.
 - The `endsAt > now` filter was untested. It is now pinned at its boundary: a marker ending exactly now does not count, and one ending 1 ms later does.
 
-**Not fixed: needs a schema change (owner decision).** × on the *replacement* of a removed piece brings the first marker back. The replacement row was what retired it, and once that row is removed nothing shows the first hour was re-placed. The held task can then plan up to its whole remaining time while held. No rule without a column separates this from "two quick ×", where both markers must count. Closing it needs the removed row's `createdAt` stored on the marker. It is bounded by the task's remaining time; a test documents it and the not-here spec lists it as a known limit.
+**Not fixed: needs a schema change (owner decision).** × on the *replacement* of a removed piece brings the first marker back. That includes a piece that grew to take the removed hour: × on it brings the first marker back the same way (tested). The replacement row was what retired it, and once that row is removed nothing shows the first hour was re-placed. The held task can then plan up to its whole remaining time while held. No rule without a column separates this from "two quick ×", where both markers must count. Closing it needs the removed row's `createdAt` stored on the marker. It is bounded by the task's remaining time; a test documents it and the not-here spec lists it as a known limit.
 
 ## 4. A running legacy un-pinned Started row sent to Google twice
 

@@ -346,6 +346,35 @@ describe('"not here" × the held budget: no leak (2026-12-05)', () => {
       expect(total(w, 'X'), t).toBe(3 * H); // 45 + 135: the 15 freed minutes too, bounded by `remaining`
     }
   });
+  it('KNOWN LIMIT — a grown piece removed with × brings the first marker back the same way (bounded by remaining)', async () => {
+    const { w, second } = await lateStartInGaps();
+    w.notHere(second, at('09:25'));
+    await w.replan(at('09:25'));
+    const grown = w.of('X').find((r) => r.startedAt == null)!;
+    expect(w.times('X')).toEqual(['09:15–10:00*', '13:00–15:00']); // the hour joined the 13:00 piece (an update retired the marker)
+    w.notHere(grown, at('09:35'));
+    for (const t of ['09:35', '09:40']) {
+      await w.replan(at(t));
+      expect(total(w, 'X'), t).toBe(3 * H); // 45 + 135: the first marker counts again, so the 15 freed minutes too — bounded by remaining
+    }
+  });
+
+  it('ACCEPTED LIMIT (owner, 2026-12-06) — any later write to a row of the task retires the marker: the removed hour then waits for the Started block to end, its warning hidden until then; both come back at the end', async () => {
+    const w = world([task('X', 3, { dueBy: new Date(at('12:00')) })]);
+    await w.replan(NOW);
+    const [first, second, third] = w.of('X');
+    Object.assign(first!, { pinned: true, startedAt: new Date(at('09:00')) });
+    await w.replan(at('09:00'));
+    w.notHere(second!, at('09:05'));
+    expect((await w.replan(at('09:05'))).unscheduled).toEqual([expect.objectContaining({ sourceId: 'X', remainingMs: H })]);
+    // A write unrelated to the hour (say, its Google ids stored) lands on the 3rd piece after the ×.
+    await w.store.update('u1', third!.id, { googleEventId: 'g-3', googleCalendarId: 'auto' });
+    const held = await w.replan(at('09:10'));
+    expect(held.unscheduled).toEqual([]); // the warning is gone while the block runs …
+    expect(total(w, 'X')).toBe(2 * H); // … and nothing more is planned: never above remaining
+    const after = await w.replan(at('10:00')); // the Started block has ended: the hold is over
+    expect(after.unscheduled).toEqual([expect.objectContaining({ sourceId: 'X', remainingMs: H })]);
+  });
 });
 
 describe('"not here" × other rules (review 2026-11-30, item 4)', () => {
