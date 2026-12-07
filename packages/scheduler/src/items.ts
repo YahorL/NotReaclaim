@@ -485,7 +485,14 @@ export function scheduleHabit(
         }
       }
       if (settled) placed++;
-      else if (canKeep) deferred.push(slot);
+      else if (canKeep && after) {
+        // With work days a row below the tiers above stays on its day too (2026-12-07): no room above
+        // on its day, so it moves into its day's band if there is room, else stays. Sending it to
+        // other days' hours (the deferral below) disagreed with the own-day re-place of a taken row:
+        // a taken Tue 17:10 row went to Tue 08:20 (own day), and the next run moved that to Monday.
+        keepOrRejudge(slot);
+        placed++;
+      } else if (canKeep) deferred.push(slot);
       else if (after && rank >= 3) {
         // A row already below the tiers above (after work, before it, or a legacy 00:xx row) whose
         // slot was taken — or is no longer legal: with no room above on its day, it is re-placed

@@ -287,6 +287,14 @@ describe('2026-12-07: after ANY working block, never before 06:00, the clipped l
     expect(res.blocks.map((b) => [b.id, new Date(b.start).toISOString().slice(8, 16)])).toEqual([[`habit:H:${t('00:00', '08')}`, '08T18:00']]);
   });
 
+  it('…sent before work on its own day (its evening full), it stays there at the next run — not moved to another day\'s hours (a fixed point)', () => {
+    const tueBooked = { ...ev('tue', '09:00', '23:59', '08'), end: t('00:00', '09') };
+    const first = schedule(input([habit({ existingSlots: [slot('17:10', '08')] })], [tueBooked])).blocks;
+    expect(first.map((b) => [b.id, new Date(b.start).toISOString().slice(8, 16)])).toEqual([[`habit:H:${t('00:00', '08')}`, '08T08:20']]);
+    const again = schedule(input([habit({ existingSlots: first.map((b) => ({ start: b.start, end: b.end })) })], [tueBooked])).blocks;
+    expect(again).toEqual(first);
+  });
+
   it('…and goes to another day only when its own day has no room at or after 06:00', () => {
     const full = [ev('a', '06:00', '23:59', '08'), { ...ev('b', '23:59', '23:59', '08'), end: t('00:00', '09') }];
     expect(placed(input([habit({ existingSlots: [slot('17:10', '08')] })], [...booked(weekdays), ...full]))).toEqual(['07T17:10']);
