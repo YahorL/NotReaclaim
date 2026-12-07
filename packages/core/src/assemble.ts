@@ -20,7 +20,7 @@ import type {
 } from '@notreclaim/db';
 import { toFixedEvent, toFlexibleTask, toScheduledBlock } from '@notreclaim/db/mappers';
 import {
-  atMinuteOfDay, expandDaySpans, expandWorkingWindows, horizonEndMs, isValidTimezone, usualStartMinute, type WorkingHourEntry,
+  atMinuteOfDay, expandWorkDays, expandWorkingWindows, horizonEndMs, isValidTimezone, usualStartMinute, type WorkingHourEntry,
 } from './time-windows.js';
 import { currentWeekStart, edgeTierEnd, expandHabit, horizonEdgeDay, withoutEdgeDay } from './habit-expansion.js';
 import { SettingsRequiredError } from './errors.js';
@@ -71,8 +71,10 @@ export type AssembledScheduleInput = ScheduleInput & {
    */
   edgeUnclippedWindows?: Record<string, Interval[]>;
   /**
-   * Habits whose occurrence on the closed partial last day is held back for it (they are eligible
-   * that day and nothing else took it), by the index of the period holding that day. `tight`: the
+   * Habits whose occurrence on the partial last day is held back for it (they are eligible that day
+   * and nothing else took it), by the index of the period holding that day — while the day is
+   * closed, and once it is open too (2026-12-07: its after-work time is then still partly outside the
+   * horizon, and the fallback does not use the morning instead). `tight` (closed day only): the
    * week needs exactly the days it has left before that day (habit-polish §1). Used by
    * `computeDesiredSchedule` for the tight-week reserve and to not report one missed occurrence
    * of that period, since the day will offer it one once it opens (habit-polish §3).
@@ -144,17 +146,12 @@ export async function assembleScheduleInput(
       : expandWorkingWindows(c.windows as unknown as WorkingHourEntry[], timezone, now, horizonDays + 1)),
   ]);
 
-  // The user's working day per calendar day, for the habit fallback below working hours ("after
-  // work", 2026-12-06): the span of working hours ∪ category windows on that weekday, unclipped; on a
-  // day without any, the usual start of the working day (most common working-hours start, else 09:00).
+  // The user's working days, for the habit fallback below its preferred window and the schedulable
+  // hours ("after work", 2026-12-06/07): each calendar day's working-hours blocks (Settings working
+  // hours only — category windows do not move "after work"), its 06:00 floor, and the usual start
+  // of the working day for a day without hours (time-windows.ts expandWorkDays).
   const workingHourEntries = settings.workingHours as unknown as WorkingHourEntry[];
-  const daySpans = expandDaySpans(
-    [...workingHourEntries, ...categories.flatMap((c) => (c.windows === null ? [] : c.windows as unknown as WorkingHourEntry[]))],
-    usualStartMinute(workingHourEntries),
-    timezone,
-    now,
-    horizonDays,
-  );
+  const workDays = expandWorkDays(workingHourEntries, usualStartMinute(workingHourEntries), timezone, now, horizonDays);
 
   const events = await repos.calendarEvents.listByUserInRange(userId, horizonStart, horizonEnd);
   const meetingBufferMs = settings.meetingBufferMs ?? 0;
@@ -328,10 +325,10 @@ export async function assembleScheduleInput(
       .reduce((sum, m) => sum + (m.endsAt.getTime() - m.startsAt.getTime()), 0);
   };
   const edge = horizonEdgeDay(timezone, horizonEnd.getTime());
-  const edgeSpan = edge ? daySpans.find((s) => s.start >= edge.start && s.start < edge.end) : undefined;
+  const edgeUsualStart = edge ? workDays.find((d) => d.start === edge.start)?.usualStart : undefined;
   const edgeClosed = edge != null && allHabits.some((h) =>
     h.status === 'active'
-    && (edgeTierEnd(expandHabit(h, timezone, now, horizonDays), h, edge, envelopePastHorizon, edgeSpan) ?? -Infinity) > horizonEnd.getTime());
+    && (edgeTierEnd(expandHabit(h, timezone, now, horizonDays), h, edge, envelopePastHorizon, edgeUsualStart) ?? -Infinity) > horizonEnd.getTime());
 
   const allTasks = await repos.tasks.listByUser(userId);
   const tasks: FlexibleTask[] = [];
@@ -435,7 +432,10 @@ export async function assembleScheduleInput(
       && (preferredOnEdge == null || preferredOnEdge.end <= preferredOnEdge.start
         || (b.startsAt.getTime() >= preferredOnEdge.start && b.endsAt.getTime() <= preferredOnEdge.end)));
     const eligibleOnEdge = edge != null && engineHabit.allowedWindows.some((w) => w.start === edge.start);
-    const heldBack = edge != null && edgeClosed && !hasRowOnEdge && eligibleOnEdge
+    // Held back on an OPEN last day too (2026-12-07): its after-work time is still partly outside the
+    // horizon, so the fallback does not place there before work (afterWork); an occurrence that
+    // fits nowhere else on it waits, unreported (compute.ts withoutEdgeHeldMisses).
+    const heldBack = edge != null && !hasRowOnEdge && eligibleOnEdge
       && !notHereFor('habitId', h.id).some((m) => m.startsAt.getTime() >= edge.start && m.startsAt.getTime() < edge.end);
     if (edge && edgeClosed && !hasRowOnEdge) engineHabit = withoutEdgeDay(engineHabit, edge);
     for (const m of notHereFor('habitId', h.id)) engineHabit = withoutDayOf(engineHabit, m.startsAt.getTime());
@@ -503,7 +503,7 @@ export async function assembleScheduleInput(
       // one of them gets an occurrence — possibly in a worse slot than the closed day could offer
       // (computeDesiredSchedule's tight-week reserve, habit-polish §1).
       if (heldBack && edge!.start >= p.start && edge!.start < p.end) {
-        edgeHeldBack[h.id] = { periodIndex: i, tight: needed >= 1 && needed === capacity };
+        edgeHeldBack[h.id] = { periodIndex: i, tight: edgeClosed && needed >= 1 && needed === capacity };
       }
       return Math.max(0, Math.min(needed, capacity + ineligibilityShortfall));
     });
@@ -520,7 +520,7 @@ export async function assembleScheduleInput(
     tasks,
     habits,
     blockBufferMs: settings.taskBufferMs ?? 0,
-    daySpans,
+    workDays,
     // Fill short gaps (Settings). The gap that starts now takes full pieces only in manual
     // tracking: there an un-started piece is never frozen, so a shortened one would shrink with
     // every replan; in automatic tracking a piece placed there begins within 5 minutes and is then

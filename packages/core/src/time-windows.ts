@@ -1,5 +1,5 @@
 import { DateTime, IANAZone } from 'luxon';
-import type { Interval } from '@notreclaim/scheduler';
+import { mergeIntervals, type Interval, type WorkDay } from '@notreclaim/scheduler';
 import { InvalidHorizonError, InvalidTimezoneError } from './errors.js';
 
 export const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -87,9 +87,14 @@ export function expandWorkingWindows(
 /** 09:00 — the usual start of the working day for a user with no working hours at all. */
 export const DEFAULT_USUAL_START_MINUTE = 9 * 60;
 
+/** 06:00 — a habit's fallback below its preferred window and the working hours never starts earlier. */
+export const FALLBACK_FLOOR_MINUTE = 6 * 60;
+
 /**
- * The usual start of the user's working day: the most common start minute among the working-hours
- * entries (ties to the earliest), or 09:00 when there are none. Mon–Fri 09:00–17:00 → 09:00.
+ * The usual start of the user's working day, where a day without working hours starts its after-work
+ * time: the most common start minute among the working-hours entries (ties to the earliest), or 09:00
+ * when there are none — and 09:00 too when that start is before 06:00 (a night shift: the habit
+ * fallback never starts before 06:00, owner decision 2026-12-07). Mon–Fri 09:00–17:00 → 09:00.
  */
 export function usualStartMinute(workingHours: WorkingHourEntry[]): number {
   const counts = new Map<number, number>();
@@ -104,42 +109,44 @@ export function usualStartMinute(workingHours: WorkingHourEntry[]): number {
       bestCount = count;
     }
   }
-  return best;
+  return best < FALLBACK_FLOOR_MINUTE ? DEFAULT_USUAL_START_MINUTE : best;
 }
 
 /**
- * The user's working day on every calendar day from today's to the one holding the horizon end, in
- * `timezone` (the engine's `ScheduleInput.daySpans`): from the day's first entry start to its last
- * entry end, or a zero-length interval at `usualMinute` on a day without any. Unlike
- * `expandWorkingWindows` these are NOT clipped at `now` or the horizon end — they describe the day,
- * not the free time in it. Wall-clock (`atMinuteOfDay`), so DST days keep their local hours.
+ * The user's working days for the habit fallback (the engine's `ScheduleInput.workDays`): one per
+ * calendar day in `timezone`, from today's to the one holding the horizon end — its midnights, its
+ * 06:00 floor, its working-hours blocks (merged), and the usual start `usualMinute` for a day without
+ * any. Working hours only: category windows do not move "after work" (owner decision 2026-12-07).
+ * Unlike `expandWorkingWindows` nothing is clipped at `now` or the horizon end — they describe the
+ * day, not the free time in it. Wall-clock (`atMinuteOfDay`), so DST days keep their local hours.
  */
-export function expandDaySpans(
-  entries: WorkingHourEntry[],
+export function expandWorkDays(
+  workingHours: WorkingHourEntry[],
   usualMinute: number,
   timezone: string,
   now: number,
   horizonDays: number,
-): Interval[] {
+): WorkDay[] {
   assertValidZone(timezone);
   if (horizonDays <= 0) throw new InvalidHorizonError(horizonDays);
 
   const horizonEnd = horizonEndMs(now, horizonDays);
-  const spans: Interval[] = [];
+  const days: WorkDay[] = [];
   let day = DateTime.fromMillis(now, { zone: timezone }).startOf('day');
   while (day.toMillis() < horizonEnd) {
     const weekday = day.weekday % 7;
-    const today = entries.filter((e) => e.weekday === weekday && e.endMinute > e.startMinute);
-    if (today.length > 0) {
-      spans.push({
-        start: atMinuteOfDay(day, Math.min(...today.map((e) => e.startMinute))),
-        end: atMinuteOfDay(day, Math.max(...today.map((e) => e.endMinute))),
-      });
-    } else {
-      const at = atMinuteOfDay(day, usualMinute);
-      spans.push({ start: at, end: at });
-    }
-    day = day.plus({ days: 1 });
+    const work = mergeIntervals(workingHours
+      .filter((e) => e.weekday === weekday && e.endMinute > e.startMinute)
+      .map((e) => ({ start: atMinuteOfDay(day, e.startMinute), end: atMinuteOfDay(day, e.endMinute) })));
+    const next = day.plus({ days: 1 });
+    days.push({
+      start: day.toMillis(),
+      end: next.toMillis(),
+      floor: atMinuteOfDay(day, FALLBACK_FLOOR_MINUTE),
+      work,
+      usualStart: atMinuteOfDay(day, usualMinute),
+    });
+    day = next;
   }
-  return spans;
+  return days;
 }

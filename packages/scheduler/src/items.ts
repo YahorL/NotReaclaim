@@ -4,6 +4,7 @@ import type {
   Interval,
   ScheduledBlock,
   UnscheduledItem,
+  WorkDay,
 } from './types.js';
 import { intersectIntervals, mergeIntervals, subtractIntervals } from './intervals.js';
 import { placeItem, placeItemLatest, placeTaskPieces, splitDuration } from './placement.js';
@@ -172,8 +173,8 @@ function tiersAboveWholeDay(
  *   1. `preferred` — what the user asked for;
  *   2. `bound ∩ workingWindows` — the user is awake and available there.
  * `undefined` when neither has room; the caller then falls back below them (`placeBelow`):
- * after work, then just before it, when `ScheduleInput.daySpans` is given (`afterWork`);
- * without day spans, `bound` — the whole eligible day, which starts at midnight.
+ * after work, then just before it, when `ScheduleInput.workDays` is given (`afterWork`);
+ * without work days, `bound` — the whole eligible day, which starts at midnight.
  *
  * Tier 2 keeps a habit whose preference is booked out inside the user's day; it is
  * skipped when the caller supplies no working windows (direct engine callers) or
@@ -204,64 +205,83 @@ function placeAboveWholeDay(
 }
 
 /**
- * The fallback below working hours, "after work" (owner decision 2026-12-06; replaces the whole day's
- * earliest minute, which was midnight on every day but today). Built only from
- * `ScheduleInput.daySpans` — the user's working day per calendar day — and the habit's day windows.
+ * The fallback below the preferred window and the schedulable hours, "after work" (owner decisions
+ * 2026-12-06/07; replaces the whole day's earliest minute, which was midnight on every day but today).
+ * Built only from `ScheduleInput.workDays` — the user's working-hours blocks per calendar day — and the
+ * habit's day windows.
  *
- * On each allowed day (a whole wall-clock day, as `expandHabit` emits it):
- *   - the BAND runs from one buffer after the day's span end to midnight — from the usual start on a
- *     day without working hours (zero-length span). Tier 3: earliest day with room, earliest slot.
- *     Starting a buffer past the span keeps the occurrence's ± buffer out of working hours, so no
- *     task loses time to it, and keeps it clear of task pieces sliding inside the hours;
- *   - EARLY is the rest of the morning, up to one buffer before the span start (before the usual
- *     start on a day without hours). Tier 4: earliest day with room, LATEST slot — as close to the
- *     start of work as possible, never midnight while anything later is free.
- * Slot rank (sticky slots): 3 in the band, 4 anywhere else outside the tiers above.
+ * On each allowed day (a whole wall-clock day, as `expandHabit` emits it; matched to its `WorkDay` by
+ * its start):
+ *   - the BANDS run from one buffer after each working block's end to one buffer before the next
+ *     block (the last to midnight) — a lunch gap, the time between a morning and an evening shift,
+ *     the evening. A day without working hours has one band, from the usual start of the working day
+ *     to midnight. Tier 3: earliest day with room, earliest slot. Keeping a buffer off the blocks
+ *     keeps the occurrence's ± buffer out of working hours, so no task loses time to it, and keeps it
+ *     clear of task pieces sliding inside the hours;
+ *   - EARLY is the morning up to one buffer before the first block (before the usual start on a day
+ *     without hours). Tier 4: earliest day with room, LATEST slot — as close to the start of work as
+ *     possible. Not used on the horizon's clipped last day: its bands are still partly outside, and
+ *     a habit placed early there would move into them as the horizon advances (core holds it back);
+ *   - nothing starts before the day's FLOOR (06:00 local); what fits nowhere is missed.
+ * Slot rank (sticky slots): 3 inside one of its day's bands, 4 anywhere else outside the tiers above.
+ * A day without a `WorkDay` (a caller passing fewer) keeps the whole day as its band, as before.
  */
 interface AfterWork {
-  /** Rank of a slot outside the preferred window and working hours: 3 in its day's band, else 4. */
+  /** Rank of a slot outside the preferred window and working hours: 3 inside one of its day's bands, else 4. */
   rank(slot: Interval): 3 | 4;
-  /** The band of the allowed day holding `time`, clipped to `within`. */
+  /** True when the slot starts before its day's floor (06:00): never a fallback placement. */
+  beforeFloor(slot: Interval): boolean;
+  /** The bands of the allowed day holding `time`, clipped to `within`. */
   bandOn(time: number, within: Interval[]): Interval[];
-  /** Tier 3, then tier 4, over `bound` (allowed days, possibly clipped to a period). */
+  /** Tier 3, then tier 4, over `bound` (allowed days, possibly clipped to a period or one day). */
   place(free: Interval[], chunkMs: number, deadline: number, bound: Interval[], gapMs: number): ReturnType<typeof placeItem>;
 }
 
-function afterWork(allowed: Interval[], daySpans: Interval[], gapMs: number): AfterWork {
+function afterWork(allowed: Interval[], workDays: WorkDay[], gapMs: number): AfterWork {
   const dayOf = (time: number) => allowed.find((w) => time >= w.start && time < w.end);
-  // The span of a day: the one starting inside it. A day without one (a caller passing fewer spans
-  // than days) keeps the whole day as its band, as before.
-  const spanOf = (day: Interval) => daySpans.find((s) => s.start >= day.start && s.start < day.end);
-  const bandStart = (day: Interval): number => {
-    const span = spanOf(day);
-    if (!span) return day.start;
-    return span.end > span.start ? span.end + gapMs : span.start;
+  // Matched by start: the allowed window's END is clipped at the horizon end, so "a work day starting
+  // inside it" would miss the last day's (a weekend day's 09:00 usual start after a 07:30 horizon end).
+  const infoOf = (day: Interval) => workDays.find((d) => d.start === day.start);
+  const fromFloor = (info: WorkDay, parts: Interval[]): Interval[] => parts
+    .map((p) => ({ start: Math.max(p.start, info.floor), end: p.end }))
+    .filter((p) => p.end > p.start);
+  // Unclipped (to the day's real end): a rank must not change as the horizon end moves.
+  const bands = (day: Interval): Interval[] => {
+    const info = infoOf(day);
+    if (!info) return [day];
+    const { work } = info;
+    if (work.length === 0) return fromFloor(info, [{ start: info.usualStart, end: info.end }]);
+    return fromFloor(info, work.map((b, i) => ({ start: b.end + gapMs, end: i + 1 < work.length ? work[i + 1]!.start - gapMs : info.end })));
   };
-  const earlyEnd = (day: Interval): number => {
-    const span = spanOf(day);
-    if (!span) return day.start;
-    return span.end > span.start ? span.start - gapMs : span.start;
+  const early = (day: Interval): Interval[] => {
+    const info = infoOf(day);
+    if (!info || day.end < info.end) return [];
+    const end = info.work.length > 0 ? info.work[0]!.start - gapMs : info.usualStart;
+    return fromFloor(info, [{ start: info.start, end }]);
   };
-  const band = (day: Interval): Interval[] => (bandStart(day) < day.end ? [{ start: bandStart(day), end: day.end }] : []);
-  const early = (day: Interval): Interval[] => (earlyEnd(day) > day.start ? [{ start: day.start, end: Math.min(earlyEnd(day), day.end) }] : []);
-  // Each allowed day's band (or morning), cut to `bound` — in day order. Never derived from `bound`'s
+  // Each allowed day's bands (or morning), cut to `bound` — in day order. Never derived from `bound`'s
   // own pieces: `intersectIntervals` merges adjacent open days into ONE piece (Thursday 00:00 to
   // Saturday 00:00), and treating that as Thursday ran Thursday's band past midnight — a slot at
   // Friday 00:15 counted as "after work", then the next run re-judged it as Friday's morning and moved
   // it (the prototype's fixed-point failure, seed 15).
   const per = (bound: Interval[], part: (day: Interval) => Interval[]) =>
-    allowed.flatMap((day) => intersectIntervals(part(day), bound));
+    allowed.flatMap((day) => intersectIntervals(intersectIntervals(part(day), [day]), bound));
   return {
     rank(slot) {
       const day = dayOf(slot.start);
-      return !day || slot.start >= bandStart(day) ? 3 : 4;
+      return !day || bands(day).some((b) => slot.start >= b.start && slot.end <= b.end) ? 3 : 4;
+    },
+    beforeFloor(slot) {
+      const day = dayOf(slot.start);
+      const info = day && infoOf(day);
+      return info != null && slot.start < info.floor;
     },
     bandOn(time, within) {
       const day = dayOf(time);
-      return day ? intersectIntervals(band(day), within) : [];
+      return day ? intersectIntervals(intersectIntervals(bands(day), [day]), within) : [];
     },
     place(free, chunkMs, deadline, bound, gap) {
-      const inBand = placeItem(free, [chunkMs], deadline, per(bound, band), gap);
+      const inBand = placeItem(free, [chunkMs], deadline, per(bound, bands), gap);
       if (inBand.placements.length > 0) return inBand;
       return placeItemLatest(free, chunkMs, deadline, per(bound, early), gap);
     },
@@ -273,11 +293,11 @@ export function scheduleHabit(
   habit: Habit,
   gapMs = 0,
   workingWindows?: Interval[],
-  daySpans?: Interval[],
+  workDays?: WorkDay[],
 ): ScheduleItemResult {
   // Capped habits only: an uncapped one (no day windows; direct engine callers) has no day to anchor.
-  const after = daySpans && habit.allowedWindows ? afterWork(habit.allowedWindows, daySpans, gapMs) : undefined;
-  // The fallback below the tiers above the whole day: after work, else (no spans) the whole day.
+  const after = workDays && habit.allowedWindows ? afterWork(habit.allowedWindows, workDays, gapMs) : undefined;
+  // The fallback below the tiers above the whole day: after work, else (no work days) the whole day.
   const placeBelow = (freeNow: Interval[], deadline: number, bound: Interval[]) => (after
     ? after.place(freeNow, habit.chunkMs, deadline, bound, gapMs)
     : placeItem(freeNow, [habit.chunkMs], deadline, bound, gapMs));
@@ -341,7 +361,7 @@ export function scheduleHabit(
       (s) => s.start >= period.start && s.end <= period.end,
     );
     // 1 inside the preferred window, 2 inside working hours, 3 anywhere else (the whole day) — with
-    // day spans, 3 in the after-work band and 4 anywhere else (see `afterWork`).
+    // work days, 3 in an after-work band and 4 anywhere else (see `afterWork`).
     const slotRank = (s: Interval): number =>
       preferredBounds && insidePreferred(preferredBounds, s) ? 1
         : workingWindows && within(workingWindows, s) ? 2 : after ? after.rank(s) : 3;
@@ -351,9 +371,12 @@ export function scheduleHabit(
     // Slots whose day has nothing better than the whole day: kept only when no other day
     // offers better either (the loop below uses them before its whole-day fallback).
     const deferred: Interval[] = [];
+    // Never before 06:00 in the fallback (owner decision 2026-12-07): a row there below the tiers
+    // above — one left at 00:xx by the old whole-day rule — is re-placed, not kept.
     const keepable = (slot: Interval): boolean =>
       slot.end - slot.start === habit.chunkMs
       && dayAvailable(budget, slot.start)
+      && !(after && slotRank(slot) >= 3 && after.beforeFloor(slot))
       && intersectIntervals(remainingFree, boundFor(periodWindow))
         .some((iv) => iv.start <= slot.start && iv.end >= slot.end);
     const keep = (slot: Interval): void => {
@@ -463,6 +486,20 @@ export function scheduleHabit(
       }
       if (settled) placed++;
       else if (canKeep) deferred.push(slot);
+      else if (after && rank >= 3) {
+        // A row already below the tiers above (after work, before it, or a legacy 00:xx row) whose
+        // slot was taken — or is no longer legal: with no room above on its day, it is re-placed
+        // below them on that SAME day first — after work, then before it — keeping its key (one
+        // calendar update; owner review 2026-12-07). Only then the loop below tries other days. A row
+        // that was in its preferred window or working hours keeps the 2026-12-02 rule (other days'
+        // windows and hours first).
+        const res = placeBelow(remainingFree, period.end, dayBound);
+        if (res.placements.length > 0) {
+          remainingFree = res.free;
+          emit(res.placements[0]!.start, res.placements[0]!.end);
+          placed++;
+        }
+      }
     }
 
     for (let k = placed; k < target; k++) {

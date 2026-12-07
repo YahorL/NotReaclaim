@@ -195,8 +195,8 @@ export function schedule(input: ScheduleInput): ScheduleResult {
         ? scheduleTask(free, confineTask(item.task, taskBound), gapMs, input.fillShortGaps ? { fillShortGaps: true, protectUntil: frontier, horizonEnd: input.horizon?.end } : {})
         // Habits may leave the working windows, but only as a fallback: they are
         // offered as the middle tier so a habit whose preference is booked out
-        // lands in the user's day; below them it goes after work (`input.daySpans`).
-        : scheduleHabit(free, item.habit, gapMs, workingWindows, input.daySpans);
+        // lands in the user's day; below them it goes after work (`input.workDays`).
+        : scheduleHabit(free, item.habit, gapMs, workingWindows, input.workDays);
     blocks.push(...res.blocks);
     unscheduled.push(...res.unscheduled);
     free = res.free;

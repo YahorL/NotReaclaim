@@ -83,9 +83,9 @@ function withDatedEdgeFallback(input: AssembledScheduleInput, clipped: ScheduleR
 }
 
 /**
- * A habit whose occurrence on the closed partial last day is held back for it (assemble.ts
- * `edgeHeldBack`) is not reported missed for one occurrence of that period: the day will offer
- * it one once it opens — before the day was closed, that occurrence was simply placed there and
+ * A habit whose occurrence on the partial last day is held back for it (assemble.ts
+ * `edgeHeldBack`: the day closed, or open with its after-work time still partly outside the horizon)
+ * is not reported missed for one occurrence of that period: the day will offer it one once it opens — before the day was closed, that occurrence was simply placed there and
  * nothing was reported. Placement is untouched (the engine's misses are its LAST attempts, so
  * asking for one fewer would place exactly the same blocks); only the warning changes. When the
  * period's target already reserved that occurrence (tight-week reserve), nothing is dropped twice.
@@ -105,6 +105,11 @@ function withoutEdgeHeldMisses(input: AssembledScheduleInput, result: ScheduleRe
     const placed = result.blocks.filter((b) => b.sourceType === 'habit' && b.sourceId === habit.id && !pinnedIds.has(b.id)
       && b.start >= period.start && b.start < period.end).length;
     if (target - placed < 1) return [u];
+    // An OPEN last day (its allowed window is still the habit's, clipped at the horizon end) that
+    // already holds the occurrence: the miss is elsewhere, and real.
+    const edgeDay = habit.allowedWindows?.find((w) => w.end === input.horizon?.end);
+    if (edgeDay && result.blocks.some((b) => b.sourceType === 'habit' && b.sourceId === habit.id
+      && b.start >= edgeDay.start && b.start < edgeDay.end)) return [u];
     changed = true;
     const remainingMs = u.remainingMs - habit.chunkMs;
     return remainingMs > 0 ? [{ ...u, remainingMs }] : [];

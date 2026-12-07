@@ -1,16 +1,17 @@
 /**
- * "After work" (owner decision 2026-12-06): below its preferred window and working hours, a habit no
- * longer takes the whole day's earliest free minute (midnight on every day but today). With
- * `ScheduleInput.daySpans` it goes right after that day's working day (one buffer after its end;
- * from the usual start on a day without hours), and when every evening is full, right before it, as
- * late as possible. A row in the after-work band is settled; a row before it moves into it once.
- * See docs/superpowers/specs/2026-12-06-after-work-fallback-design.md.
+ * "After work" (owner decisions 2026-12-06/07): below its preferred window and working hours, a habit
+ * no longer takes the whole day's earliest free minute (midnight on every day but today). With
+ * `ScheduleInput.workDays` it goes to the first free time after one of that day's working blocks (one
+ * buffer after it; from the usual start on a day without hours), and when all of those are full,
+ * right before the first block, as late as possible — never before 06:00. A row after work is
+ * settled; a row before it moves into it once. See
+ * docs/superpowers/specs/2026-12-06-after-work-fallback-design.md.
  */
 import { describe, it, expect } from 'vitest';
 import { schedule } from '../src/schedule.js';
 import { scheduleHabit } from '../src/items.js';
 import { placeItemLatest } from '../src/placement.js';
-import type { FixedEvent, Habit, Interval, ScheduleInput } from '../src/types.js';
+import type { FixedEvent, Habit, Interval, ScheduleInput, WorkDay } from '../src/types.js';
 
 const M = 60_000;
 const t = (hm: string, day: string) => Date.parse(`2026-12-${day}T${hm}:00.000Z`); // 07 = Monday
@@ -18,10 +19,13 @@ const next = (d: string) => String(Number(d) + 1).padStart(2, '0');
 const week = ['07', '08', '09', '10', '11', '12', '13']; // Mon … Sun
 const weekdays = week.slice(0, 5);
 const dayWindow = (d: string): Interval => ({ start: t('00:00', d), end: t('00:00', next(d)) });
-/** Mon–Fri 09:00–17:00; Saturday and Sunday zero-length at the usual start, 09:00. */
-const SPANS: Interval[] = week.map((d) => (weekdays.includes(d)
-  ? { start: t('09:00', d), end: t('17:00', d) }
-  : { start: t('09:00', d), end: t('09:00', d) }));
+/** One day's `WorkDay`: its working blocks, the 06:00 floor, the usual start (09:00) for a day without. */
+const workDay = (d: string, blocks: [string, string][] = [], usual = '09:00'): WorkDay => ({
+  start: t('00:00', d), end: t('00:00', next(d)), floor: t('06:00', d),
+  work: blocks.map(([a, b]) => ({ start: t(a, d), end: b === '24:00' ? t('00:00', next(d)) : t(b, d) })), usualStart: t(usual, d),
+});
+/** Mon–Fri 09:00–17:00; Saturday and Sunday without working hours, the usual start 09:00. */
+const WORK: WorkDay[] = week.map((d) => workDay(d, weekdays.includes(d) ? [['09:00', '17:00']] : []));
 
 const habit = (over: Partial<Habit> = {}): Habit => ({
   id: 'H', title: 'H', priority: 1, chunkMs: 30 * M, perPeriod: 1,
@@ -34,7 +38,7 @@ const input = (habits: Habit[], fixedEvents: FixedEvent[] = [], over: Partial<Sc
   return {
     workingWindows: weekdays.map((d) => ({ start: Math.max(t('09:00', d), now), end: t('17:00', d) })).filter((w) => w.end > w.start),
     horizon: { start: now, end: t('00:00', '14') },
-    fixedEvents, pinnedBlocks: [], tasks: [], habits, blockBufferMs: 10 * M, daySpans: SPANS,
+    fixedEvents, pinnedBlocks: [], tasks: [], habits, blockBufferMs: 10 * M, workDays: WORK,
     ...over,
   };
 };
@@ -79,8 +83,8 @@ describe('placeItemLatest', () => {
 });
 
 describe('fresh placement below working hours', () => {
-  it('without day spans: the old whole-day fallback, earliest free minute (back-compat)', () => {
-    expect(placed(input([habit({ perPeriod: 7 })], booked(weekdays), { daySpans: undefined })))
+  it('without work days: the old whole-day fallback, earliest free minute (back-compat)', () => {
+    expect(placed(input([habit({ perPeriod: 7 })], booked(weekdays), { workDays: undefined })))
       .toEqual(['07T08:00', '08T00:00', '09T00:00', '10T00:00', '11T00:00', '12T00:00', '13T00:00']);
   });
 
@@ -98,7 +102,7 @@ describe('fresh placement below working hours', () => {
     const res = scheduleHabit(
       [{ start: t('08:00', '07'), end: t('09:00', '07') }, { start: t('16:45', '07'), end: t('00:00', '08') }],
       habit({ periods: [{ start: t('08:00', '07'), end: t('00:00', '08') }], allowedWindows: [dayWindow('07')] }),
-      10 * M, [{ start: t('09:00', '07'), end: t('17:00', '07') }], SPANS,
+      10 * M, [{ start: t('09:00', '07'), end: t('17:00', '07') }], WORK,
     );
     expect(res.blocks.map((b) => b.start)).toEqual([t('17:10', '07')]);
     expect(res.free).toContainEqual({ start: t('16:45', '07'), end: t('17:00', '07') });
@@ -133,8 +137,8 @@ describe('fresh placement below working hours', () => {
     expect(placed(input(hs, booked(weekdays)))).toEqual(['08T17:10', '08T17:50', '08T18:30']);
   });
 
-  it('a day with no span given keeps the whole day as its band', () => {
-    expect(placed(input([habit({ allowedWindows: [dayWindow('08')] })], booked(weekdays), { daySpans: SPANS.filter((s) => s.start < t('00:00', '08')) })))
+  it('a day with no work day given keeps the whole day as its band', () => {
+    expect(placed(input([habit({ allowedWindows: [dayWindow('08')] })], booked(weekdays), { workDays: WORK.filter((w) => w.start < t('00:00', '08')) })))
       .toEqual(['08T00:00']);
   });
 
@@ -149,10 +153,21 @@ describe('re-judge: a row before its day\'s after-work band moves into it once, 
     expect(before.blocks.map((b) => [b.id, new Date(b.start).toISOString().slice(8, 16)])).toEqual([[`habit:H:${t('00:00', '09')}`, '09T17:10']]);
   });
 
-  it('…and stays put when that band has no room (no hop to another day)', () => {
+  it('…and when that band has no room, to the latest slot before work that day — never kept before 06:00 (no hop to another day)', () => {
     const wedEvening = ev('e', '17:00', '23:59', '09');
-    expect(placed(input([habit({ existingSlots: [slot('00:30', '09')] })], [...booked(weekdays), { ...wedEvening, end: wedEvening.end + M }])))
-      .toEqual(['09T00:30']);
+    const res = schedule(input([habit({ existingSlots: [slot('00:30', '09')] })], [...booked(weekdays), { ...wedEvening, end: wedEvening.end + M }]));
+    expect(res.blocks.map((b) => [b.id, new Date(b.start).toISOString().slice(8, 16)])).toEqual([[`habit:H:${t('00:00', '09')}`, '09T08:20']]);
+  });
+
+  it('a 06:30 row before work (placed while every evening was full) is kept: the floor only forbids earlier', () => {
+    const wedEvening = ev('e', '17:00', '23:59', '09');
+    expect(placed(input([habit({ existingSlots: [slot('06:30', '09')] })], [...booked(weekdays), { ...wedEvening, end: wedEvening.end + M }])))
+      .toEqual(['09T06:30']);
+  });
+
+  it('an 08:20 row before work (placed while that evening was full) moves after work once the evening has room, keeping its key', () => {
+    const res = schedule(input([habit({ existingSlots: [slot('08:20', '09')] })], booked(weekdays)));
+    expect(res.blocks.map((b) => [b.id, new Date(b.start).toISOString().slice(8, 16)])).toEqual([[`habit:H:${t('00:00', '09')}`, '09T17:10']]);
   });
 
   it('a weekend-only habit\'s 00:00 row moves to the usual start of the working day', () => {
@@ -203,5 +218,77 @@ describe('settle: a row in the after-work band stays there', () => {
 
   it('its slot taken: re-placed like a fresh occurrence (its own day\'s working hours first)', () => {
     expect(placed(input([habit({ existingSlots: [slot('17:10', '08')] })], [ev('m', '17:00', '18:00', '08')]))).toEqual(['08T09:00']);
+  });
+});
+
+describe('2026-12-07: after ANY working block, never before 06:00, the clipped last day, a taken row stays on its day', () => {
+  // Tuesday only, its working blocks booked: the habit is pushed out of working hours.
+  const tue = (blocks: [string, string][], over: Partial<Habit> = {}, events: FixedEvent[] = [], gap = 10) => {
+    const work = WORK.map((w) => (w.start === t('00:00', '08') ? workDay('08', blocks) : w));
+    const hours = blocks.map(([a, b]) => ({ start: t(a, '08'), end: b === '24:00' ? t('00:00', '09') : t(b, '08') }));
+    const res = schedule(input([habit({ allowedWindows: [dayWindow('08')], ...over })], [...hours.map((h, i) => ({ id: `b${i}`, ...h })), ...events], {
+      workingWindows: hours, workDays: work, blockBufferMs: gap * M,
+    }));
+    return { at: res.blocks.map((b) => new Date(b.start).toISOString().slice(8, 16)), missed: res.unscheduled.length };
+  };
+
+  it('split hours: the lunch gap comes first, one buffer inside each side', () => {
+    expect(tue([['08:00', '12:00'], ['13:00', '18:00']]).at).toEqual(['08T12:10']);
+  });
+
+  it('split hours, the lunch gap too short once the buffers are kept: after the second block', () => {
+    expect(tue([['08:00', '12:00'], ['13:00', '18:00']], { chunkMs: 45 * M }).at).toEqual(['08T18:10']);
+  });
+
+  it('a morning and an evening block: between them, before the late evening', () => {
+    expect(tue([['09:00', '12:00'], ['18:00', '22:00']]).at).toEqual(['08T12:10']);
+  });
+
+  it('night shift (00–06 and 22–24): right after the morning block — what the whole-day rule gave, one buffer later', () => {
+    expect(tue([['00:00', '06:00'], ['22:00', '24:00']]).at).toEqual(['08T06:10']);
+    expect(tue([['00:00', '06:00'], ['22:00', '24:00']], {}, [], 0).at).toEqual(['08T06:00']);
+  });
+
+  it('hours ending before 06:00: the band starts at 06:00', () => {
+    expect(tue([['00:00', '04:00']]).at).toEqual(['08T06:00']);
+  });
+
+  it('14:00–24:00: nothing after work, so the latest slot before it', () => {
+    expect(tue([['14:00', '24:00']]).at).toEqual(['08T13:20']);
+  });
+
+  it('only 05:00–05:30 free: not placed there — missed (never before 06:00 in the fallback)', () => {
+    const rest = [ev('x', '05:30', '23:59', '08'), { ...ev('y', '23:59', '23:59', '08'), end: t('00:00', '09') }, ev('z', '00:00', '05:00', '08')];
+    expect(tue([['09:00', '17:00']], {}, rest)).toEqual({ at: [], missed: 1 });
+  });
+
+  it('…but a preferred window before 06:00 is the habit\'s own choice and is used', () => {
+    const rest = [ev('x', '05:30', '23:59', '08'), { ...ev('y', '23:59', '23:59', '08'), end: t('00:00', '09') }, ev('z', '00:00', '05:00', '08')];
+    expect(tue([['09:00', '17:00']], { preferredWindows: [{ start: t('05:00', '08'), end: t('05:30', '08') }] }, rest).at).toEqual(['08T05:00']);
+  });
+
+  it('the horizon\'s clipped last day: its evening still outside, so no before-work placement (missed now, placed once the evening is inside)', () => {
+    const clipped = { start: t('00:00', '08'), end: t('17:20', '08') };
+    const now = t('08:00', '07');
+    const i = (end: number) => input([habit({ allowedWindows: [{ ...clipped, end }], periods: [{ start: now, end }] })], booked(weekdays), { horizon: { start: now, end } });
+    expect(placed(i(t('17:20', '08')))).toEqual([]);
+    expect(placed(i(t('17:40', '08')))).toEqual(['08T17:10']);
+  });
+
+  it('a weekend last day clipped before its usual start: nothing at 00:00 (the work day is matched by its start)', () => {
+    const now = t('07:30', '12');
+    const end = t('07:30', '13');
+    const h = habit({ allowedWindows: [{ start: t('00:00', '13'), end }], periods: [{ start: now, end }] });
+    expect(placed(input([h], [], { horizon: { start: now, end }, workingWindows: [] }))).toEqual([]);
+  });
+
+  it('an evening row whose slot a meeting takes stays on its day, keeping its key (one update), before trying other days', () => {
+    const res = schedule(input([habit({ existingSlots: [slot('17:10', '08')] })], [...booked(weekdays), ev('m', '17:00', '18:00', '08')]));
+    expect(res.blocks.map((b) => [b.id, new Date(b.start).toISOString().slice(8, 16)])).toEqual([[`habit:H:${t('00:00', '08')}`, '08T18:00']]);
+  });
+
+  it('…and goes to another day only when its own day has no room at or after 06:00', () => {
+    const full = [ev('a', '06:00', '23:59', '08'), { ...ev('b', '23:59', '23:59', '08'), end: t('00:00', '09') }];
+    expect(placed(input([habit({ existingSlots: [slot('17:10', '08')] })], [...booked(weekdays), ...full]))).toEqual(['07T17:10']);
   });
 });

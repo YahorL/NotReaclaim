@@ -1,5 +1,5 @@
 /**
- * "After work" (owner decision 2026-12-06) through core: the day spans assemble hands the engine, the
+ * "After work" (owner decisions 2026-12-06/07) through core: the work days assemble hands the engine, the
  * one-time move of rows left at midnight, a non-UTC zone across a DST change, and polled worlds —
  * a same-instant second replan writes nothing, and settling a row after work is what keeps tight
  * manual-tracking setups from bouncing. See docs/superpowers/specs/2026-12-06-after-work-fallback-design.md.
@@ -14,19 +14,21 @@ const D = 86_400_000;
 const day = (offset: number, base = MON) => new Date(Date.parse(`${base}T00:00:00.000Z`) + offset * D).toISOString().slice(0, 10);
 const hm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 
-describe('assemble: day spans', () => {
-  it('one per calendar day from today to the horizon\'s last day: working hours ∪ category windows, else the usual start', async () => {
+describe('assemble: work days', () => {
+  it('one per calendar day from today to the horizon\'s last day: working hours only (category windows do not count), else the usual start', async () => {
     const saturdayCategory = makeCategory({ id: 'c2', isDefault: false, windows: [{ weekday: 6, startMinute: 600, endMinute: 720 }] as never });
+    const eveningCategory = makeCategory({ id: 'c3', isDefault: false, windows: [{ weekday: 1, startMinute: 1140, endMinute: 1260 }] as never });
     const input = await assembleScheduleInput(
-      fakeRepos({ settings: weekdaySettings(), categories: [makeCategory(), saturdayCategory] }), 'u1', at('13:00'),
+      fakeRepos({ settings: weekdaySettings(), categories: [makeCategory(), saturdayCategory, eveningCategory] }), 'u1', at('13:00'),
     );
-    const spans = input.daySpans!.map((s) => `${s.start === s.end ? '·' : ''}${new Date(s.start).toISOString().slice(5, 16)}–${hm(s.end)}`);
-    // Monday 13:00 + 7 days: today's span is NOT clipped at now; Saturday holds the category's
-    // 10:00–12:00; Sunday has nothing, so it is zero-length at the usual start (09:00).
-    expect(spans).toEqual([
-      '01-05T09:00–17:00', '01-06T09:00–17:00', '01-07T09:00–17:00', '01-08T09:00–17:00', '01-09T09:00–17:00',
-      '01-10T10:00–12:00', '·01-11T09:00–09:00', '01-12T09:00–17:00',
+    const days = input.workDays!.map((d) => `${new Date(d.start).toISOString().slice(5, 10)} ${d.work.map((w) => `${hm(w.start)}–${hm(w.end)}`).join(',') || `usual ${hm(d.usualStart)}`}`);
+    // Monday 13:00 + 7 days: today is NOT clipped at now; Monday's 19:00–21:00 category window and
+    // Saturday's 10:00–12:00 do not move "after work" (owner decision 2026-12-07).
+    expect(days).toEqual([
+      '01-05 09:00–17:00', '01-06 09:00–17:00', '01-07 09:00–17:00', '01-08 09:00–17:00', '01-09 09:00–17:00',
+      '01-10 usual 09:00', '01-11 usual 09:00', '01-12 09:00–17:00',
     ]);
+    expect(input.workDays!.every((d) => hm(d.floor) === '06:00')).toBe(true);
   });
 });
 
@@ -75,6 +77,83 @@ describe('a non-UTC zone across a DST change (America/New_York, 8 March 2026)', 
     // so the next week holds Mon–Thu (Friday 13 is the horizon's partial last day).
     expect(of('K')).toEqual(['2026-03-06T22:10', '2026-03-09T21:10', '2026-03-10T21:10', '2026-03-11T21:10', '2026-03-12T21:10']);
     expect(await w.replan(now)).toMatchObject(noWrites);
+  });
+});
+
+describe('before work only when every band is full: the LATEST slot, never before 06:00', () => {
+  it('Tuesday booked 09:00–24:00: 08:20 (one buffer before work), not 06:00', async () => {
+    const tue = makeHabit({ id: 'T', title: 'T', priority: 2, chunkMs: 30 * M, perPeriod: 1, eligibleDays: [2] });
+    const busy = [makeEvent({ id: 'b', googleEventId: 'gb', startsAt: new Date(at('09:00', day(1))), endsAt: new Date(at('00:00', day(2))) })];
+    const w = world([], { taskBufferMs: 10 * M }, busy, [tue]);
+    await w.replan(at('20:00'));
+    expect(w.store.rows().map((r) => r.startsAt.toISOString().slice(5, 16))).toEqual(['01-06T08:20']);
+  });
+
+  it('a legacy 00:30 row on a day with nothing free from 06:00: not kept there — missed, and reported', async () => {
+    const tue = makeHabit({ id: 'T', title: 'T', priority: 2, chunkMs: 30 * M, perPeriod: 1, eligibleDays: [2] });
+    const busy = [makeEvent({ id: 'b', googleEventId: 'gb', startsAt: new Date(at('06:00', day(1))), endsAt: new Date(at('00:00', day(2))) })];
+    const w = world([], { taskBufferMs: 10 * M }, busy, [tue]);
+    w.store.rows().push(makeBlock({
+      id: 'old', taskId: null, habitId: 'T', title: 'T', engineKey: `habit:T:${at('00:00', day(1))}`,
+      startsAt: new Date(at('00:30', day(1))), endsAt: new Date(at('01:00', day(1))), googleEventId: 'g', googleCalendarId: 'auto',
+    }));
+    await w.replan(at('20:00'));
+    expect(w.store.rows()).toEqual([]);
+    expect((await w.preview(at('20:00'))).unscheduled).toMatchObject([{ sourceType: 'habit', sourceId: 'T', remainingMs: 30 * M }]);
+  });
+});
+
+describe('night shift and early hours (owner decisions 2026-12-07)', () => {
+  it('Mon–Fri 00:00–06:00 + 22:00–24:00 booked: weekdays right after the morning block (06:10); the weekend from 09:00, not the 00:00 usual start', async () => {
+    const hours = [1, 2, 3, 4, 5].flatMap((weekday) => [{ weekday, startMinute: 0, endMinute: 360 }, { weekday, startMinute: 1320, endMinute: 1440 }]);
+    const daily = makeHabit({ id: 'D', title: 'D', priority: 2, chunkMs: 30 * M, perPeriod: 7, eligibleDays: [0, 1, 2, 3, 4, 5, 6] });
+    const busy = [0, 1, 2, 3, 4, 5, 6].flatMap((d) => [
+      makeEvent({ id: `a${d}`, googleEventId: `ga${d}`, startsAt: new Date(at('00:00', day(d))), endsAt: new Date(at('06:00', day(d))) }),
+      makeEvent({ id: `b${d}`, googleEventId: `gb${d}`, startsAt: new Date(at('22:00', day(d))), endsAt: new Date(at('00:00', day(d + 1))) }),
+    ]);
+    const w = world([], { taskBufferMs: 10 * M, workingHours: hours as never }, busy, [daily]);
+    await w.replan(at('20:00'));
+    // Today (Monday 20:00) is inside the band between the blocks already.
+    expect(w.store.rows().map((r) => r.startsAt.toISOString().slice(5, 16)).sort()).toEqual([
+      '01-05T20:00', '01-06T06:10', '01-07T06:10', '01-08T06:10', '01-09T06:10', '01-10T09:00', '01-11T09:00',
+    ]);
+    expect(await w.replan(at('20:00'))).toMatchObject(noWrites);
+  });
+});
+
+describe('the horizon\'s last day: no before-work placement while its evening is still partly outside', () => {
+  it('Mon–Fri 09:00–17:00 booked, buffer 10, three daily habits, polled for two days: every occurrence created once, never moved, nothing reported missed', async () => {
+    const busy = Array.from({ length: 16 }, (_, d) => d).filter((d) => d % 7 < 5).map((d) => makeEvent({
+      id: `b${d}`, googleEventId: `gb${d}`, startsAt: new Date(at('09:00', day(d))), endsAt: new Date(at('17:00', day(d))),
+    }));
+    const habits = [[1, 30], [2, 45], [3, 60]].map(([priority, len], i) => makeHabit({
+      id: `h${i}`, title: `h${i}`, priority: priority!, chunkMs: len! * M, perPeriod: 7, eligibleDays: [0, 1, 2, 3, 4, 5, 6],
+    }));
+    const w = world([], { taskBufferMs: 10 * M }, busy, habits);
+    const t0 = at('06:00') + 137_000;
+    await w.replan(t0);
+    const before = { ...w.google.calls };
+    let missed = 0;
+    for (let now = t0 + 10 * M; now <= t0 + 2 * D; now += 10 * M) {
+      await w.replan(now);
+      missed += (await w.preview(now)).unscheduled.length;
+    }
+    expect({ update: w.google.calls.update - before.update, delete: w.google.calls.delete - before.delete, missed }).toEqual({ update: 0, delete: 0, missed: 0 });
+    // Weekdays after work, the weekend from the usual start: nothing before work.
+    for (const r of w.store.rows()) {
+      const weekend = [0, 6].includes(r.startsAt.getUTCDay());
+      expect(r.startsAt.getUTCHours() >= (weekend ? 9 : 17)).toBe(true);
+    }
+  }, 60_000);
+
+  it('a weekend habit preferring 06:00–07:00 (booked), Saturday 07:30: next Saturday\'s occurrence is created once at 09:00 — never at 00:00 first', async () => {
+    const weekend = makeHabit({ id: 'W', title: 'W', priority: 2, chunkMs: 30 * M, perPeriod: 2, eligibleDays: [0, 6], preferredStartMinute: 360, preferredEndMinute: 420 });
+    const busy = [5, 6, 12, 13].map((d) => makeEvent({ id: `p${d}`, googleEventId: `gp${d}`, startsAt: new Date(at('06:00', day(d))), endsAt: new Date(at('07:00', day(d))) }));
+    const w = world([], { taskBufferMs: 10 * M }, busy, [weekend]);
+    const t0 = at('07:30', day(5));
+    for (let now = t0; now <= t0 + 4 * 60 * M; now += 10 * M) await w.replan(now);
+    expect(w.google.calls.update).toBe(0);
+    expect(w.store.rows().map((r) => r.startsAt.toISOString().slice(5, 16)).sort()).toEqual(['01-10T09:00', '01-11T09:00', '01-17T09:00']);
   });
 });
 

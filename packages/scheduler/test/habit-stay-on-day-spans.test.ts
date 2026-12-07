@@ -1,11 +1,13 @@
 /**
- * The habit-polish layouts of `habit-stay-on-day.test.ts`, run WITH day spans (Mon–Fri 09:00–17:00,
- * a weekend day zero-length at the usual start, 09:00), as core always passes them since the
- * "after work" fallback (owner decision 2026-12-06). The original file keeps pinning the path
- * without spans. Three layouts change on purpose, each marked "2026-12-06" below:
+ * The habit-polish layouts of `habit-stay-on-day.test.ts`, run WITH work days (Mon–Fri 09:00–17:00,
+ * the weekend without working hours, usual start 09:00, floor 06:00), as core always passes them since the
+ * "after work" fallback (owner decisions 2026-12-06/07). The original file keeps pinning the path
+ * without work days. Five layouts change on purpose, each marked "2026-12-06" or "2026-12-07" below:
  *   - a midnight row whose day has nothing better moves after work on its own day (re-judge);
  *   - a no-preference Saturday row in Saturday's band stays on Saturday (settle);
- *   - a weekend-only habit's taken slot is re-placed from the usual start, not at 00:00.
+ *   - a weekend-only habit's taken slot is re-placed from the usual start, not at 00:00;
+ *   - (two A4 layouts) an after-work row whose slot a meeting takes is re-placed on its own day
+ *     first, keeping its key, not in another day's preferred window or working hours.
  *
  * Original header:
  * "Stay on its day" (owner decision 2026-12-02): once placed, a habit occurrence keeps its DAY.
@@ -15,7 +17,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { schedule } from '../src/schedule.js';
-import type { FixedEvent, Habit, Interval, ScheduleInput } from '../src/types.js';
+import type { FixedEvent, Habit, Interval, ScheduleInput, WorkDay } from '../src/types.js';
 
 const M = 60_000;
 const t = (hm: string, day: string) => Date.parse(`2026-12-${day}T${hm}:00.000Z`); // 07 = Monday
@@ -28,19 +30,20 @@ const habit = (over: Partial<Habit> = {}): Habit => ({
   preferredWindows: days.map((d) => ({ start: t('07:00', d), end: t('08:00', d) })),
   ...over,
 });
-const SPANS: Interval[] = ['06', '07', '08', '09', '10', '11', '12', '13', '14'].map((d) => (['06', '12', '13', '14'].includes(d)
-  ? { start: t('09:00', d), end: t('09:00', d) }
-  : { start: t('09:00', d), end: t('17:00', d) }));
+const WORK: WorkDay[] = ['06', '07', '08', '09', '10', '11', '12', '13', '14'].map((d) => ({
+  start: t('00:00', d), end: t('00:00', String(Number(d) + 1).padStart(2, '0')), floor: t('06:00', d), usualStart: t('09:00', d),
+  work: ['06', '12', '13', '14'].includes(d) ? [] : [{ start: t('09:00', d), end: t('17:00', d) }],
+}));
 const input = (h: Habit, fixedEvents: FixedEvent[] = []): ScheduleInput => ({
   workingWindows: days.map((d) => ({ start: Math.max(t('09:00', d), t('08:00', '07')), end: t('17:00', d) })),
   horizon: { start: t('08:00', '07'), end: t('00:00', '12') },
-  fixedEvents, pinnedBlocks: [], tasks: [], habits: [h], daySpans: SPANS,
+  fixedEvents, pinnedBlocks: [], tasks: [], habits: [h], workDays: WORK,
 });
 const ev = (id: string, a: string, b: string, d: string): FixedEvent => ({ id, start: t(a, d), end: t(b, d) });
 const placed = (i: ScheduleInput) => schedule(i).blocks.map((b) => new Date(b.start).toISOString().slice(8, 16));
 const slot = (hm: string, d: string): Interval => ({ start: t(hm, d), end: t(hm, d) + 30 * M });
 
-describe('with day spans: a placed habit occurrence keeps its day', () => {
+describe('with work days: a placed habit occurrence keeps its day', () => {
   it('outside its preferred window (booked) on Tuesday: it stays there, although Wednesday\'s preferred window is free', () => {
     // Tuesday 07:00–08:00 is booked; the occurrence sits at Tuesday 09:00. Wednesday and Thursday
     // already hold the other two at 07:00, Friday's preferred window is free.
@@ -103,7 +106,7 @@ describe('with day spans: a placed habit occurrence keeps its day', () => {
  * A habit whose only tier IS the whole day (no preference, no working hours on any day it may still
  * use this period — a weekend-only habit) keeps the old rule.
  */
-describe('with day spans: staying on its day uses only the tiers above the whole day', () => {
+describe('with work days: staying on its day uses only the tiers above the whole day', () => {
   const week = ['07', '08', '09', '10', '11', '12', '13']; // Mon … Sun
   const weekHabit = (over: Partial<Habit> = {}): Habit => habit({
     periods: [{ start: t('08:00', '07'), end: t('00:00', '14') }],
@@ -116,7 +119,7 @@ describe('with day spans: staying on its day uses only the tiers above the whole
       .map((d) => ({ start: Math.max(t('09:00', d), now), end: t('17:00', d) }))
       .filter((w) => w.end > w.start),
     horizon: { start: now, end: t('00:00', '14') },
-    fixedEvents, pinnedBlocks: [], tasks: [], habits: [h], daySpans: SPANS,
+    fixedEvents, pinnedBlocks: [], tasks: [], habits: [h], workDays: WORK,
   });
 
   it('A1: an old row at Tuesday 00:30, Tuesday\'s window booked, working hours free: moves into Tuesday\'s working hours', () => {
@@ -129,16 +132,16 @@ describe('with day spans: staying on its day uses only the tiers above the whole
     expect(placed(input(h, [ev('p', '07:00', '08:00', '08'), ev('w', '09:00', '17:00', '08')]))).toEqual(['09T07:00']);
   });
 
-  it('A4: at Monday 20:02 a meeting takes its 21:00 slot: not Monday 20:05 — Tuesday\'s preferred window', () => {
+  it('2026-12-07 (own day first): at Monday 20:02 a meeting takes its 21:00 after-work slot: Monday 20:05, same key (was: Tuesday\'s preferred window)', () => {
     const now = t('20:02', '07');
     const h = weekHabit({ perPeriod: 1, periods: [{ start: now, end: t('00:00', '14') }], existingSlots: [slot('21:00', '07')] });
-    expect(placed(weekInput(h, [ev('m', '21:00', '22:00', '07')], now))).toEqual(['08T07:00']);
+    expect(placed(weekInput(h, [ev('m', '21:00', '22:00', '07')], now))).toEqual(['07T20:05']);
   });
 
-  it('A4 without a preference: today\'s working hours are over — Tuesday\'s working hours, not Monday 20:05', () => {
+  it('2026-12-07 (own day first): A4 without a preference: Monday 20:05, same key (was: Tuesday\'s working hours)', () => {
     const now = t('20:02', '07');
     const h = weekHabit({ perPeriod: 1, preferredWindows: undefined, periods: [{ start: now, end: t('00:00', '14') }], existingSlots: [slot('21:00', '07')] });
-    expect(placed(weekInput(h, [ev('m', '21:00', '22:00', '07')], now))).toEqual(['08T09:00']);
+    expect(placed(weekInput(h, [ev('m', '21:00', '22:00', '07')], now))).toEqual(['07T20:05']);
   });
 
   it('Saturday: its slot and window taken, no working hours that day: another day\'s preferred window, never Saturday 00:xx', () => {
@@ -182,7 +185,7 @@ describe('with day spans: staying on its day uses only the tiers above the whole
   });
 });
 
-describe('with day spans: fewer per week asked: the best slots survive, not the earliest', () => {
+describe('with work days: fewer per week asked: the best slots survive, not the earliest', () => {
   it('3 → 2 with Mon 15:00 (outside its window), Tue 07:00, Wed 07:00: keeps Tue and Wed', () => {
     const h = habit({ perPeriod: 2, existingSlots: [slot('15:00', '07'), slot('07:00', '08'), slot('07:00', '09')] });
     expect(placed(input(h)).sort()).toEqual(['08T07:00', '09T07:00']);

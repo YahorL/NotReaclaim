@@ -71,7 +71,7 @@ export interface Habit {
    * Optional concrete preferred placement windows (e.g. "mornings").
    * The engine prefers these; if an occurrence cannot fit, it falls back in tiers:
    * first the free time inside working hours (when the caller supplies them), then any free time in the whole
-   * eligible day (within the period) — after work, then before it, when `ScheduleInput.daySpans` is given.
+   * eligible day (within the period) — after work, then before it, when `ScheduleInput.workDays` is given.
    */
   preferredWindows?: Interval[];
   /**
@@ -175,18 +175,33 @@ export interface ScheduleInput {
    */
   protectNowGap?: boolean;
   /**
-   * The user's working day on each calendar day of the horizon, for the habit fallback below working
-   * hours ("after work", 2026-12-06): one interval per day from the day's first schedulable start to
-   * its last end, unclipped (core: working hours ∪ category windows, wall-clock in the user's zone).
-   * A day without any is a zero-length interval at the usual start of the working day.
-   *
-   * When present, a habit that fits neither its preferred window nor working hours goes right after
-   * that day's span (one buffer after its end; from the usual start on a day without hours), earliest
-   * first; when every such evening is full, right before the span (one buffer before its start), as
-   * late as possible. A row in that after-work band is settled (see `scheduleHabit`).
-   * Absent = the previous whole-day fallback (earliest free time of the earliest open day), byte for byte.
+   * The user's working days, one per calendar day of the horizon, for the habit fallback below its
+   * preferred window and the schedulable hours ("after work", owner decisions 2026-12-06/07). See
+   * `WorkDay`. When present, such a habit goes to the first free time after one of its day's working
+   * blocks (earliest block first, one buffer after it; from the usual start on a day without working
+   * hours), and only when all of those are full, right before the day's first block, as late as
+   * possible — never before the day's `floor` (06:00 local). A row placed after work is settled (see
+   * `scheduleHabit`). Absent = the previous whole-day fallback (earliest free time of the earliest
+   * open day), byte for byte.
    */
-  daySpans?: Interval[];
+  workDays?: WorkDay[];
+}
+
+/**
+ * One calendar day in the user's zone, for the habit fallback (`ScheduleInput.workDays`). Wall-clock
+ * instants, never clipped at now or the horizon end: they describe the day, not the free time in it.
+ */
+export interface WorkDay {
+  /** Local midnight starting the day — equal to the start of a habit's allowed window for that day. */
+  start: number;
+  /** The next local midnight. A habit's allowed window ending earlier is clipped by the horizon. */
+  end: number;
+  /** The earliest a fallback placement may start on this day (06:00 local). */
+  floor: number;
+  /** The day's working-hours blocks (Settings working hours only), merged and sorted; empty on a day without. */
+  work: Interval[];
+  /** A day without working hours: where its after-work time starts (the usual start of the working day). */
+  usualStart: number;
 }
 
 /** Result of the scheduling engine. */
