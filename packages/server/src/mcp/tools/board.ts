@@ -17,7 +17,7 @@ import type { ToolContext } from '../context.js';
 import { toTaskView, type BlockView, type TaskView } from '../views.js';
 import { defineTool } from './define.js';
 import { requireSettings, zoneOf } from './read.js';
-import { awaitReplan, googleHint, placementFor, type GoogleHint, type TaskWriteResult } from './tasks.js';
+import { awaitReplan, GOOGLE_NOTE_CLAUSE, googleHint, placementFor, type GoogleHint, type TaskWriteResult } from './tasks.js';
 
 export interface MoveTaskOnBoardInput {
   taskId: string;
@@ -103,7 +103,7 @@ export async function moveTaskOnBoardTool(ctx: ToolContext, input: MoveTaskOnBoa
   // Only now, with the write's locked section returned: the replan takes the same lock.
   const replanned = await awaitReplan(replan, ctx.replanWaitMs);
   const [after, blocks] = await Promise.all([deps.repos.tasks.listByUser(userId), placementFor(ctx, task.id, settings)]);
-  return { ...await boardView(ctx, settings, after, task.id, blocks), moved: true, placement: { replanned, blocks }, ...googleHint(ctx) };
+  return { ...await boardView(ctx, settings, after, task.id, blocks), moved: true, placement: { replanned, blocks }, ...await googleHint(ctx) };
 }
 
 export function registerBoardTools(server: McpServer, ctx: ToolContext): void {
@@ -118,7 +118,7 @@ export function registerBoardTools(server: McpServer, ctx: ToolContext): void {
       'none appends at the bottom. Answers with the task (task.board is where it landed), the column and its order top to ' +
       'bottom, and moved: false when the move would change nothing — task.board shows where it is. ' +
       'After a move, placement: replanned is true when the schedule replanned in time and blocks are ' +
-      'where the task is now scheduled; false means the replan is still running — call get_calendar shortly.',
+      `where the task is now scheduled; false means the replan is still running — call get_calendar shortly. ${GOOGLE_NOTE_CLAUSE}`,
     inputSchema: {
       taskId: z.string().min(1).describe('The task id (from list_tasks)'),
       column: z.enum(BOARD_COLUMNS as [BoardColumn, ...BoardColumn[]]).describe('critical, high, medium, low or backlog'),

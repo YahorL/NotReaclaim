@@ -1,12 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import type { ScheduledBlock, Settings, Task } from '@notreclaim/db';
+import type { ScheduledBlock, Settings, Task, User } from '@notreclaim/db';
 import { GoogleTimeoutError, reconcile, type GoogleClient, type ReconcileDeps } from '@notreclaim/google';
 import { buildTestApp, toolContext } from '../fakes.js';
 import { makeReplan } from '../../src/replan-router.js';
 import { createGoogleReachability } from '../../src/google-reachability.js';
 import type { AppDeps } from '../../src/app.js';
 import {
-  addSubtaskTool, completeTaskTool, createTaskTool, deleteTaskTool, GOOGLE_DEFERRED_NOTE, updateTaskTool,
+  addSubtaskTool, completeTaskTool, createTaskTool, deleteTaskTool, GOOGLE_BROKEN_NOTE, GOOGLE_DEFERRED_NOTE, updateTaskTool,
 } from '../../src/mcp/tools/tasks.js';
 import { moveBlockTool, pinTaskTool, unpinBlockTool } from '../../src/mcp/tools/blocks.js';
 import { moveTaskOnBoardTool } from '../../src/mcp/tools/board.js';
@@ -77,8 +77,12 @@ describe('MCP write tools: the googleNote hint while planning is deferred', () =
     pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0), ...over,
   });
-  const setup = (unreachableSince: number | null) => {
+  const setup = (unreachableSince: number | null, brokenAt: Date | null = null) => {
     const built = buildTestApp({
+      users: [{
+        id: 'u1', email: 'a@example.com', passwordHash: null, isAdmin: false, googleId: 'g-1', googleRefreshToken: 'enc',
+        googleAuthBrokenAt: brokenAt, autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0),
+      } as User],
       now: () => NOW, settings, tasks: [task('t1'), task('t2'), task('t3'), task('t4')],
       blocks: [block('b-move', { engineKey: 'task:t1:0' }), block('b-unpin', { taskId: 't2', pinned: true, startsAt: new Date('2026-12-02T14:00:00.000Z'), endsAt: new Date('2026-12-02T15:00:00.000Z') })],
       googleReachability: { unreachableSince: () => unreachableSince },
@@ -86,9 +90,7 @@ describe('MCP write tools: the googleNote hint while planning is deferred', () =
     return toolContext(built, 'u1', 1000);
   };
 
-  it('every schedule-changing tool carries it while Google is marked unreachable', async () => {
-    const ctx = setup(NOW - 60_000);
-    const results: object[] = [
+  const writeAll = async (ctx: ReturnType<typeof setup>): Promise<object[]> => [
       await createTaskTool(ctx, { title: 'New', durationMinutes: 30 }),
       await updateTaskTool(ctx, { taskId: 't1', title: 'Renamed' }),
       await pinTaskTool(ctx, { taskId: 't1', start: '2026-12-03T10:00' }),
@@ -97,7 +99,11 @@ describe('MCP write tools: the googleNote hint while planning is deferred', () =
       await moveTaskOnBoardTool(ctx, { taskId: 't3', column: 'critical' }),
       await completeTaskTool(ctx, { taskId: 't3' }),
       await deleteTaskTool(ctx, { taskId: 't4' }),
-    ];
+  ];
+
+  it('every schedule-changing tool carries it while Google is marked unreachable', async () => {
+    const ctx = setup(NOW - 60_000);
+    const results = await writeAll(ctx);
     expect(GOOGLE_DEFERRED_NOTE).toMatch(/^Google Calendar can't be reached/);
     for (const r of results) expect(r).toHaveProperty('googleNote', GOOGLE_DEFERRED_NOTE);
     // A subtask never changes the schedule: no hint.
@@ -109,5 +115,12 @@ describe('MCP write tools: the googleNote hint while planning is deferred', () =
     expect(await createTaskTool(ctx, { title: 'New', durationMinutes: 30 })).not.toHaveProperty('googleNote');
     expect(await deleteTaskTool(ctx, { taskId: 't4' })).toEqual({ deleted: true });
     expect(await moveTaskOnBoardTool(ctx, { taskId: 't3', column: 'critical' })).not.toHaveProperty('googleNote');
+  });
+
+  it.each([null, NOW - 60_000])('a broken grant (owner decision 2026-12-06): every schedule-changing tool says it needs reconnecting — over the unreachable note too (unreachable since %s)', async (since) => {
+    const ctx = setup(since, new Date(NOW - 3_600_000));
+    expect(GOOGLE_BROKEN_NOTE).toMatch(/^Google Calendar needs reconnecting in NotReclaim/);
+    for (const r of await writeAll(ctx)) expect(r).toHaveProperty('googleNote', GOOGLE_BROKEN_NOTE);
+    expect(await addSubtaskTool(ctx, { taskId: 't1', title: 'step' })).not.toHaveProperty('googleNote');
   });
 });

@@ -47,17 +47,24 @@ export interface TaskWriteResult extends GoogleHint {
 export const GOOGLE_DEFERRED_NOTE =
   "Google Calendar can't be reached right now: this change is saved in NotReclaim and will reach Google Calendar when it's back.";
 
-/** A write's answer while planning is deferred carries `googleNote`; otherwise it has no such field. */
+/** Said instead while the user's Google grant is broken (`googleAuthBrokenAt`): only a reconnect helps. */
+export const GOOGLE_BROKEN_NOTE =
+  "Google Calendar needs reconnecting in NotReclaim: this change is saved here but won't reach Google Calendar until then.";
+
+/** A write's answer carries `googleNote` while Google lags behind the app; otherwise it has no such field. */
 export interface GoogleHint {
   googleNote?: string;
 }
 
 /**
  * The hint, read AFTER the write's replan was awaited (that replan is what marks Google unusable,
- * or usable again). The same state as the web's quiet note: GET /auth/google/status
- * `unreachableSince` (google-reachability.ts), which a broken connection never sets.
+ * or usable again). A broken grant (the app's red banner) comes first; otherwise the state of the
+ * web's quiet note: GET /auth/google/status `unreachableSince` (google-reachability.ts), which a
+ * broken grant never sets.
  */
-export function googleHint(ctx: ToolContext): GoogleHint {
+export async function googleHint(ctx: ToolContext): Promise<GoogleHint> {
+  const user = await ctx.deps.repos.users.findById(ctx.userId);
+  if (user?.googleAuthBrokenAt != null) return { googleNote: GOOGLE_BROKEN_NOTE };
   return ctx.deps.googleReachability?.unreachableSince(ctx.userId) != null ? { googleNote: GOOGLE_DEFERRED_NOTE } : {};
 }
 
@@ -104,7 +111,7 @@ export async function placementAfter(
 async function writeResult(ctx: ToolContext, taskId: string, replan: Promise<void>): Promise<TaskWriteResult> {
   const replanned = await awaitReplan(replan, ctx.replanWaitMs);
   const { task, upcomingBlocks: blocks } = await getTask(ctx, { taskId });
-  return { task, placement: { replanned, blocks }, ...googleHint(ctx) };
+  return { task, placement: { replanned, blocks }, ...await googleHint(ctx) };
 }
 
 const minutesToMs = (m: number) => m * MINUTE_MS;
@@ -231,7 +238,7 @@ export async function completeTaskTool(ctx: ToolContext, input: { taskId: string
 export async function deleteTaskTool(ctx: ToolContext, input: { taskId: string }): Promise<{ deleted: true } & GoogleHint> {
   const { replan } = await deleteTask(ctx, ctx.userId, input.taskId);
   await awaitReplan(replan, ctx.replanWaitMs);
-  return { deleted: true, ...googleHint(ctx) };
+  return { deleted: true, ...await googleHint(ctx) };
 }
 
 const toSubtaskView = (s: Subtask): SubtaskView => ({ id: s.id, taskId: s.taskId, title: s.title, done: s.done });
@@ -263,9 +270,12 @@ const ADDS = { destructiveHint: false, openWorldHint: false } as const;
 const IDEMPOTENT = { destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 const DESTRUCTIVE = { destructiveHint: true, openWorldHint: false } as const;
 
+/** The one clause each schedule-changing tool's description gives `googleNote`. */
+export const GOOGLE_NOTE_CLAUSE = 'googleNote, when present, says why Google Calendar is behind.';
 const PLACEMENT_NOTE =
   'Answers with the task and placement: replanned is true when the schedule replanned in time and blocks are where the task ' +
-  'is now scheduled (from now to the planning horizon); false means the replan is still running — call get_calendar shortly.';
+  'is now scheduled (from now to the planning horizon); false means the replan is still running — call get_calendar shortly. ' +
+  GOOGLE_NOTE_CLAUSE;
 const TIME_NOTE =
   "Times are ISO 8601 (YYYY-MM-DD or YYYY-MM-DDTHH:MM); without an offset they are wall time in the user's timezone.";
 
@@ -330,7 +340,7 @@ export function registerTaskTools(server: McpServer, ctx: ToolContext): void {
 
   defineTool(server, ctx, 'delete_task', {
     title: 'Delete a task',
-    description: 'Delete a task with its subtasks and scheduled blocks. This cannot be undone; to finish a task use complete_task.',
+    description: `Delete a task with its subtasks and scheduled blocks. This cannot be undone; to finish a task use complete_task. ${GOOGLE_NOTE_CLAUSE}`,
     inputSchema: { taskId },
     annotations: DESTRUCTIVE,
   }, (input) => deleteTaskTool(ctx, input));

@@ -18,7 +18,7 @@ import { formatTime, parseUserTime } from '../time.js';
 import { toBlockView, type BlockView } from '../views.js';
 import { defineTool } from './define.js';
 import { requireSettings, zoneOf } from './read.js';
-import { googleHint, MAX_DURATION_MINUTES, placementAfter, type GoogleHint, type Placement } from './tasks.js';
+import { GOOGLE_NOTE_CLAUSE, googleHint, MAX_DURATION_MINUTES, placementAfter, type GoogleHint, type Placement } from './tasks.js';
 
 const MINUTE_MS = 60_000;
 /** The shortest block `pin_task` places by default, however little of the task is left. */
@@ -108,7 +108,7 @@ export async function pinTaskTool(
       if (startMs < now) throw pastStart(startMs, zone, 'pin the task');
     },
   );
-  return { block: toBlockView(block, zone), placement: await placementAfter(ctx, input.taskId, replan, settings), ...googleHint(ctx) };
+  return { block: toBlockView(block, zone), placement: await placementAfter(ctx, input.taskId, replan, settings), ...await googleHint(ctx) };
 }
 
 export interface MoveBlockInput {
@@ -155,7 +155,7 @@ export async function moveBlockTool(
   // A patch with pinned: true is never an unpin, so the row is always updated, never removed.
   if (result.kind !== 'updated' || result.block.taskId == null) throw new Error('unreachable: a move updates a task block');
   const placement = await placementAfter(ctx, result.block.taskId, replan, settings);
-  return { block: toBlockView(result.block, zone), placement, ...googleHint(ctx) };
+  return { block: toBlockView(result.block, zone), placement, ...await googleHint(ctx) };
 }
 
 /**
@@ -186,7 +186,7 @@ export async function unpinBlockTool(
   return {
     mode: result.kind === 'removed' ? 'removed' : 'unpinned',
     placement: await placementAfter(ctx, taskId, replan, settings),
-    ...googleHint(ctx),
+    ...await googleHint(ctx),
   };
 }
 
@@ -195,7 +195,7 @@ const IDEMPOTENT = { destructiveHint: false, idempotentHint: true, openWorldHint
 
 const PLACEMENT_NOTE =
   'placement: replanned is true when the schedule replanned in time and blocks are where the task is now scheduled ' +
-  '(from now to the planning horizon); false means the replan is still running — call get_calendar shortly.';
+  `(from now to the planning horizon); false means the replan is still running — call get_calendar shortly. ${GOOGLE_NOTE_CLAUSE}`;
 const TIME_NOTE =
   "Times are ISO 8601 date-times (YYYY-MM-DDTHH:MM); without an offset they are wall time in the user's timezone.";
 const blockId = z.string().min(1).describe('The block id (from get_calendar or get_task)');

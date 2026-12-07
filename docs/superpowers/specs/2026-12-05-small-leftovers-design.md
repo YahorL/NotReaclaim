@@ -15,8 +15,13 @@ Five follow-ups from earlier review ledgers. Each was checked in the code first 
 
 - Tools: `create_task`, `update_task`, `complete_task`, `delete_task`, `move_task_on_board` (only when it moves), `pin_task`, `move_block`, `unpin_block`. Subtask and read tools never carry it. When Google is fine the answers are exactly as before (no field).
 - **How it is decided:** after the tool has waited for its replan, from the same state the web's quiet note shows (`google-reachability.ts` `unreachableSince`, served by `GET /auth/google/status`). That replan is what marks Google unusable or usable again, so `afterMutation` did not need to hand its result back.
-- A broken connection (revoked grant) never sets that state, so it gives no note. The replan in that case does report `googleDeferred: true` (with `googleBroken`), and the app shows its red banner, but an assistant calling over MCP is told nothing. **Open owner question:** should the tools say "Google Calendar needs reconnecting" then?
-- Tests: `server/test/mcp/outage.test.ts` (through the real router and reconcile, and per tool).
+- **A broken grant** (`googleAuthBrokenAt` set; owner decision 2026-12-06) gives a different note, and it takes precedence over the unreachable one:
+
+  > `googleNote`: "Google Calendar needs reconnecting in NotReclaim: this change is saved here but won't reach Google Calendar until then."
+
+  A broken grant never sets the reachability state, so without it an assistant calling over MCP would have been told nothing, while the app shows its red banner.
+- Each of these tools' descriptions says in one clause that `googleNote`, when present, says why Google Calendar is behind.
+- Tests: `server/test/mcp/outage.test.ts` (through the real router and reconcile, and per tool, for both notes).
 
 ## 2. Per-entry back-off for pending Google deletes
 
