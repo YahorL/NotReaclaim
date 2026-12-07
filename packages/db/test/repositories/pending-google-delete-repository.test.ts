@@ -82,11 +82,11 @@ describe('PendingGoogleDeleteRepository', () => {
   it('listToTry with a back-off: only entries due again, filtered BEFORE the limit; the same rule as isDueForRetry', async () => {
     const u = await users.create({ email: 'pg@example.com' });
     const M = 60_000;
-    const backoff = { now: at(600), waitMs: [0, 10 * M, 20 * M, 40 * M, 80 * M, 160 * M, 320 * M, 360 * M] };
+    const backoff = { now: at(600), waitMs: [0, 10 * M, 20 * M, 40 * M, 60 * M] };
     // [event, attempts, minutes before now of the last failed try (null: never)] — created oldest first.
     const seed: Array<[string, number, number | null]> = [
       ['one-9min', 1, 9], ['one-10min', 1, 10], ['two-19min', 2, 19], ['two-20min', 2, 20],
-      ['seven-359min', 7, 359], ['nine-360min', 9, 360], ['legacy', 3, null], ['fresh', 0, null],
+      ['four-59min', 4, 59], ['nine-60min', 9, 60], ['legacy', 3, null], ['fresh', 0, null],
     ];
     for (const [i, [id, attempts, ago]] of seed.entries()) {
       await repo.enqueue(u.id, [{ calendarId: 'cal', eventId: id }], { now: at(i) });
@@ -95,7 +95,7 @@ describe('PendingGoogleDeleteRepository', () => {
       });
     }
     const due = (await repo.listToTry(u.id, 10, backoff)).map((r) => r.googleEventId);
-    expect(due).toEqual(['fresh', 'one-10min', 'two-20min', 'legacy', 'nine-360min']);
+    expect(due).toEqual(['fresh', 'one-10min', 'two-20min', 'legacy', 'nine-60min']);
     const all = await repo.listToTry(u.id, 10);
     expect(all.filter((r) => isDueForRetry(r, backoff)).map((r) => r.googleEventId)).toEqual(due);
     // The two oldest entries wait: a limit of 1 still gets a due one.

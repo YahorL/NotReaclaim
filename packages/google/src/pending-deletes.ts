@@ -18,11 +18,12 @@ export const PENDING_DELETE_MAX_PER_USER = 1000;
 export const PENDING_DELETE_DRAIN_PER_CYCLE = 25;
 /**
  * Per-entry back-off (2026-12-05): an entry that failed `n` times is not tried again until
- * min(2^n × 5 min, 6 h) after its last failed try — 10 min, 20, 40, 80, 160, 320, then 6 h. Index
+ * min(2^n × 5 min, 1 h) after its last failed try — 10 min, 20, 40, then every hour (owner
+ * decision 2026-12-06: 1 h, not 6 h). Index
  * `n` is the wait after `n` failures; the last value holds beyond (listToTry's RetryBackoff).
  */
-export const PENDING_DELETE_BACKOFF_MS: readonly number[] = [0, 1, 2, 3, 4, 5, 6, 7]
-  .map((n) => Math.min(2 ** n * 5 * 60_000, 6 * 60 * 60_000));
+export const PENDING_DELETE_BACKOFF_MS: readonly number[] = [0, 1, 2, 3, 4]
+  .map((n) => Math.min(2 ** n * 5 * 60_000, 60 * 60_000));
 
 /** Why entries were dropped without being confirmed: too old, over the bound, or refused for good. */
 export type PendingDropReason = 'age' | 'bound' | 'refused';

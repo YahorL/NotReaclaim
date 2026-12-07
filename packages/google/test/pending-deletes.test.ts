@@ -335,11 +335,11 @@ describe('one entry Google keeps failing on does not hold the others back (head-
 });
 
 describe('per-entry back-off (2026-12-05): an entry Google keeps failing on is tried less and less often', () => {
-  it('the waits: min(2^attempts × 5 min, 6 h) — 10, 20, 40, 80, 160, 320 minutes, then 6 hours', () => {
-    expect(PENDING_DELETE_BACKOFF_MS.map((ms) => ms / M)).toEqual([5, 10, 20, 40, 80, 160, 320, 360]);
+  it('the waits: min(2^attempts × 5 min, 1 h) — 10, 20, 40 minutes, then every hour', () => {
+    expect(PENDING_DELETE_BACKOFF_MS.map((ms) => ms / M)).toEqual([5, 10, 20, 40, 60]);
   });
 
-  it('polled every 5 minutes: a stuck entry is tried at 08:10, 08:20, 08:40, 09:20, 10:40 — while a new entry is drained at once', async () => {
+  it('polled every 5 minutes: a stuck entry is tried at 08:10, 08:20, 08:40, 09:20, 10:20 — while a new entry is drained at once', async () => {
     const w = world([task('a', 3, 60)]);
     await w.cycle('08:00');
     await recordPendingDeletes(w.pending, 'u1', [{ calendarId: 'cal-auto', eventId: 'stuck' }], at('08:00'));
@@ -356,8 +356,8 @@ describe('per-entry back-off (2026-12-05): an entry Google keeps failing on is t
       await w.cycle(clock);
       if (clock === '09:00') expect(w.pending.all().map((e) => e.googleEventId)).toEqual(['stuck']); // 'new' went at once
     }
-    expect(triedAt).toEqual(['08:10', '08:20', '08:40', '09:20', '10:40']);
-    expect(w.pending.all()).toMatchObject([{ googleEventId: 'stuck', attempts: 5, lastAttemptAt: new Date(at('10:40')) }]);
+    expect(triedAt).toEqual(['08:10', '08:20', '08:40', '09:20', '10:20']);
+    expect(w.pending.all()).toMatchObject([{ googleEventId: 'stuck', attempts: 5, lastAttemptAt: new Date(at('10:20')) }]);
   });
 });
 

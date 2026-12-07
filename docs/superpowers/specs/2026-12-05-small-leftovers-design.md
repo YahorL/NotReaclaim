@@ -31,15 +31,15 @@ Five follow-ups from earlier review ledgers. Each was checked in the code first 
 
 **What changed (owner may veto the numbers).**
 - New nullable column `PendingGoogleDelete.lastAttemptAt`. Migration `20261205000000_pending_google_delete_backoff` is additive. It was tested fresh, and as an upgrade over a database that already held an entry with `attempts = 3`: that entry keeps its count, gets `NULL`, and is tried at the next drain.
-- **The rule** is the one the pending-deletes spec named: an entry that failed `n` times is not tried again until `min(2^n × 5 min, 6 h)` after its last failed try. That is 10, 20, 40, 80, 160 and 320 minutes, then every 6 hours. It is `PENDING_DELETE_BACKOFF_MS` in `google/src/pending-deletes.ts`.
+- **The rule:** an entry that failed `n` times is not tried again until `min(2^n × 5 min, 1 h)` after its last failed try. That is 10, 20 and 40 minutes, then every hour. It is `PENDING_DELETE_BACKOFF_MS` in `google/src/pending-deletes.ts`. The pending-deletes spec had named a 6-hour cap; the owner chose 1 hour (2026-12-06).
 - An entry with no `lastAttemptAt` is always due: never failed, or failed before the column existed.
 - **The filter runs in the query, before the 25-per-cycle limit,** so entries still waiting never take the places of due ones.
-- The two entries a Google-wide stop lands on are backed off too. Each healthy cycle that hits such a stop raises their `attempts`, so after hours of Google failing on deletes while the rest of the cycle works, they can wait up to 6 hours after Google is fine again. **Veto alternative:** do not stamp `lastAttemptAt` on the entries a two-in-a-row stop lands on (count the attempt only).
-- An entry stuck for the whole 30 days now costs about 125 calls instead of about 8,600. The other rules are unchanged: fewest attempts first, two failures in a row stop the drain, 30 days, 1,000 per user.
+- The two entries a Google-wide stop lands on are backed off too. Each healthy cycle that hits such a stop raises their `attempts`, so after hours of Google failing on deletes while the rest of the cycle works, they can wait up to an hour after Google is fine again. Kept as built (owner decision 2026-12-06).
+- An entry stuck for the whole 30 days now costs about 720 calls instead of about 8,600. The other rules are unchanged: fewest attempts first, two failures in a row stop the drain, 30 days, 1,000 per user.
 - **Rejected:** a `nextAttemptAt` column. It would put the policy into the data, and the ledger named `lastAttemptAt`. Also rejected: a back-off derived from the poll interval, which the google package does not know.
 - Tests:
   - db (real Postgres): the filter at each level and its boundary, the stamp, and filter-before-limit;
-  - google: a stuck entry polled every 5 minutes is tried at 08:10, 08:20, 08:40, 09:20 and 10:40, while a new entry still drains at once;
+  - google: a stuck entry polled every 5 minutes is tried at 08:10, 08:20, 08:40, 09:20 and 10:20, while a new entry still drains at once;
   - one existing test now expects 2 attempts instead of 3, because the back-off skipped a cycle.
 
 ## 3. "Not here" and a held task's budget
