@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import type { ScheduledBlock, Settings, Task } from '@notreclaim/db';
 import { planLocally } from '@notreclaim/core';
-import { NOT_RUNNING_STOP_MESSAGE } from '../src/schedule-routes.js';
+import { ENDED_START_MESSAGE, NOT_RUNNING_STOP_MESSAGE } from '../src/schedule-routes.js';
 import { buildTestApp, tokenFor } from './fakes.js';
 
 const iso = (hhmm: string) => new Date(`2026-01-05T${hhmm.length === 5 ? `${hhmm}:00` : hhmm}.000Z`); // Monday, UTC
@@ -92,6 +92,101 @@ describe('POST /schedule/:id/stop pauses the task', () => {
   });
 });
 
+describe('Stop says whether it paused the task (taskPausedUntil), and pauses only when there is something to wait', () => {
+  it('a pausing Stop answers the pause end', async () => {
+    const s = await session({ blocks: [started('b1', 'tX', '09:00', '10:00')], tasks: [task('tX')] });
+    const res = await s.send('POST', '/schedule/b1/stop', '09:15');
+    expect(res.json()).toMatchObject({ id: 'b1', taskPausedUntil: '2026-01-05T09:45:00.000Z' });
+  });
+
+  for (const manual of [false, true]) {
+    const mode = manual ? 'manual' : 'automatic';
+    it(`${mode}, A: Stop that does not shorten the block (the last 7.5 minutes) pauses nothing; the later part stays`, async () => {
+      const s = await session({
+        blocks: [started('b1', 'tX', '09:00', '10:00'), block('b2', 'tX', '11:00', '12:00', { engineKey: 'task:tX:1' })],
+        tasks: [task('tX', { durationMs: 2 * 3_600_000 })], manual,
+      });
+      const res = await s.send('POST', '/schedule/b1/stop', '09:55');
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ endsAt: '2026-01-05T10:00:00.000Z', pinned: true, taskPausedUntil: null });
+      expect(await s.pausedUntil('tX')).toBeNull();
+    });
+
+    it(`${mode}, B: Stop that leaves the task nothing to plan pauses nothing (the stopped block counted at its new end)`, async () => {
+      const s = await session({
+        blocks: [started('a', 'tX', '08:00', '08:45'), started('b1', 'tX', '09:00', '10:00')], tasks: [task('tX')], manual,
+      });
+      const res = await s.send('POST', '/schedule/b1/stop', '09:05'); // the floor: ends 09:15, still ahead; 45 + 15 = 60
+      expect(res.json()).toMatchObject({ endsAt: '2026-01-05T09:15:00.000Z', taskPausedUntil: null });
+      expect(await s.pausedUntil('tX')).toBeNull();
+    });
+
+    it(`${mode}, B: an earlier pause still ahead is cleared when nothing is left`, async () => {
+      const s = await session({
+        blocks: [started('a', 'tX', '08:00', '08:45'), started('b1', 'tX', '09:00', '10:00')],
+        tasks: [task('tX', { pausedUntil: iso('09:30') })], manual,
+      });
+      expect((await s.send('POST', '/schedule/b1/stop', '09:15')).json()).toMatchObject({ taskPausedUntil: null });
+      expect(await s.pausedUntil('tX')).toBeNull();
+    });
+  }
+
+  it('B uses the task view\'s spent rule: a finished never-Started block counts in automatic tracking, not in manual', async () => {
+    const rows = () => [block('a', 'tX', '08:00', '08:45', { engineKey: null }), started('b1', 'tX', '09:00', '10:00')];
+    const auto = await session({ blocks: rows(), tasks: [task('tX')] });
+    expect((await auto.send('POST', '/schedule/b1/stop', '09:15')).json()).toMatchObject({ taskPausedUntil: null });
+    const manual = await session({ blocks: rows(), tasks: [task('tX')], manual: true });
+    expect((await manual.send('POST', '/schedule/b1/stop', '09:15')).json()).toMatchObject({ taskPausedUntil: '2026-01-05T09:45:00.000Z' });
+  });
+
+  it('A with time left keeps an earlier pause as it is', async () => {
+    const s = await session({
+      blocks: [started('b1', 'tX', '09:00', '10:00')], tasks: [task('tX', { durationMs: 2 * 3_600_000, pausedUntil: iso('10:05') })],
+    });
+    expect((await s.send('POST', '/schedule/b1/stop', '09:55')).json()).toMatchObject({ taskPausedUntil: null });
+    expect(await s.pausedUntil('tX')).toEqual(iso('10:05'));
+  });
+});
+
+describe('manual tracking: Stop on a begun block that was never Started is refused (it never counted)', () => {
+  it('400 with the plain message; nothing written', async () => {
+    const s = await session({ blocks: [block('b1', 'tX', '09:00', '10:00')], tasks: [task('tX')], manual: true });
+    const res = await s.send('POST', '/schedule/b1/stop', '09:15');
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ code: 'bad_request', message: NOT_RUNNING_STOP_MESSAGE });
+    expect((await s.ctx.scheduledBlocks.findById('u1', 'b1'))!.endsAt).toEqual(iso('10:00'));
+    expect(await s.pausedUntil('tX')).toBeNull();
+    expect(s.ctx.emitted).toEqual([]);
+  });
+});
+
+describe('leaving the plan ends the pause (decision D)', () => {
+  for (const status of ['completed', 'backlog', 'archived'] as const) {
+    it(`PATCH status ${status} clears pausedUntil`, async () => {
+      const s = await session({ blocks: [], tasks: [task('tX', { pausedUntil: iso('09:45') })] });
+      expect((await s.send('PATCH', '/tasks/tX', '09:20', { status })).statusCode).toBe(200);
+      expect(await s.pausedUntil('tX')).toBeNull();
+    });
+  }
+
+  it('a PATCH that keeps the task in the plan leaves the pause', async () => {
+    const s = await session({ blocks: [], tasks: [task('tX', { pausedUntil: iso('09:45') })] });
+    await s.send('PATCH', '/tasks/tX', '09:20', { status: 'pending', title: 'renamed' });
+    expect(await s.pausedUntil('tX')).toEqual(iso('09:45'));
+  });
+
+  it('reopening a completed task plans it straight away (no pause left)', async () => {
+    const s = await session({ blocks: [started('b1', 'tX', '09:00', '10:00')], tasks: [task('tX', { durationMs: 2 * 3_600_000 })] });
+    await s.send('POST', '/schedule/b1/stop', '09:15');
+    await s.send('PATCH', '/tasks/tX', '09:20', { status: 'completed' });
+    await s.send('PATCH', '/tasks/tX', '09:25', { status: 'pending' });
+    expect(await s.pausedUntil('tX')).toBeNull();
+    await planLocally(s.ctx.deps.repos, s.ctx.scheduledBlocks, 'u1', iso('09:25').getTime());
+    const rest = (await s.rows()).filter((r) => r.id !== 'b1');
+    expect(rest[0]!.startsAt).toEqual(iso('09:25'));
+  });
+});
+
 describe('POST /schedule/:id/stop refuses a block that is not running', () => {
   it.each([
     ['still to come', block('b1', 'tX', '11:00', '12:00')],
@@ -141,6 +236,19 @@ describe('the pause ends early', () => {
     expect(await s.pausedUntil('tX')).toBeNull();
   });
 
+  it('Start on a block of the paused task that has already ended is refused, and the pause stays', async () => {
+    const s = await session({
+      blocks: [started('b1', 'tX', '09:00', '10:00'), block('old', 'tX', '07:00', '08:00', { engineKey: 'task:tX:1' })],
+      tasks: [task('tX', { durationMs: 3 * 3_600_000 })],
+    });
+    await s.send('POST', '/schedule/b1/stop', '09:15');
+    expect(await s.pausedUntil('tX')).toEqual(iso('09:45'));
+    const res = await s.send('POST', '/schedule/old/start', '09:20');
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ code: 'bad_request', message: ENDED_START_MESSAGE });
+    expect(await s.pausedUntil('tX')).toEqual(iso('09:45'));
+  });
+
   it('Start on ANOTHER task leaves the paused one paused', async () => {
     const s = await session({ blocks: [started('b1', 'tX', '09:00', '10:00'), block('b2', 'tY', '11:00', '12:00')], tasks: [task('tX'), task('tY')] });
     await s.send('POST', '/schedule/b1/stop', '09:15');
@@ -148,8 +256,11 @@ describe('the pause ends early', () => {
     expect(await s.pausedUntil('tX')).toEqual(iso('09:45'));
   });
 
-  it('Start on a task with no pause writes nothing to the task', async () => {
-    const s = await session({ blocks: [block('b1', 'tX', '11:00', '12:00')], tasks: [task('tX')] });
+  it.each([
+    ['no pause', null],
+    ['a pause already over', iso('09:00')],
+  ])('Start on a task with %s writes nothing to the task', async (_name, pausedUntil) => {
+    const s = await session({ blocks: [block('b1', 'tX', '11:00', '12:00')], tasks: [task('tX', { pausedUntil })] });
     const before = { ...(await s.ctx.tasks.findById('u1', 'tX'))! };
     await s.send('POST', '/schedule/b1/start', '09:30');
     expect(await s.ctx.tasks.findById('u1', 'tX')).toEqual(before);

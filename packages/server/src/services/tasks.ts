@@ -86,8 +86,8 @@ export async function createTask(
 
 /**
  * Applies a partial update. The chunk order is checked against the merged values; a status
- * change sets or clears `completedAt`; a status that leaves the plan ends the task's running
- * pieces under the lock. The replan starts only after that section has returned.
+ * change sets or clears `completedAt`; a status that leaves the plan clears the task's pause after
+ * Stop and ends its running pieces under the lock. The replan starts only after that section has returned.
  */
 export async function updateTask(
   ctx: ServiceContext, userId: string, id: string, body: UpdateTaskBody,
@@ -110,6 +110,9 @@ export async function updateTask(
     ...(rest.status !== undefined
       ? { completedAt: rest.status === 'completed' ? new Date(now) : null }
       : {}),
+    // Leaving the plan ends a pause after Stop (decision D, 2026-12-06): a task reopened later is
+    // planned straight away.
+    ...(rest.status !== undefined && LEAVES_PLAN.has(rest.status) ? { pausedUntil: null } : {}),
   };
   const task = await deps.repos.tasks.update(userId, id, data);
   if (rest.status !== undefined && LEAVES_PLAN.has(rest.status)) {

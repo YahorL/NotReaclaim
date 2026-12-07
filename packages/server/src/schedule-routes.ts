@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { computeDesiredSchedule, exactStartMs, isStoppable, startBlockPatch, stopBlockEndMs, stopPauseUntilMs } from '@notreclaim/core';
+import { computeDesiredSchedule, exactStartMs, isStoppable, startBlockPatch, stopBlockEndMs, stopPauseFor } from '@notreclaim/core';
 import { NotFoundError, type ScheduledBlock, type UpdateScheduledBlockInput } from '@notreclaim/db';
 import type { AppDeps, AfterMutation } from './app.js';
 import { isMirrored, prefetchAccessToken, type PrefetchedToken } from './google-writeback.js';
@@ -200,9 +200,9 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
         if (ended === 'needs-token') return 'needs-token' as const;
       }
       // Start on any block of a task ends its pause after Stop (decision 2026-12-05): the user is
-      // back on it. Written only when there is a pause to end.
+      // back on it. Written only when a pause is still ahead (one already over is left as it is).
       const task = await deps.repos.tasks.findById(userId, row.taskId);
-      if (task?.pausedUntil != null) await deps.repos.tasks.update(userId, row.taskId, { pausedUntil: null });
+      if (task?.pausedUntil != null && task.pausedUntil.getTime() > now) await deps.repos.tasks.update(userId, row.taskId, { pausedUntil: null });
       return deps.repos.scheduledBlocks.update(userId, row.id, patch);
     });
     let block = await attempt(null);
@@ -218,31 +218,48 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
   });
 
   /**
-   * Stop (pause after Stop, decision 2026-12-05): ends a RUNNING task block at round15(now) (never
-   * before start + 15 min, never after its end) and pins it; and the rest of its task waits — the
-   * task's `pausedUntil` is set to 30 minutes after the press or the new end, whichever is later
-   * (core stopPauseUntilMs), so the replan places nothing of it before then. Other tasks are not
-   * paused. Both writes under the lock, from the arrival clock. A block that is not running (still
-   * to come, or already ended: core isStoppable, the union of the web's "running" rules) is refused
-   * with 400 and nothing is written; 404 for an unknown block, 400 for a non-task one.
+   * Stop (pause after Stop, decisions 2026-12-05/06): ends a RUNNING task block at round15(now)
+   * (never before start + 15 min, never after its end) and pins it; and the rest of its task waits
+   * — the task's `pausedUntil` is set to 30 minutes after the press or the new end, whichever is
+   * later (core stopPauseUntilMs), so the replan places nothing of it before then. Other tasks are
+   * not paused. No pause when the Stop did not shorten the block, nor when the task has nothing
+   * left after it (core stopPauseFor); in that last case an earlier pause is cleared too. The
+   * answer is the block plus `taskPausedUntil`: the pause THIS Stop set, or null — what the web's
+   * "paused" toast follows. All under the lock, from the arrival clock. A block that is not running
+   * by the tracking mode's rule (core isStoppable: still to come, already ended, or in manual
+   * tracking never Started) is refused with 400 and nothing is written; 404 for an unknown block,
+   * 400 for a non-task one.
    */
   app.post('/schedule/:id/stop', guard, async (request, reply) => {
     const now = deps.now();
     const { id } = idParamSchema.parse(request.params);
     const { userId } = request;
-    const block = await deps.withUserLock(userId, async () => {
+    const result = await deps.withUserLock(userId, async () => {
       const row = await deps.repos.scheduledBlocks.findById(userId, id);
       if (!row) throw new NotFoundError(`ScheduledBlock ${id} not found`);
       if (!row.taskId) return null;
-      if (!isStoppable(row, now, false)) throw new BadRequestError(NOT_RUNNING_STOP_MESSAGE);
+      const settings = await deps.repos.settings.getByUserId(userId);
+      // The web's mode rule (trackingModeOf): automatic only when it says so.
+      if (!isStoppable(row, now, settings?.requireStartToTrack !== false)) throw new BadRequestError(NOT_RUNNING_STOP_MESSAGE);
       const end = stopBlockEndMs(row.startsAt.getTime(), row.endsAt.getTime(), now);
-      const stopped = await deps.repos.scheduledBlocks.update(userId, row.id, { endsAt: new Date(end), pinned: true });
+      // Decided from the rows as they are before the write, by the task view's spent rule (withSpent).
       // The block's task always exists (cascade); a missing one only means nothing to pause.
-      if (await deps.repos.tasks.findById(userId, row.taskId)) {
-        await deps.repos.tasks.update(userId, row.taskId, { pausedUntil: new Date(stopPauseUntilMs(now, end)) });
+      const task = await deps.repos.tasks.findById(userId, row.taskId);
+      const blocks = await deps.repos.scheduledBlocks.listByUserInRange(userId, new Date(0), new Date(now));
+      const decision = task && stopPauseFor({
+        task, stopped: row, newEndMs: end, blocks, requireStartToTrack: settings?.requireStartToTrack ?? false, now,
+      });
+      const stopped = await deps.repos.scheduledBlocks.update(userId, row.id, { endsAt: new Date(end), pinned: true });
+      if (!task || !decision) return { stopped, pausedUntil: null };
+      const { untilMs, leftMs } = decision;
+      if (untilMs != null) {
+        await deps.repos.tasks.update(userId, task.id, { pausedUntil: new Date(untilMs) });
+      } else if (leftMs <= 0 && task.pausedUntil != null) {
+        await deps.repos.tasks.update(userId, task.id, { pausedUntil: null });
       }
-      return stopped;
+      return { stopped, pausedUntil: untilMs == null ? null : new Date(untilMs) };
     });
+    const block = result && { ...result.stopped, taskPausedUntil: result.pausedUntil };
     if (!block) return reply.code(400).send({ code: 'bad_request', message: 'Only task blocks can be stopped' });
     // `schedule` and `tasks` (the task's pause and spent time moved).
     announceBlockWrite(userId);

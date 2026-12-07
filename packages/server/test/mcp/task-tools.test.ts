@@ -265,6 +265,16 @@ describe('update_task and complete_task', () => {
     expect(viaTool.reconcileCalls).toHaveLength(1);
     expect(out.task).toMatchObject({ id: 't1', status: 'completed' });
   });
+
+  it('complete_task, and update_task to backlog, end a pause after Stop (decision D)', async () => {
+    const paused = { pausedUntil: new Date(NOW + 20 * MIN) };
+    const done = buildTestApp({ now: () => NOW, settings: settingsRow(), tasks: [taskRow('t1', paused)] });
+    await completeTaskTool(toolContext(done), { taskId: 't1' });
+    expect((await stored(done, 't1'))!.pausedUntil).toBeNull();
+    const parked = buildTestApp({ now: () => NOW, settings: settingsRow(), tasks: [taskRow('t1', paused)] });
+    await updateTaskTool(toolContext(parked), { taskId: 't1', status: 'backlog' });
+    expect((await stored(parked, 't1'))!.pausedUntil).toBeNull();
+  });
 });
 
 describe('waiting for the replan', () => {
