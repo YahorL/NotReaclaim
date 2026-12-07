@@ -29,7 +29,7 @@ Five follow-ups from earlier review ledgers. Each was checked in the code first 
 
 **Could it be done without a column?** No. The table has `attempts` and `createdAt` only, no `updatedAt`. A back-off computed from `createdAt` and the attempt count gives no back-off to an old entry with few attempts, which is exactly the state right after an outage. So it needs the time of the last try.
 
-**What changed (owner may veto the numbers).**
+**What changed (cap and stamping settled by the owner, 2026-12-06).**
 - New nullable column `PendingGoogleDelete.lastAttemptAt`. Migration `20261205000000_pending_google_delete_backoff` is additive. It was tested fresh, and as an upgrade over a database that already held an entry with `attempts = 3`: that entry keeps its count, gets `NULL`, and is tried at the next drain.
 - **The rule:** an entry that failed `n` times is not tried again until `min(2^n × 5 min, 1 h)` after its last failed try. That is 10, 20 and 40 minutes, then every hour. It is `PENDING_DELETE_BACKOFF_MS` in `google/src/pending-deletes.ts`. The pending-deletes spec had named a 6-hour cap; the owner chose 1 hour (2026-12-06).
 - An entry with no `lastAttemptAt` is always due: never failed, or failed before the column existed.
@@ -56,7 +56,7 @@ Five follow-ups from earlier review ledgers. Each was checked in the code first 
 - **Known limit, accepted by the owner (2026-12-06):** any later write to one of the task's rows retires the marker, not only the write that re-placed the hour (a Google id stored, a drift pull). If the removed hour had found no room, it then waits until the running Started block ends, and its unscheduled warning disappears until then. At the block's end both come back. A test pins this: never above the task's remaining time, and the warning returns once the block has ended.
 - The `endsAt > now` filter was untested. It is now pinned at its boundary: a marker ending exactly now does not count, and one ending 1 ms later does.
 
-**Not fixed: needs a schema change (owner decision).** × on the *replacement* of a removed piece brings the first marker back. That includes a piece that grew to take the removed hour: × on it brings the first marker back the same way (tested). The replacement row was what retired it, and once that row is removed nothing shows the first hour was re-placed. The held task can then plan up to its whole remaining time while held. No rule without a column separates this from "two quick ×", where both markers must count. Closing it needs the removed row's `createdAt` stored on the marker. It is bounded by the task's remaining time; a test documents it and the not-here spec lists it as a known limit.
+**Not fixed: needs a schema change (owner decision).** × on the *replacement* of a removed piece brings the first marker back, whether the replacement is a new piece or an existing piece that grew to take the hour (both tested). That row was what retired the marker, and once it is removed nothing shows the first hour was re-placed. The held task can then plan up to its whole remaining time while held. No rule without a column separates this from "two quick ×", where both markers must count. Closing it needs the removed row's `createdAt` stored on the marker. It is bounded by the task's remaining time; a test documents it and the not-here spec lists it as a known limit.
 
 ## 4. A running legacy un-pinned Started row sent to Google twice
 
@@ -77,7 +77,7 @@ No web path sends it: the web Starts only `nextBlock` or `startNext`, both of wh
 
 ## Known limits
 
-- **The first MCP write of an outage where Google hangs carries no `googleNote`.** The tool waits at most 8 s for its replan (`DEFAULT_REPLAN_WAIT_MS`), and a Calendar call that hangs times out only after 15 s, so the answer comes back before the replan has marked Google unreachable: `replanned: false` is the signal then. Later writes carry the note.
+- **The first MCP write of an outage where Google hangs carries no `googleNote`.** The tool waits at most 8 s for its replan (`DEFAULT_REPLAN_WAIT_MS`), and a Calendar call that hangs times out only after 15 s, so the answer comes back before the replan has marked Google unreachable: `replanned: false` is the signal then. Writes after that replan has settled carry the note.
 
 ## Commits
 
