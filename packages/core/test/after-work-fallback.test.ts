@@ -7,6 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import type { CalendarEvent, Habit, Task } from '@notreclaim/db';
 import { assembleScheduleInput } from '../src/assemble.js';
+import { computeDesiredSchedule } from '../src/compute.js';
 import { fakeRepos, makeBlock, makeCategory, makeEvent, makeHabit, makeTask } from './fakes.js';
 import { at, M, MON, noWrites, rng, weekdaySettings, world } from './replan-world.js';
 
@@ -100,6 +101,20 @@ describe('before work only when every band is full: the LATEST slot, never befor
     await w.replan(at('20:00'));
     expect(w.store.rows()).toEqual([]);
     expect((await w.preview(at('20:00'))).unscheduled).toMatchObject([{ sourceType: 'habit', sourceId: 'T', remainingMs: 30 * M }]);
+  });
+});
+
+describe('only the Settings working hours define "after work" (owner decision 2026-12-07)', () => {
+  it('hours 09–17 and a 19–21 category window, both booked: 17:10, not after the category window', async () => {
+    const evening = makeCategory({ id: 'c2', isDefault: false, windows: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, startMinute: 1140, endMinute: 1260 })) as never });
+    const tue = makeHabit({ id: 'T', title: 'T', priority: 2, chunkMs: 30 * M, perPeriod: 1, eligibleDays: [2] });
+    const busy = [
+      makeEvent({ id: 'w', googleEventId: 'gw', startsAt: new Date(at('09:00', day(1))), endsAt: new Date(at('17:00', day(1))) }),
+      makeEvent({ id: 'c', googleEventId: 'gc', startsAt: new Date(at('19:00', day(1))), endsAt: new Date(at('21:00', day(1))) }),
+    ];
+    const w = world([], { taskBufferMs: 10 * M }, busy, [tue]);
+    const plan = await computeDesiredSchedule({ ...fakeRepos({ settings: w.settings, events: busy, habits: [tue], categories: [makeCategory(), evening] }), scheduledBlocks: { listByUserInRange: w.store.listByUserInRange } }, 'u1', at('20:00'));
+    expect(plan.blocks.map((b) => new Date(b.start).toISOString().slice(5, 16))).toEqual(['01-06T17:10']);
   });
 });
 
