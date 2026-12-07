@@ -644,7 +644,40 @@ export function useStopBlockMutation() {
     (api, id: string) => api.stopBlock(id),
     [queryKeys.scheduleRoot, queryKeys.tasksRoot],
     { plannerWrite: 'blockStop' },
-    writeBlockRow,
+    // The block row only: `taskPausedUntil` is the task's, for the caller's "paused" toast.
+    (client, data) => {
+      if (!data || typeof data !== 'object') return;
+      const { taskPausedUntil: _pause, ...row } = data;
+      writeBlockRow(client, row);
+    },
     [queryKeys.scheduleRoot, queryKeys.tasksRoot],
   ));
+}
+
+/**
+ * Resume (pause after Stop): PATCH /tasks/:id { pausedUntil: null }. The pause leaves every cached
+ * task list at once (the "Paused until" line goes with it), after cancelling a tasks refetch in
+ * flight that would bring it back; a failure puts the lists back. Tasks + schedule refresh once
+ * settled (the replan places the rest).
+ */
+export function useResumeTaskMutation() {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.updateTask(id, { pausedUntil: null }),
+    onMutate: async (id: string) => {
+      await qc.cancelQueries({ queryKey: queryKeys.tasksRoot });
+      const snapshots = qc.getQueriesData<unknown>({ queryKey: queryKeys.tasksRoot });
+      qc.setQueriesData<unknown>({ queryKey: queryKeys.tasksRoot }, (old: unknown) => (Array.isArray(old)
+        ? (old as Array<{ id: string }>).map((t) => (t.id === id ? { ...t, pausedUntil: null } : t))
+        : old));
+      return { snapshots };
+    },
+    onError: (_e, _id, context) => {
+      for (const [key, data] of context?.snapshots ?? []) qc.setQueryData(key, data);
+    },
+    onSettled: () => {
+      for (const queryKey of TASK_ROOTS) invalidateRoot(qc, queryKey);
+    },
+  });
 }

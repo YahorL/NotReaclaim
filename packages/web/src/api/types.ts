@@ -118,6 +118,13 @@ export interface ScheduledBlock {
 }
 
 /**
+ * POST /schedule/:id/stop's answer: the stopped block, plus the pause after Stop THIS Stop set on
+ * its task (ISO), or null when it paused nothing (it did not shorten the block, or the task has
+ * nothing left). The "paused" toast follows it.
+ */
+export type StopBlockResult = ScheduledBlock & { taskPausedUntil: string | null };
+
+/**
  * PATCH /schedule/:id's answer when it removed the block instead of updating it: unpinning a
  * hand-placed task block that was never Started and has not begun (the replan re-places its time).
  */

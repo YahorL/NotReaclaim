@@ -4,6 +4,8 @@ import type { ScheduledBlock } from '../../api/types';
 import { renderWithProviders, fakeApiClient } from '../../test/fakes';
 import { NextUpCard, followingBlock } from './NextUpCard';
 import { ToastProvider } from '../shell/ToastProvider';
+import { PlannerWriteFeedback } from '../shell/PlannerWriteFeedback';
+import { ApiError } from '../../api/client';
 
 const NOW = Date.parse('2026-01-05T14:00:00.000Z'); // Monday 14:00 (TZ=UTC)
 
@@ -41,30 +43,41 @@ describe('NextUpCard', () => {
     await waitFor(() => expect(stopBlock).toHaveBeenCalledWith('r1'));
   });
 
-  it('Stop: once stopped, a toast says the task is paused, and its Resume now resumes the task', async () => {
-    const stopBlock = vi.fn(async () => ({} as never));
+  const runningRow = block({ id: 'r1', title: 'Doing it', startsAt: '2026-01-05T13:30:00.000Z', endsAt: '2026-01-05T14:45:00.000Z', startedAt: '2026-01-05T13:30:00.000Z' });
+  const stoppedRow = { ...runningRow, endsAt: '2026-01-05T14:00:00.000Z', pinned: true };
+
+  it('Stop: when the server paused the task, a toast says until when, and its Resume now resumes the task', async () => {
+    const stopBlock = vi.fn(async () => ({ ...stoppedRow, taskPausedUntil: '2026-01-05T14:30:00.000Z' }) as never);
     const updateTask = vi.fn(async () => ({} as never));
-    const api = fakeApiClient({
-      getSchedule: vi.fn(async () => [block({ id: 'r1', title: 'Doing it', startsAt: '2026-01-05T13:30:00.000Z', endsAt: '2026-01-05T14:45:00.000Z', startedAt: '2026-01-05T13:30:00.000Z' })]),
-      stopBlock, updateTask,
-    });
+    const api = fakeApiClient({ getSchedule: vi.fn(async () => [runningRow]), stopBlock, updateTask });
     renderWithProviders(<ToastProvider><NextUpCard now={() => NOW} /></ToastProvider>, { api });
     fireEvent.click(await screen.findByTestId('stop-task'));
-    await waitFor(() => expect(screen.getByTestId('toast')).toHaveTextContent('"Doing it" paused for 30 min'));
+    await waitFor(() => expect(screen.getByTestId('toast')).toHaveTextContent('"Doing it" paused until 2:30 PM'));
     fireEvent.click(screen.getByRole('button', { name: 'Resume now' }));
     await waitFor(() => expect(updateTask).toHaveBeenCalledWith('t1', { pausedUntil: null }));
   });
 
-  it('a Stop the server refuses shows no "paused" toast', async () => {
-    const stopBlock = vi.fn(async () => { throw new Error('This block is not running, so there is nothing to stop.'); });
-    const api = fakeApiClient({
-      getSchedule: vi.fn(async () => [block({ id: 'r1', title: 'Doing it', startsAt: '2026-01-05T13:30:00.000Z', endsAt: '2026-01-05T14:45:00.000Z', startedAt: '2026-01-05T13:30:00.000Z' })]),
-      stopBlock,
-    } as never);
+  it('Stop that paused nothing (taskPausedUntil null: it did not shorten the block, or nothing is left) shows no "paused" toast', async () => {
+    const stopBlock = vi.fn(async () => ({ ...stoppedRow, taskPausedUntil: null }) as never);
+    const getSchedule = vi.fn(async () => [runningRow]);
+    const api = fakeApiClient({ getSchedule, stopBlock });
     renderWithProviders(<ToastProvider><NextUpCard now={() => NOW} /></ToastProvider>, { api });
     fireEvent.click(await screen.findByTestId('stop-task'));
     await waitFor(() => expect(stopBlock).toHaveBeenCalled());
-    expect(screen.queryByText(/paused for/)).toBeNull();
+    await waitFor(() => expect(getSchedule.mock.calls.length).toBeGreaterThan(1)); // Stop has answered (its refetch went out)
+    expect(screen.queryByText(/paused/)).toBeNull();
+  });
+
+  it('a Stop the server refuses shows its plain message, no "paused" toast, and refreshes the schedule', async () => {
+    const message = 'This block is not running, so there is nothing to stop.';
+    const stopBlock = vi.fn(async () => { throw new ApiError(400, 'bad_request', message); });
+    const getSchedule = vi.fn(async () => [runningRow]);
+    const api = fakeApiClient({ getSchedule, stopBlock } as never);
+    renderWithProviders(<ToastProvider><PlannerWriteFeedback /><NextUpCard now={() => NOW} /></ToastProvider>, { api });
+    fireEvent.click(await screen.findByTestId('stop-task'));
+    await waitFor(() => expect(screen.getByTestId('toast')).toHaveTextContent(message));
+    expect(screen.queryByText(/paused/)).toBeNull();
+    await waitFor(() => expect(getSchedule.mock.calls.length).toBeGreaterThan(1));
   });
 
   it('a slow Start: after a short delay the button is busy (spinner), and a second click sends nothing', async () => {

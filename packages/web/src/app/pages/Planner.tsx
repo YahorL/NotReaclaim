@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { DndContext, DragOverlay, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from '@dnd-kit/core';
 import type { CalendarEvent, ScheduledBlock, Task } from '../../api/types';
 import { ApiError } from '../../api/client';
-import { queryKeys, useScheduleQuery, useCalendarEventsQuery, useSchedulePreviewQuery, useReplanMutation, useUpdateScheduledBlockMutation, useDeleteScheduledBlockMutation, useDeleteCalendarEventMutation, useUpdateCalendarEventMutation, useCreateScheduledBlockMutation, useTasksQuery, useHabitsQuery, useCategoriesQuery, useUpdateTaskMutation, useDeleteTaskMutation, useSettingsQuery, usePendingPlannerWrites, useUndoNotHereMutation } from '../../api/queries';
+import { queryKeys, useScheduleQuery, useCalendarEventsQuery, useSchedulePreviewQuery, useReplanMutation, useUpdateScheduledBlockMutation, useDeleteScheduledBlockMutation, useDeleteCalendarEventMutation, useUpdateCalendarEventMutation, useCreateScheduledBlockMutation, useTasksQuery, useHabitsQuery, useCategoriesQuery, useUpdateTaskMutation, useDeleteTaskMutation, useSettingsQuery, usePendingPlannerWrites, useUndoNotHereMutation, useResumeTaskMutation } from '../../api/queries';
 import { useToast } from '../shell/ToastProvider';
 import { WARNING_TOAST_MS } from '../shell/PlannerWriteFeedback';
 import { dayColumns, daysThatFit, shiftDays, dayAnchor, rangeLabel, weekdayLabel } from '../planner/weekModel';
@@ -42,6 +42,7 @@ import { pendingTileKeys, dropPlaceholdersFrom } from '../planner/pendingWrites'
 import { isRunningBlock, nextBoundaryMs, useTrackingMode } from '../shell/currentOrNext';
 import { useStopAndPause } from '../shell/useStopAndPause';
 import { useRerenderAt } from '../lib/useRerenderAt';
+import { nextPauseEndMs } from '../tasks/pause';
 
 /** The Re-plan spinner shows at least this long, so a fast replan does not flicker the button. */
 export const REPLAN_MIN_SPIN_MS = 600;
@@ -126,7 +127,8 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   const updateTask = useUpdateTaskMutation();
   const deleteTask = useDeleteTaskMutation();
   const createBlock = useCreateScheduledBlockMutation();
-  const stopAndPause = useStopAndPause();
+  const stopAndPause = useStopAndPause(now);
+  const resumeTask = useResumeTaskMutation();
   const navigate = useNavigate();
   const [editingId, setEditingId] = useState<string | null>(null);
   const editing = tasks.find((t) => t.id === editingId) ?? null;
@@ -263,6 +265,8 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   // page re-renders when a block starts or ends, so the tile and the card follow the clock.
   const trackingMode = useTrackingMode();
   useRerenderAt(nextBoundaryMs(schedule.data ?? [], nowMs), nowMs);
+  // A task card's "Paused until …" line leaves at the pause end (pause after Stop).
+  useRerenderAt(nextPauseEndMs(tasks, nowMs), nowMs);
   const runningKeys = new Set(labeledBlocks.filter((b) => isRunningBlock(b, nowMs, trackingMode)).map((b) => `b:${b.id}`));
 
   // Selection (spec §5.4): `b:<id>` / `e:<id>`. md+ only — below md a tap opens the drawer.
@@ -381,7 +385,8 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
     },
     onDelete: onDeleteTask,
     // Pause after Stop: Resume puts the rest of the task back in the plan now.
-    onResume: (t: Task) => updateTask.mutate({ id: t.id, patch: { pausedUntil: null } }),
+    onResume: (t: Task) => resumeTask.mutate(t.id),
+    resumingId: resumeTask.isPending ? resumeTask.variables ?? null : null,
   };
 
   // Decision 2026-11-30: deleting a PAST task block removes it from the record (its time is planned

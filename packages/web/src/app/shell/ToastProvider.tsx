@@ -40,6 +40,7 @@ interface Current { key: number; text: string; icon: ToastIcon | null; durationM
 /**
  * Shell-level toast: one at a time (newest replaces), auto-cleared after 2.4s, in an
  * always-mounted `role=status` region bottom-centre of the viewport, above the mobile tab bar.
+ * While its action button is hovered or focused the toast stays; then it runs out the time it had left.
  */
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [current, setCurrent] = useState<Current | null>(null);
@@ -47,14 +48,43 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seq = useRef(0);
   const reduced = usePrefersReducedMotion();
+  // The action button hovered or focused holds the toast: the clock stops and resumes with what was left.
+  const left = useRef({ ms: 0, since: 0 });
+  const holds = useRef({ hover: false, focus: false });
+  const [held, setHeld] = useState(false);
+
+  const arm = useCallback((ms: number) => {
+    left.current = { ms, since: Date.now() };
+    timer.current = setTimeout(() => { timer.current = null; setCurrent(null); }, ms);
+  }, []);
 
   const show = useCallback((text: string, opts?: ToastOptions) => {
     if (timer.current) clearTimeout(timer.current);
     seq.current += 1;
     const durationMs = opts?.durationMs ?? TOAST_MS;
+    holds.current = { hover: false, focus: false };
+    setHeld(false);
     setCurrent({ key: seq.current, text, icon: opts?.icon ?? null, durationMs, action: opts?.action ?? null });
-    timer.current = setTimeout(() => { timer.current = null; setCurrent(null); }, durationMs);
-  }, []);
+    arm(durationMs);
+  }, [arm]);
+
+  const hold = (kind: 'hover' | 'focus', on: boolean) => {
+    const was = holds.current.hover || holds.current.focus;
+    holds.current = { ...holds.current, [kind]: on };
+    const is = holds.current.hover || holds.current.focus;
+    if (was === is) return;
+    if (is) {
+      if (timer.current) {
+        clearTimeout(timer.current);
+        timer.current = null;
+        left.current = { ms: left.current.ms - (Date.now() - left.current.since), since: Date.now() };
+      }
+      setHeld(true);
+    } else {
+      setHeld(false);
+      arm(Math.max(0, left.current.ms));
+    }
+  };
 
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
@@ -73,8 +103,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       data-icon={current.icon ?? undefined}
       data-animated={!reduced}
       data-duration={current.durationMs}
+      data-held={held || undefined}
       className={reduced ? 'toast' : long ? 'toast animate-toast-long' : 'toast animate-toast'}
-      style={!reduced && long ? { animationDuration: `${current.durationMs}ms` } : undefined}
+      style={reduced || (!long && !held) ? undefined : {
+        ...(long ? { animationDuration: `${current.durationMs}ms` } : {}),
+        // Held: the enter / hold / exit keyframe waits too, so the pill does not fade out under the pointer.
+        ...(held ? { animationPlayState: 'paused' } : {}),
+      }}
     >
       {Icon && <Icon size={15} />}
       {current.text}
@@ -82,6 +117,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         <button
           type="button"
           // The region is pointer-events-none (it must never block the page); the button opts back in.
+          onMouseEnter={() => hold('hover', true)}
+          onMouseLeave={() => hold('hover', false)}
+          onFocus={() => hold('focus', true)}
+          onBlur={() => hold('focus', false)}
           className="pointer-events-auto ml-2 rounded-pill px-2 py-0.5 font-medium text-accent underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
           onClick={() => {
             const run = current.action!.onClick;

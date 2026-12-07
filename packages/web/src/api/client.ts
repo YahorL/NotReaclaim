@@ -1,5 +1,5 @@
 import type {
-  Task, Habit, Settings, ScheduledBlock, RemovedBlock, SchedulePreview, SkippedSlot, ReconcileResult, CalendarEvent,
+  Task, Habit, Settings, ScheduledBlock, StopBlockResult, RemovedBlock, SchedulePreview, SkippedSlot, ReconcileResult, CalendarEvent,
   TaskStatus, CreateTaskInput, UpdateTaskInput, CreateHabitInput, UpdateHabitInput, SettingsInput,
   UpdateScheduledBlockInput, Category, CreateCategoryInput, UpdateCategoryInput,
   Subtask, CreateSubtaskInput, UpdateSubtaskInput,
@@ -57,7 +57,7 @@ export interface ApiClient {
   createCalendarEvent(body: CreateCalendarEventInput): Promise<CalendarEvent>;
   createScheduledBlock(body: CreateScheduledBlockInput): Promise<ScheduledBlock>;
   startBlock(id: string): Promise<ScheduledBlock>;
-  stopBlock(id: string): Promise<ScheduledBlock>;
+  stopBlock(id: string): Promise<StopBlockResult>;
   register(body: { email: string; password: string; inviteCode?: string }): Promise<{ token: string; userId: string }>;
   login(body: { email: string; password: string }): Promise<{ token: string; userId: string }>;
   setPassword(password: string): Promise<void>;

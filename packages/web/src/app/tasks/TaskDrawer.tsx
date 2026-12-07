@@ -13,7 +13,7 @@ import { useFormState } from '../components/useFormState';
 import { formatDurationShort } from '../lib/duration';
 import { type DateSeed, type TaskFormState, toFormState, toDateSeed, validateTaskForm, toUpdateInput, reseedDateFields, isUnsplit, withDuration } from './taskForm';
 import { useZoneChange } from '../settings/useTimezone';
-import { useCategoriesQuery, useCreateSubtaskMutation, useUpdateSubtaskMutation, useDeleteSubtaskMutation, useUpdateTaskMutation } from '../../api/queries';
+import { useCategoriesQuery, useCreateSubtaskMutation, useUpdateSubtaskMutation, useDeleteSubtaskMutation, useResumeTaskMutation } from '../../api/queries';
 import { useRerenderAt } from '../lib/useRerenderAt';
 import { pausedUntilLabel, pausedUntilMs } from './pause';
 import { useAppSensors, pointerFirstCollision } from '../dnd/sensors';
@@ -116,7 +116,7 @@ export function TaskDrawer({ task, zone, onSave, onCancel, saving = false, error
   const nowMs = Date.now();
   const pausedMs = pausedUntilMs(task, nowMs);
   useRerenderAt(pausedMs, nowMs);
-  const resumeM = useUpdateTaskMutation();
+  const resumeM = useResumeTaskMutation();
 
   return (
     <DrawerPanel
@@ -147,7 +147,7 @@ export function TaskDrawer({ task, zone, onSave, onCancel, saving = false, error
               type="button"
               data-testid="drawer-resume"
               disabled={resumeM.isPending}
-              onClick={() => resumeM.mutate({ id: task.id, patch: { pausedUntil: null } })}
+              onClick={() => resumeM.mutate(task.id)}
               className="shrink-0 rounded-pill px-2 py-0.5 font-medium text-accent-fg hover:bg-fg/10 disabled:opacity-50 coarse:px-3 coarse:py-2"
             >
               Resume

@@ -40,6 +40,26 @@ describe('ToastProvider', () => {
   });
 
 
+  it('a toast with an action stays while its button is hovered or focused, then runs out the time it had left', () => {
+    vi.useFakeTimers();
+    render(<ToastProvider><ActionTrigger onUndo={vi.fn()} /></ToastProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'trigger' }));
+    act(() => { vi.advanceTimersByTime(5000); });
+    const undo = screen.getByRole('button', { name: 'Undo' });
+    fireEvent.mouseEnter(undo);
+    expect(screen.getByTestId('toast')).toHaveAttribute('data-held', 'true');
+    act(() => { vi.advanceTimersByTime(20_000); });
+    fireEvent.focus(undo);
+    fireEvent.mouseLeave(undo);
+    act(() => { vi.advanceTimersByTime(20_000); });
+    expect(screen.getByTestId('toast')).toBeInTheDocument(); // still focused
+    fireEvent.blur(undo);
+    act(() => { vi.advanceTimersByTime(2999); });
+    expect(screen.getByTestId('toast')).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(screen.queryByTestId('toast')).toBeNull();
+  });
+
   it('always mounts an empty polite live region', () => {
     renderToasts();
     const region = screen.getByTestId('toast-region');

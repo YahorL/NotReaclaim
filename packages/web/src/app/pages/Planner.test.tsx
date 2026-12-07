@@ -989,3 +989,31 @@ describe('Planner: the drop placeholder keeps its title (W6c)', () => {
     act(() => { focusManager.setFocused(undefined); });
   });
 });
+
+describe('Planner: pause after Stop', () => {
+  beforeEach(() => { localStorage.removeItem('nr.plannerPanelHidden'); });
+  const paused = (pausedUntil: string): Task => ({
+    id: 't1', userId: 'u1', title: 'Write spec', priority: 2, sortOrder: 0,
+    durationMs: 3_600_000, dueBy: null, minChunkMs: 1, maxChunkMs: 1,
+    categoryId: null, status: 'pending', completedAt: null, createdAt: '', updatedAt: '', pausedUntil,
+  });
+
+  it('the card\'s "Paused until" line leaves by itself at the pause end (the page re-renders then)', async () => {
+    // The real clock, and nothing else due to happen (no block boundary ahead): only the pause end
+    // can re-render the page once its queries have settled.
+    const end = Date.now() + 1000;
+    renderWithProviders(<Planner now={() => Date.now()} />, { api: makeApi({ listTasks: vi.fn(async () => [paused(new Date(end).toISOString())]) }) });
+    expect(await screen.findByTestId('panel-paused')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId('panel-paused')).toBeNull(), { timeout: 3000 });
+  });
+
+  it('Resume on the card takes the line off at once and sends pausedUntil: null', async () => {
+    const updateTask = vi.fn(() => new Promise(() => {}));
+    renderWithProviders(<Planner now={() => NOW} />, {
+      api: makeApi({ listTasks: vi.fn(async () => [paused('2026-01-07T12:30:00.000Z')]), updateTask }),
+    });
+    fireEvent.click(await screen.findByTestId('panel-resume'));
+    await waitFor(() => expect(screen.queryByTestId('panel-paused')).toBeNull());
+    expect(updateTask).toHaveBeenCalledWith('t1', { pausedUntil: null });
+  });
+});

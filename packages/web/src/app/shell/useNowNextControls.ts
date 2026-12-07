@@ -10,7 +10,7 @@ import { useStopAndPause } from './useStopAndPause';
 export function useNowNextControls(now: () => number) {
   const navigate = useNavigate();
   const startBlock = useStartBlockMutation();
-  const stopAndPause = useStopAndPause();
+  const stopAndPause = useStopAndPause(now);
   const nowMs = now();
   const zone = useTimezone();
   const { running, nextBlock, startNext: startNextBlock } = useCurrentOrNext(nowMs);

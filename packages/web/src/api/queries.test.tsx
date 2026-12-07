@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiProvider } from './ApiProvider';
 import { ApiError } from './client';
 import { fakeApiClient } from '../test/fakes';
-import { queryKeys, useScheduleQuery, useCalendarEventsQuery, useSchedulePreviewQuery, useReplanMutation, useUpdateScheduledBlockMutation, useDeleteScheduledBlockMutation, useDeleteCalendarEventMutation, useUpdateCalendarEventMutation, useHabitsQuery, useCreateTaskMutation, useDeleteHabitMutation, useSettingsQuery, useSaveSettingsMutation, useCreateCalendarEventMutation, useCreateScheduledBlockMutation, useStartBlockMutation, useStopBlockMutation, usePendingPlannerWrites } from './queries';
+import { queryKeys, useScheduleQuery, useCalendarEventsQuery, useSchedulePreviewQuery, useReplanMutation, useUpdateScheduledBlockMutation, useDeleteScheduledBlockMutation, useDeleteCalendarEventMutation, useUpdateCalendarEventMutation, useHabitsQuery, useCreateTaskMutation, useDeleteHabitMutation, useSettingsQuery, useSaveSettingsMutation, useCreateCalendarEventMutation, useCreateScheduledBlockMutation, useStartBlockMutation, useStopBlockMutation, usePendingPlannerWrites, useResumeTaskMutation } from './queries';
 
 function wrap(api = fakeApiClient(), qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   const Wrapper = ({ children }: { children: ReactNode }) => (
@@ -517,6 +517,29 @@ describe('a block write answered 404: the block no longer exists (U3)', () => {
     expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.tasksRoot });
   });
 
+  it('a Stop refused as not running (400: browser clock ahead, a tab woken after the end) refreshes the schedule and tasks too', async () => {
+    const refused = new ApiError(400, 'bad_request', 'This block is not running, so there is nothing to stop.');
+    const { Wrapper, qc } = wrap(fakeApiClient({ stopBlock: vi.fn(async () => { throw refused; }) } as never));
+    const spy = vi.spyOn(qc, 'invalidateQueries').mockResolvedValue();
+    const { result } = renderHook(() => useStopBlockMutation(), { wrapper: Wrapper });
+    result.current.mutate('b1');
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.scheduleRoot });
+    expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.tasksRoot });
+  });
+
+  it('Stop writes the block it answers into the schedule, without the taskPausedUntil that rides along', async () => {
+    const row = { id: 'b1', startsAt: '2026-01-05T09:00:00.000Z', endsAt: '2026-01-05T09:15:00.000Z' };
+    const { Wrapper, qc } = wrap(fakeApiClient({ stopBlock: vi.fn(async () => ({ ...row, taskPausedUntil: '2026-01-05T09:45:00.000Z' })) } as never));
+    vi.spyOn(qc, 'invalidateQueries').mockResolvedValue();
+    qc.setQueryData(queryKeys.schedule('2026-01-05T00:00:00.000Z', '2026-01-06T00:00:00.000Z'), [{ ...row, endsAt: '2026-01-05T10:00:00.000Z' }]);
+    const { result } = renderHook(() => useStopBlockMutation(), { wrapper: Wrapper });
+    result.current.mutate('b1');
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data).toMatchObject({ taskPausedUntil: '2026-01-05T09:45:00.000Z' });
+    expect(qc.getQueryData(queryKeys.schedule('2026-01-05T00:00:00.000Z', '2026-01-06T00:00:00.000Z'))).toEqual([row]);
+  });
+
   it('a failed drop refreshes the schedule and the tasks (a 404 means the task is gone)', async () => {
     const { Wrapper, qc } = wrap(fakeApiClient({ createScheduledBlock: vi.fn(async () => { throw new ApiError(404, 'not_found', 'Task t1 not found'); }) } as never));
     const spy = vi.spyOn(qc, 'invalidateQueries').mockResolvedValue();
@@ -819,5 +842,36 @@ describe('round 3 test gaps (queries)', () => {
     result.current.mutate('b1');
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(qc.getQueryData(unranged)).toEqual([started, b2]);
+  });
+});
+
+describe('useResumeTaskMutation (pause after Stop)', () => {
+  const paused = { id: 't1', title: 'X', pausedUntil: '2026-01-05T09:45:00.000Z' };
+  const other = { id: 't2', title: 'Y', pausedUntil: '2026-01-05T10:00:00.000Z' };
+
+  it('takes the pause off the cached task at once, sends pausedUntil: null, and refreshes tasks + schedule', async () => {
+    let release!: (v: unknown) => void;
+    const updateTask = vi.fn(() => new Promise((res) => { release = res; }));
+    const { Wrapper, qc } = wrap(fakeApiClient({ updateTask } as never));
+    qc.setQueryData(queryKeys.tasks(), [paused, other]);
+    const { result } = renderHook(() => useResumeTaskMutation(), { wrapper: Wrapper });
+    result.current.mutate('t1');
+    await waitFor(() => expect(qc.getQueryData(queryKeys.tasks())).toEqual([{ ...paused, pausedUntil: null }, other]));
+    expect(updateTask).toHaveBeenCalledWith('t1', { pausedUntil: null });
+    const spy = vi.spyOn(qc, 'invalidateQueries').mockResolvedValue();
+    release({ ...paused, pausedUntil: null });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.tasksRoot });
+    expect(spy).toHaveBeenCalledWith({ queryKey: queryKeys.scheduleRoot });
+  });
+
+  it('puts the pause back when the request fails', async () => {
+    const { Wrapper, qc } = wrap(fakeApiClient({ updateTask: vi.fn(async () => { throw new ApiError(500, 'internal_error', 'boom'); }) } as never));
+    vi.spyOn(qc, 'invalidateQueries').mockResolvedValue();
+    qc.setQueryData(queryKeys.tasks(), [paused, other]);
+    const { result } = renderHook(() => useResumeTaskMutation(), { wrapper: Wrapper });
+    result.current.mutate('t1');
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(qc.getQueryData(queryKeys.tasks())).toEqual([paused, other]);
   });
 });

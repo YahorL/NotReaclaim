@@ -46,6 +46,17 @@ describe('PlannerTaskPanel', () => {
     expect(within(other).queryByTestId('panel-paused')).toBeNull();
   });
 
+  it('the Resume button is disabled while that task\'s Resume is being sent', () => {
+    render(
+      <PlannerTaskPanel
+        tasks={[task({ id: 'p', title: 'Paused one', pausedUntil: '2026-01-07T12:30:00.000Z' })]}
+        preview={undefined}
+        nowMs={NOW} zone="UTC" onComplete={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} onResume={vi.fn()} resumingId="p"
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Resume Paused one' })).toBeDisabled();
+  });
+
   it('a pause that is over is not shown', () => {
     renderPanel([task({ pausedUntil: '2026-01-07T11:59:00.000Z' })], undefined, { onResume: vi.fn() });
     expect(screen.queryByTestId('panel-paused')).toBeNull();
