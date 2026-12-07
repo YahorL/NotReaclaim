@@ -1,3 +1,5 @@
+import type { ScheduledBlock } from '@notreclaim/db';
+import { computeSpentMs } from './spent.js';
 import { QUARTER_HOUR_MS, round15 } from './time-windows.js';
 
 export interface StartBlockPatch {
@@ -79,16 +81,51 @@ export const STOP_PAUSE_MS = 30 * MINUTE_MS;
 const PAUSE_GRID_MS = 5 * MINUTE_MS;
 
 /**
- * Whether Stop may act on a block at `now`: a task block that is running — begun and not ended,
- * or Started and not ended (Start snaps to the NEAREST quarter, so a Started block may begin up to
- * 7.5 minutes ahead; a Started block dragged ahead is "running" too). The union of the web's
- * "running" rules for both tracking modes (currentOrNext.ts isRunningBlock), so Stop is never
- * offered on a block the server refuses. A block still to come, or already ended, is not.
+ * Whether Stop may act on a block at `now`: a task block that is running by the tracking mode's
+ * rule — the web's own (currentOrNext.ts isRunningBlock), so Stop is never offered on a block the
+ * server refuses:
+ * - in both modes, a Started block that has not ended (Start snaps to the NEAREST quarter, so it
+ *   may begin up to 7.5 minutes ahead; one dragged ahead is "running" too);
+ * - in automatic tracking also a block that has begun and not ended, Started or not (it counts by
+ *   itself). In manual tracking such a block never counts, so there is nothing to stop.
+ * A block still to come, or already ended (ending exactly now included), is not.
  */
 export function isStoppable(
   b: { taskId: string | null; startsAt: Date; endsAt: Date; startedAt: Date | null }, now: number,
+  requireStartToTrack: boolean,
 ): boolean {
-  return b.taskId != null && b.endsAt.getTime() > now && (b.startsAt.getTime() <= now || b.startedAt != null);
+  if (b.taskId == null || b.endsAt.getTime() <= now) return false;
+  return b.startedAt != null || (!requireStartToTrack && b.startsAt.getTime() <= now);
+}
+
+/**
+ * Whether a Stop pauses its task (decisions 2026-12-05 and A/B of 2026-12-06), from the rows as
+ * they are before the Stop's write:
+ * - `untilMs`: the pause end (stopPauseUntilMs), or null when this Stop pauses nothing —
+ *   A: it did not shorten the block (its new end is its planned end, e.g. Stop in the last 7.5
+ *      minutes), so there is no freed time to keep the task out of;
+ *   B: the task has nothing left to plan after it (`leftMs` <= 0).
+ * - `leftMs`: the task's time left once the block ends at `newEndMs`, by the task view's spent
+ *   rule in this tracking mode (computeSpentMs): its other finished blocks, plus the stopped block
+ *   at its new length when it counts (always in automatic tracking; Started in manual) — even
+ *   when that new end is still ahead (the 15-minute floor).
+ */
+export function stopPauseFor(input: {
+  task: { id: string; durationMs: number };
+  stopped: ScheduledBlock;
+  newEndMs: number;
+  blocks: readonly ScheduledBlock[];
+  requireStartToTrack: boolean;
+  now: number;
+}): { untilMs: number | null; leftMs: number } {
+  const { task, stopped, newEndMs, requireStartToTrack, now } = input;
+  const others = input.blocks.filter((b) => b.id !== stopped.id);
+  const counts = !requireStartToTrack || stopped.startedAt != null;
+  const spent = computeSpentMs(task.id, others, requireStartToTrack, now)
+    + (counts ? newEndMs - stopped.startsAt.getTime() : 0);
+  const leftMs = task.durationMs - spent;
+  const shortened = newEndMs < stopped.endsAt.getTime();
+  return { untilMs: shortened && leftMs > 0 ? stopPauseUntilMs(now, newEndMs) : null, leftMs };
 }
 
 /**

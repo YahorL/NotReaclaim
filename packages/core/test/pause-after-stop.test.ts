@@ -18,7 +18,7 @@ import { applyDesiredSchedule, type ApplyCounts, type ScheduleMirror } from '../
 import { horizonEndMs } from '../src/time-windows.js';
 import { computeSpentMs } from '../src/spent.js';
 import {
-  isStoppable, startBlockPatch, stopBlockEndMs, stopPauseUntilMs, STOP_PAUSE_MS,
+  isStoppable, startBlockPatch, stopBlockEndMs, stopPauseFor, stopPauseUntilMs, STOP_PAUSE_MS,
 } from '../src/block-timer.js';
 import { fakeRepos, makeSettings, makeTask, makeBlock, makeCategory } from './fakes.js';
 
@@ -117,12 +117,17 @@ function world(tasks: Task[], over: Partial<Settings> = {}) {
     taskOf(taskId).pausedUntil = null;
     return r;
   };
-  /** POST /schedule/:id/stop's writes: the block's new end, and the task's pause. */
+  /** POST /schedule/:id/stop's writes: the block's new end, and the task's pause (stopPauseFor). */
   const stop = (r: DbScheduledBlock, now: number) => {
-    expect(isStoppable(r, now)).toBe(true);
+    expect(isStoppable(r, now, settings.requireStartToTrack)).toBe(true);
     const end = stopBlockEndMs(r.startsAt.getTime(), r.endsAt.getTime(), now);
+    const t = taskOf(r.taskId!);
+    const { untilMs, leftMs } = stopPauseFor({
+      task: t, stopped: r, newEndMs: end, blocks: store.rows(), requireStartToTrack: settings.requireStartToTrack, now,
+    });
     Object.assign(r, { endsAt: new Date(end), pinned: true });
-    taskOf(r.taskId!).pausedUntil = new Date(stopPauseUntilMs(now, end));
+    if (untilMs != null) t.pausedUntil = new Date(untilMs);
+    else if (leftMs <= 0) t.pausedUntil = null;
     return r;
   };
   /** Un-started rows of the task (what the replan places). */
@@ -144,16 +149,58 @@ describe('stopPauseUntilMs and isStoppable', () => {
     expect(stopPauseUntilMs(at('09:21') + 13_000, at('09:15'))).toBe(at('09:55'));
   });
 
-  it('a block is stoppable only while it is running', () => {
+  it('a block is stoppable only while it is running (the web\'s running rule for the tracking mode)', () => {
     const b = (s: string, e: string, startedAt: string | null = null, taskId: string | null = 't1') =>
       makeBlock({ taskId, startsAt: new Date(at(s)), endsAt: new Date(at(e)), startedAt: startedAt ? new Date(at(startedAt)) : null });
-    expect(isStoppable(b('09:00', '10:00'), at('09:30'))).toBe(true); // begun, never Started (automatic tracking)
-    expect(isStoppable(b('09:00', '10:00', '09:00'), at('09:30'))).toBe(true);
-    expect(isStoppable(b('09:15', '10:00', '09:08'), at('09:08'))).toBe(true); // Started, snapped ahead
-    expect(isStoppable(b('10:00', '11:00'), at('09:30'))).toBe(false); // still to come
-    expect(isStoppable(b('08:00', '09:00', '08:00'), at('09:30'))).toBe(false); // ended
-    expect(isStoppable(b('08:00', '09:30', '08:00'), at('09:30'))).toBe(false); // ends exactly now
-    expect(isStoppable(b('09:00', '10:00', null, null), at('09:30'))).toBe(false); // not a task block
+    for (const manual of [false, true]) {
+      expect(isStoppable(b('09:00', '10:00', '09:00'), at('09:30'), manual)).toBe(true);
+      expect(isStoppable(b('09:15', '10:00', '09:08'), at('09:08'), manual)).toBe(true); // Started, snapped ahead
+      expect(isStoppable(b('10:00', '11:00'), at('09:30'), manual)).toBe(false); // still to come
+      expect(isStoppable(b('08:00', '09:00', '08:00'), at('09:30'), manual)).toBe(false); // ended
+      expect(isStoppable(b('08:00', '09:30', '08:00'), at('09:30'), manual)).toBe(false); // ends exactly now
+      expect(isStoppable(b('09:00', '10:00', null, null), at('09:30'), manual)).toBe(false); // not a task block
+    }
+    // Begun, never Started: running (and counting) in automatic tracking only.
+    expect(isStoppable(b('09:00', '10:00'), at('09:30'), false)).toBe(true);
+    expect(isStoppable(b('09:00', '10:00'), at('09:30'), true)).toBe(false);
+  });
+});
+
+describe('stopPauseFor: whether a Stop pauses its task (decisions A and B, 2026-12-06)', () => {
+  const row = (id: string, s: string, e: string, startedAt: string | null = s) =>
+    makeBlock({ id, taskId: 'X', startsAt: new Date(at(s)), endsAt: new Date(at(e)), startedAt: startedAt ? new Date(at(startedAt)) : null, pinned: startedAt != null });
+  const decide = (o: { durationH?: number; blocks: DbScheduledBlock[]; stopped: DbScheduledBlock; press: string; manual?: boolean }) => {
+    const now = at(o.press);
+    const newEndMs = stopBlockEndMs(o.stopped.startsAt.getTime(), o.stopped.endsAt.getTime(), now);
+    return stopPauseFor({
+      task: { id: 'X', durationMs: (o.durationH ?? 1) * H }, stopped: o.stopped, newEndMs,
+      blocks: o.blocks, requireStartToTrack: o.manual ?? false, now,
+    });
+  };
+
+  it('a Stop that shortens the block, with time left, pauses: 30 minutes on', () => {
+    const b = row('b', '09:00', '10:00');
+    expect(decide({ blocks: [b], stopped: b, press: '09:15' })).toEqual({ untilMs: at('09:45'), leftMs: 45 * M });
+  });
+
+  it('A: a Stop that does not shorten the block (snapped end = planned end) pauses nothing', () => {
+    const b = row('b', '09:00', '10:00');
+    expect(decide({ durationH: 2, blocks: [b], stopped: b, press: '09:55' })).toEqual({ untilMs: null, leftMs: 60 * M });
+  });
+
+  it('B: nothing left after the stop pauses nothing; the stopped block counts at its new end, even one still ahead (15-minute floor)', () => {
+    const before = row('a', '08:00', '08:45');
+    const b = row('b', '09:00', '10:00');
+    expect(decide({ blocks: [before, b], stopped: b, press: '09:15' })).toEqual({ untilMs: null, leftMs: 0 });
+    // Stop at 09:05: the end stays at 09:15, still ahead — 45 + 15 = the whole hour.
+    expect(decide({ blocks: [before, b], stopped: b, press: '09:05' })).toEqual({ untilMs: null, leftMs: 0 });
+  });
+
+  it('B follows the tracking mode\'s spent rule: a finished never-Started block counts in automatic tracking only', () => {
+    const before = row('a', '08:00', '08:45', null);
+    const b = row('b', '09:00', '10:00');
+    expect(decide({ blocks: [before, b], stopped: b, press: '09:15' })).toEqual({ untilMs: null, leftMs: 0 });
+    expect(decide({ blocks: [before, b], stopped: b, press: '09:15', manual: true })).toEqual({ untilMs: at('09:45'), leftMs: 45 * M });
   });
 });
 
@@ -245,7 +292,9 @@ describe('timelines: after Stop the rest of the task waits 30 minutes', () => {
       expect(w.times('X')).toEqual(['09:00–09:15*', '09:45–10:30']);
     });
 
-    it(`${mode}: Start on the waiting piece clears the pause and works it from now`, async () => {
+    // The clearing itself is the Start route's write (server test/pause-after-stop.test.ts): the
+    // harness's `start` only mirrors it. What this checks is the plan once it is cleared.
+    it(`${mode}: once Start on the waiting piece has cleared the pause, the piece is worked from now`, async () => {
       const w = world([task('X', 1)], { requireStartToTrack });
       await w.replan(at('08:00'));
       const r = w.start('X', 0, at('09:00'));
@@ -326,6 +375,35 @@ describe('timelines: after Stop the rest of the task waits 30 minutes', () => {
     expect(w.times('X')).toEqual(['09:00–09:15*', '09:45–10:30']);
     expect(w.times('Y')).toEqual(['10:30–11:30']);
   });
+
+  it('a lower-ranked task longer than the gap does not move in, even with a small minimum piece', async () => {
+    const w = world([task('X', 1, { priority: 0 }), task('Y', 1, { priority: 2, minChunkMs: 15 * M })]);
+    await w.replan(at('08:00'));
+    const r = w.start('X', 0, at('09:00'));
+    await w.replan(at('09:00'));
+    w.stop(r, at('09:15'));
+    await w.replan(at('09:15'));
+    expect(w.times('Y')).toEqual(['10:30–11:30']);
+  });
+
+  for (const requireStartToTrack of [false, true]) {
+    const mode = requireStartToTrack ? 'manual' : 'automatic';
+    it(`${mode}: a part the user places by hand inside the pause stays there through the replans (decision C)`, async () => {
+      const w = world([task('X', 1)], { requireStartToTrack });
+      await w.replan(at('08:00'));
+      const r = w.start('X', 0, at('09:00'));
+      await w.replan(at('09:00'));
+      w.stop(r, at('09:15'));
+      await w.replan(at('09:15'));
+      // Dragged from the panel onto 09:20–09:40 (POST /schedule: a pinned row with no engine key).
+      await w.store.create('u1', { taskId: 'X', habitId: null, title: 'X', startsAt: new Date(at('09:20')), endsAt: new Date(at('09:40')), pinned: true, engineKey: null });
+      for (const t of ['09:16', '09:20', '09:30', '09:40']) await w.replan(at(t));
+      expect(w.times('X')).toContain('09:20–09:40');
+      expect(w.taskOf('X').pausedUntil?.getTime()).toBe(at('09:45'));
+      // It counts like any of the task's blocks: by itself in automatic tracking, once Started in manual.
+      expect(w.spentMin('X', at('09:40'))).toBe(requireStartToTrack ? 15 : 35);
+    });
+  }
 
   it('a dated task made late by the pause waits anyway and is reported unscheduled', async () => {
     const w = world([task('X', 1, { dueBy: new Date(at('10:00')) })]);

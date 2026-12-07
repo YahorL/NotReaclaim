@@ -234,7 +234,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       const row = await deps.repos.scheduledBlocks.findById(userId, id);
       if (!row) throw new NotFoundError(`ScheduledBlock ${id} not found`);
       if (!row.taskId) return null;
-      if (!isStoppable(row, now)) throw new BadRequestError(NOT_RUNNING_STOP_MESSAGE);
+      if (!isStoppable(row, now, false)) throw new BadRequestError(NOT_RUNNING_STOP_MESSAGE);
       const end = stopBlockEndMs(row.startsAt.getTime(), row.endsAt.getTime(), now);
       const stopped = await deps.repos.scheduledBlocks.update(userId, row.id, { endsAt: new Date(end), pinned: true });
       // The block's task always exists (cascade); a missing one only means nothing to pause.
