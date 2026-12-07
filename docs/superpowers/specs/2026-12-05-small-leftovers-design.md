@@ -75,6 +75,10 @@ Five follow-ups from earlier review ledgers. Each was checked in the code first 
 
 No web path sends it: the web Starts only `nextBlock` or `startNext`, both of which begin after now on the client's clock (`web/src/app/shell/currentOrNext.ts`).
 
+## Known limits
+
+- **The first MCP write of an outage where Google hangs carries no `googleNote`.** The tool waits at most 8 s for its replan (`DEFAULT_REPLAN_WAIT_MS`), and a Calendar call that hangs times out only after 15 s, so the answer comes back before the replan has marked Google unreachable: `replanned: false` is the signal then. Later writes carry the note.
+
 ## Commits
 
-One per item (1–5) on `fix/small-leftovers`, then this note.
+One per item (1–5) on `fix/small-leftovers`, then this note. The review follow-ups (2026-12-06) added: the broken-grant note, the 1-hour cap, the 400 for an ended block, the accepted not-here limit, and small test-fake fixes.
