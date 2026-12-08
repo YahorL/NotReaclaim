@@ -172,6 +172,31 @@ describe('the horizon\'s last day: no before-work placement while its evening is
   });
 });
 
+describe('the open last day: held back, but only for its own occurrence', () => {
+  // Wednesday 7 Jan 17:40 + 7 days: the last day is Wednesday 14 Jan, open (its 09:00–17:00 hours end
+  // inside the horizon) with its hours booked; Tuesday 13 Jan is booked all day.
+  const now = at('17:40', day(2));
+  const busy = () => [
+    makeEvent({ id: 'tue', googleEventId: 'gt', startsAt: new Date(at('00:00', day(8))), endsAt: new Date(at('00:00', day(9))) }),
+    makeEvent({ id: 'wed', googleEventId: 'gw', startsAt: new Date(at('09:00', day(9))), endsAt: new Date(at('17:00', day(9))) }),
+  ];
+
+  it('an occurrence already placed on the open last day: Tuesday\'s miss is real and reported', async () => {
+    const daily = makeHabit({ id: 'H', title: 'H', priority: 2, chunkMs: 30 * M, perPeriod: 7, eligibleDays: [0, 1, 2, 3, 4, 5, 6] });
+    const w = world([], { taskBufferMs: 10 * M }, busy(), [daily]);
+    const plan = await w.preview(now);
+    expect(plan.blocks.filter((b) => b.start >= at('00:00', day(9))).map((b) => new Date(b.start).toISOString().slice(5, 16))).toEqual(['01-14T17:10']);
+    expect(plan.unscheduled.map((u) => [u.sourceId, u.remainingMs / M])).toEqual([['H', 30]]);
+  });
+
+  it('the tight-week reserve is for a CLOSED last day only: open, the held-back habit is not tight', async () => {
+    // Monday 12 to Wednesday 14 is all the week has inside the horizon: 3 days for 3 a week.
+    const three = makeHabit({ id: 'T', title: 'T', priority: 2, chunkMs: 30 * M, perPeriod: 3, eligibleDays: [0, 1, 2, 3, 4, 5, 6] });
+    const input = await assembleScheduleInput(fakeRepos({ settings: weekdaySettings({ taskBufferMs: 10 * M }), events: busy(), habits: [three] }), 'u1', now);
+    expect(input.edgeHeldBack).toEqual({ T: { periodIndex: 1, tight: false } });
+  });
+});
+
 /** A generated world: tasks, habits (some outranking the tasks), meetings landing as it is polled. */
 function genWorld(seed: number, opts: { manual: boolean; buffer: number; zone: string; habitsFirst: boolean; t0: number }) {
   const { next, pick } = rng(seed);
