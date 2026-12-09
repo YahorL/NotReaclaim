@@ -1,10 +1,14 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import Fastify from 'fastify';
+import fastifyJwt from '@fastify/jwt';
 import { WebSocket } from 'ws';
 import { buildTestApp, tokenFor } from './fakes.js';
+import { createConnectionRegistry } from '../src/connection-registry.js';
+import { registerWebSocket } from '../src/ws.js';
 
 type App = Awaited<ReturnType<typeof buildTestApp>>['app'];
 
-const apps: App[] = [];
+const apps: Pick<App, 'close'>[] = [];
 
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
@@ -67,21 +71,33 @@ describe('/ws (localhost smoke)', () => {
     expect([code, reason]).toEqual([1008, 'unauthorized']);
   });
 
-  it('a client that disconnects is dropped: later events still reach the live connection', async () => {
-    const { app, events, port } = await listen();
-    const token = await tokenFor(app, 'u1');
+  // Over the app's own registry (ws.ts's close listener), not ws's client list: the registry is
+  // what forward() reads, so a socket left in it would be sent every later event.
+  it('a client that disconnects is removed from the connection registry', async () => {
+    const app = Fastify({ logger: false });
+    app.register(fastifyJwt, { secret: 'test-secret' });
+    const registry = createConnectionRegistry();
+    registerWebSocket(app, registry);
+    apps.push(app);
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const addr = app.server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const token = app.jwt.sign({ sub: 'u1' });
     const open = (ws: WebSocket) => new Promise<void>((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); });
-    const gone = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
-    await open(gone);
-    await new Promise<void>((resolve) => { gone.once('close', () => resolve()); gone.close(); });
-    const live = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
-    await open(live);
-    // The server needs a beat to see the first socket's close frame.
-    await new Promise((r) => setTimeout(r, 50));
-    expect(app.websocketServer.clients.size).toBe(1);
-    const received = new Promise<string>((resolve) => live.on('message', (d) => resolve(d.toString())));
-    events.emit({ type: 'schedule.updated', userId: 'u1', counts: { created: 0, updated: 0, deleted: 0, pinned: 0, removed: 0, pinnedSynced: 0, pinnedFailed: 0 } });
-    expect(JSON.parse(await received)).toMatchObject({ type: 'schedule.updated', userId: 'u1' });
-    await new Promise<void>((resolve) => { live.once('close', () => resolve()); live.close(); });
+
+    const first = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+    const second = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+    await Promise.all([open(first), open(second)]);
+    await vi.waitFor(() => expect(registry.countForUser('u1')).toBe(2));
+
+    await new Promise<void>((resolve) => { first.once('close', () => resolve()); first.close(); });
+    await vi.waitFor(() => expect(registry.countForUser('u1')).toBe(1));
+
+    const received = new Promise<string>((resolve) => second.on('message', (d) => resolve(d.toString())));
+    registry.forward({ type: 'data.changed', userId: 'u1', resources: ['tasks'] });
+    expect(JSON.parse(await received)).toEqual({ type: 'data.changed', userId: 'u1', resources: ['tasks'] });
+
+    second.terminate();
+    await vi.waitFor(() => expect(registry.countForUser('u1')).toBe(0));
   });
 });
