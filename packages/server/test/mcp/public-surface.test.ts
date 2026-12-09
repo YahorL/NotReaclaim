@@ -328,6 +328,15 @@ describe('MCP public surface', () => {
     expect(text).not.toContain('SECRETCODE');
   });
 
+  // Fastify 5's req.hostname drops the port; the logged `hostname` keeps it (req.host), as on Fastify 4.
+  it('request logs keep the Host port in hostname', async () => {
+    const logs = captureLogs();
+    const { app } = buildTestApp({ logStream: logs.stream });
+    await app.inject({ method: 'GET', url: '/tasks', headers: { host: 'h.example:1234' } });
+    const incoming = logs.text().split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.msg === 'incoming request');
+    expect(incoming.req).toEqual({ method: 'GET', url: '/tasks', hostname: 'h.example:1234', remoteAddress: '127.0.0.1' });
+  });
+
   it('request logs never carry the /ws session token', async () => {
     const logs = captureLogs();
     const { app } = buildTestApp({ logStream: logs.stream });
@@ -373,7 +382,7 @@ describe('MCP public surface', () => {
 });
 
 describe('redactReq', () => {
-  const req = (url: string) => ({ method: 'GET', url, hostname: 'h', ip: '127.0.0.1' });
+  const req = (url: string) => ({ method: 'GET', url, host: 'h', ip: '127.0.0.1' });
 
   it('drops the query string on /oauth/*, /auth/google/callback and /mcp only', () => {
     expect(redactReq(req('/oauth/google/callback?code=c&state=s'))).toEqual({

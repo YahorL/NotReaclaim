@@ -85,14 +85,13 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
       const token = signSession(app, userId);
       if (deps.config.webClientUrl) {
         const fragment = `token=${encodeURIComponent(token)}&userId=${encodeURIComponent(userId)}`;
-        // NOTE: Fastify v4 arg order is redirect(code, url); flip to redirect(url, code) on the v5 upgrade.
-        return reply.redirect(302, `${deps.config.webClientUrl}/auth/callback#${fragment}`);
+        return reply.redirect(`${deps.config.webClientUrl}/auth/callback#${fragment}`, 302);
       }
       return reply.send({ token, userId });
     };
     const deny = (code: Denial) => {
       if (deps.config.webClientUrl) {
-        return reply.redirect(302, `${deps.config.webClientUrl}/auth/callback#error=${encodeURIComponent(code)}`);
+        return reply.redirect(`${deps.config.webClientUrl}/auth/callback#error=${encodeURIComponent(code)}`, 302);
       }
       return reply.code(403).send({ code, message: DENIAL_MESSAGES[code] });
     };

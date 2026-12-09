@@ -35,20 +35,24 @@ function expectInvalidToken(res: { status: number; body: unknown; headers: Recor
   expect(res.body).toEqual({ error: 'invalid_token' });
 }
 
-/** A raw request to /mcp on the public surface, any method and headers. */
+/**
+ * A raw request to /mcp on the public surface, any method and headers. A bodyless GET/DELETE
+ * carries no content-type, as MCP clients send them.
+ */
 function rawMcp(built: Built, opts: { method?: 'GET' | 'POST' | 'DELETE'; token?: string; headers?: Record<string, string> } = {}) {
+  const bodyless = opts.method === 'GET' || opts.method === 'DELETE';
   return built.app.inject({
     method: opts.method ?? 'POST',
     url: '/mcp',
     headers: {
       ...PUBLIC,
       ...(opts.token === undefined ? {} : { authorization: `Bearer ${opts.token}` }),
-      'content-type': 'application/json',
+      ...(bodyless ? {} : { 'content-type': 'application/json' }),
       accept: 'application/json, text/event-stream',
       'mcp-protocol-version': MCP_PROTOCOL_VERSION,
       ...opts.headers,
     },
-    payload: opts.method === 'GET' || opts.method === 'DELETE' ? undefined : { jsonrpc: '2.0', id: 1, method: 'ping' },
+    payload: bodyless ? undefined : { jsonrpc: '2.0', id: 1, method: 'ping' },
   });
 }
 
@@ -272,6 +276,16 @@ describe('POST /mcp', () => {
       expect(anonymous.statusCode, method).toBe(401);
       expect(anonymous.headers['www-authenticate']).toBe(CHALLENGE);
     }
+  });
+
+  // Fastify 5 parses a DELETE body whenever a content-type is sent: a JSON content-type with no
+  // body is a parse error (Fastify 4 skipped the parse and answered 405).
+  it('an authenticated DELETE with a JSON content-type and no body → 400 JSON-RPC parse error', async () => {
+    const built = buildOAuthTestApp();
+    const { accessToken } = await issueTokens(built);
+    const res = await rawMcp(built, { method: 'DELETE', token: accessToken, headers: { 'content-type': 'application/json' } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null });
   });
 
   it('a malformed JSON body from an authenticated client → 400 JSON-RPC parse error, not a 500', async () => {

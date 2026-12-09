@@ -68,7 +68,7 @@ export function registerAuthorizeRoutes(
 
   const sendPage = (reply: FastifyReply, status: number, html: string) =>
     reply.code(status).headers(headers).type('text/html; charset=utf-8').send(html);
-  const redirect = (reply: FastifyReply, location: string) => reply.headers(headers).redirect(302, location);
+  const redirect = (reply: FastifyReply, location: string) => reply.headers(headers).redirect(location, 302);
 
   /** A PageError renders its message; anything else is logged and renders a generic page (never JSON). */
   const handle = (fn: (request: FastifyRequest, reply: FastifyReply) => Promise<FastifyReply>) =>

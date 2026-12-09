@@ -69,7 +69,7 @@ function redactParam(url: string, name: string): string {
  * - `/ws`: the `token` param (a 30-day session JWT) redacted.
  * Always on, independent of the MCP flag.
  */
-export function redactReq(req: { method: string; url: string; hostname?: string; ip?: string }): {
+export function redactReq(req: { method: string; url: string; host?: string; ip?: string }): {
   method: string;
   url: string;
   hostname?: string;
@@ -79,5 +79,7 @@ export function redactReq(req: { method: string; url: string; hostname?: string;
   let url = req.url;
   if (path === undefined || carriesSecrets(path)) url = withoutQuery(req.url);
   else if (path === '/ws') url = redactParam(req.url, 'token');
-  return { method: req.method, url, hostname: req.hostname, remoteAddress: req.ip };
+  // Logged as `hostname` with the port, as on Fastify 4: Fastify 5's `req.hostname` drops the
+  // port, and `req.host` holds what `req.hostname` held.
+  return { method: req.method, url, hostname: req.host, remoteAddress: req.ip };
 }

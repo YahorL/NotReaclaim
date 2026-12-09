@@ -161,6 +161,14 @@ describe('auth', () => {
     expect(decoded.sub).toBe('u1');
   });
 
+  it('a refused callback redirects to the web client with the error in the fragment when WEB_CLIENT_URL is set', async () => {
+    const { app } = buildTestApp({ webClientUrl: 'http://localhost:5173', registrationMode: 'closed', users: [] });
+    const res = await app.inject({ method: 'GET', url: '/auth/google/callback?code=abc' });
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toBe('http://localhost:5173/auth/callback#error=registration_closed');
+    expect(res.body).toBe('');
+  });
+
   it('rejects a malformed token and a token without a sub with 401', async () => {
     const { app } = buildTestApp();
     await app.ready();

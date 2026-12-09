@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import type {
   SettingsRepository,
@@ -131,6 +131,11 @@ export function buildApp(
   const serializers = { req: redactReq };
   const app = Fastify({
     logger: logStream ? { stream: logStream, serializers } : logger ? { serializers } : false,
+    // Fastify 5 turned this off by default; kept on so `/path;a=b` still routes as `/path?a=b`, as
+    // it did on Fastify 4 (log-redaction.ts `withoutQuery` and the /oauth/* limiter assume it).
+    // Fastify reads it from routerOptions (the top-level option is deprecated, FSTDEP022), but its
+    // routerOptions type omits it, hence the cast.
+    routerOptions: { useSemicolonDelimiter: true } as FastifyServerOptions['routerOptions'],
   });
 
   app.register(fastifyJwt, { secret: deps.config.jwtSecret });
