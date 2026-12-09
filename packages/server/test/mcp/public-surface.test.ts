@@ -328,6 +328,25 @@ describe('MCP public surface', () => {
     expect(text).not.toContain('SECRETCODE');
   });
 
+  // Fastify 5 would answer a param over maxParamLength with a raw 414 before any hook (app.ts
+  // routerOptions.onMaxParamLength): it stays a 404 behind the gate and the not-found handler.
+  it('a route param over 100 characters is a 404 through the hooks, gated on the public host', async () => {
+    const logs = captureLogs();
+    const { app } = buildTestApp({ mcp: true, logStream: logs.stream });
+    const token = await tokenFor(app, 'u1');
+    const url = `/tasks/${'a'.repeat(101)}`;
+    const priv = await app.inject({ method: 'PATCH', url, headers: { authorization: `Bearer ${token}` }, payload: { title: 'x' } });
+    expect([priv.statusCode, priv.json()]).toEqual([404, { code: 'not_found' }]);
+    const pub = await app.inject({ method: 'GET', url, headers: { 'x-notreclaim-surface': 'public' } });
+    expect([pub.statusCode, pub.json()]).toEqual([404, { code: 'not_found' }]);
+    // Through the hooks: logged, and seen by the public-host gate.
+    expect(logs.text()).toContain(`"path":"${url}","msg":"route not found"`);
+    expect(logs.text()).toContain('public surface request');
+    const off = buildTestApp();
+    const res = await off.app.inject({ method: 'GET', url: `/tasks/${'a'.repeat(101)}`, headers: { authorization: `Bearer ${token}` } });
+    expect(res.statusCode).toBe(404);
+  });
+
   // Fastify 5's req.hostname drops the port; the logged `hostname` keeps it (req.host), as on Fastify 4.
   it('request logs keep the Host port in hostname', async () => {
     const logs = captureLogs();
