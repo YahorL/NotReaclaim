@@ -15,18 +15,19 @@ export function parseWsAuth(app: FastifyInstance, query: unknown): { userId: str
 export function registerWebSocket(app: FastifyInstance, registry: ConnectionRegistry): void {
   app.register(websocket);
   app.register(async (instance) => {
-    instance.get('/ws', { websocket: true }, (connection, request) => {
+    // @fastify/websocket >= 10 hands the handler the ws WebSocket itself (no duplex `connection`).
+    instance.get('/ws', { websocket: true }, (socket, request) => {
       const auth = parseWsAuth(instance, request.query);
       if (!auth) {
-        connection.socket.close(1008, 'unauthorized');
+        socket.close(1008, 'unauthorized');
         return;
       }
       const client: Client = {
         userId: auth.userId,
-        send: (data) => connection.socket.send(data),
+        send: (data) => socket.send(data),
       };
       registry.add(client);
-      connection.socket.on('close', () => registry.remove(client));
+      socket.on('close', () => registry.remove(client));
     });
   });
 }
