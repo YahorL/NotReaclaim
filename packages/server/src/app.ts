@@ -36,6 +36,7 @@ import type { WithUserLock } from './user-lock.js';
 import { registerPublicSurface, replyEarly } from './mcp/public-surface.js';
 import { hasPublicSurfaceStamp } from './mcp/host-gate.js';
 import { redactReq } from './log-redaction.js';
+import { dropBodylessContentType } from './bodyless-content-type.js';
 
 /** What the MCP public surface needs; present only when MCP_PUBLIC_URL is set. */
 export interface McpDeps {
@@ -169,6 +170,14 @@ export function buildApp(
   });
 
   const afterMutation = makeAfterMutation(app, deps);
+
+  // The first root hook, so it covers every route and the not-found handler. It only drops a
+  // content-type that Fastify would otherwise parse an absent body for (bodyless-content-type.ts);
+  // the gate and the request log below read no content-type, so they behave as before.
+  app.addHook('onRequest', (request, _reply, done) => {
+    dropBodylessContentType(request);
+    done();
+  });
 
   // Before every route (the WebSocket included), so the public-host gate covers them all.
   if (deps.mcp) {
