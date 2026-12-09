@@ -130,19 +130,22 @@ export function buildApp(
   const deps: AppDeps = { ...rest, now: input.now ?? (() => Date.now()) };
   // The request serializer drops OAuth query strings; always on when logging, flag or not.
   const serializers = { req: redactReq };
+  // Fastify 5 turned useSemicolonDelimiter off by default; kept on so `/path;a=b` still routes as
+  // `/path?a=b`, as it did on Fastify 4 (log-redaction.ts `withoutQuery` and the /oauth/* limiter
+  // assume it). Fastify reads it from routerOptions (the top-level option is deprecated,
+  // FSTDEP022), but its routerOptions type omits the key, hence the widened type.
+  // onMaxParamLength: Fastify 5 answers a route param over maxParamLength (100) with a raw 414
+  // written by the router, before any hook: it would skip the public-host gate and the request
+  // log. The key must be present: Fastify fills in its own handler only for an absent key, and
+  // find-my-way turns undefined into no handler (`opts.onMaxParamLength || null`). That keeps
+  // Fastify 4's path: no route matched, so the hooks run and the not-found handler answers.
+  const routerOptions: FastifyServerOptions['routerOptions'] & { useSemicolonDelimiter: boolean } = {
+    useSemicolonDelimiter: true,
+    onMaxParamLength: undefined,
+  };
   const app = Fastify({
     logger: logStream ? { stream: logStream, serializers } : logger ? { serializers } : false,
-    routerOptions: {
-      // Fastify 5 turned this off by default; kept on so `/path;a=b` still routes as `/path?a=b`, as
-      // it did on Fastify 4 (log-redaction.ts `withoutQuery` and the /oauth/* limiter assume it).
-      // Read from routerOptions (the top-level option is deprecated, FSTDEP022), but Fastify's
-      // routerOptions type omits it (and has no null for the next one), hence the cast below.
-      useSemicolonDelimiter: true,
-      // Fastify 5 answers a route param over maxParamLength (100) with a raw 414 written by the
-      // router, before any hook: it would skip the public-host gate and the request log. Null
-      // keeps Fastify 4's path: no route matched, so the hooks run and the not-found handler answers.
-      onMaxParamLength: null,
-    } as unknown as FastifyServerOptions['routerOptions'],
+    routerOptions,
   });
 
   app.register(fastifyJwt, { secret: deps.config.jwtSecret });
