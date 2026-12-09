@@ -6,7 +6,7 @@
 # glibc (Debian bookworm) base: Prisma query/migration engines and the
 # @node-rs/argon2 *-linux-x64-gnu prebuilt binary both load without a toolchain.
 ###############################################################################
-FROM node:20-bookworm-slim AS build
+FROM node:22-bookworm-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
@@ -43,7 +43,7 @@ RUN npm run build -w @notreclaim/scheduler \
 # Stage 2: server — Node runtime for the Fastify API. Retains node_modules
 # (incl. the Prisma CLI) so the entrypoint can run `prisma migrate deploy`.
 ###############################################################################
-FROM node:20-bookworm-slim AS server
+FROM node:22-bookworm-slim AS server
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV NODE_ENV=production

@@ -30,7 +30,7 @@ is plenty. Docker works out of the box. Skip the LXC caveats below.
 **Option B — LXC container (what you asked for):**
 - Use a **Debian 12 or Ubuntu** template (glibc-based). **Do not use Alpine** — the API uses
   `@node-rs/argon2` gnu prebuilt binaries that need glibc; the Docker image is
-  `node:20-bookworm-slim` so the *container image* is fine regardless, but the host distro
+  `node:22-bookworm-slim` so the *container image* is fine regardless, but the host distro
   choice still matters least for Docker — the real constraint is Docker-in-LXC support below.
 - Docker inside an unprivileged LXC needs nesting + keyctl. On the **Proxmox host**, edit
   `/etc/pve/lxc/<CTID>.conf` and add:
