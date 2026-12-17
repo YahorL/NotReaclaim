@@ -2,7 +2,7 @@ import { StrictMode } from 'react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { act } from '@testing-library/react';
 import { screen, fireEvent, waitFor, within } from '@testing-library/react';
-import { Route, Routes } from 'react-router-dom';
+import { Route, Routes } from 'react-router';
 import { renderWithProviders, fakeApiClient } from '../test/fakes';
 import { installMatchMedia } from '../test/matchMedia';
 import { COMPACT_WIDTH_QUERY } from './lib/useMediaQuery';

@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation } from 'react-router';
 import { Icons } from './icons';
 import { ActionIcon } from './ActionIcon';
 import { routeTitle } from './routeHeader';

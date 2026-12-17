@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router';
 import { useStartBlockMutation, usePendingPlannerWrites } from '../../api/queries';
 import { useDelayedFlag } from '../lib/useDelayed';
 import { relativeDayTimeLabel } from '../priorities/priorityBucket';

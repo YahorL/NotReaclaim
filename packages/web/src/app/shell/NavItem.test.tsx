@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter } from 'react-router';
 import { NavLinkItem } from './NavItem';
 
 function renderAt(path: string) {
   return render(
-    <MemoryRouter initialEntries={[path]} future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+    <MemoryRouter initialEntries={[path]}>
       <NavLinkItem to="/" end label="Planner" icon={<svg aria-hidden="true" />} />
       <NavLinkItem to="/priorities" label="Priorities" icon={<svg aria-hidden="true" />} />
     </MemoryRouter>,

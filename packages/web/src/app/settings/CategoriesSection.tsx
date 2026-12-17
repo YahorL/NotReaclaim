@@ -1,5 +1,5 @@
 import { useState, useRef, type KeyboardEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import type { Category, UpdateCategoryInput } from '../../api/types';
 import { saveErrorText } from '../lib/saveError';
 import { FIELD_ERROR } from '../components/formStyles';

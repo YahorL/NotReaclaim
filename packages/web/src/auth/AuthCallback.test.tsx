@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { screen } from '@testing-library/react';
-import { Routes, Route } from 'react-router-dom';
+import { Routes, Route } from 'react-router';
 import { AuthCallback } from './AuthCallback';
 import { renderWithProviders } from '../test/fakes';
 import { tokenStore } from './tokenStore';

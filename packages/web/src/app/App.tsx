@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate } from 'react-router';
 import { SignIn } from '../auth/SignIn';
 import { Register } from '../auth/Register';
 import { AuthCallback } from '../auth/AuthCallback';

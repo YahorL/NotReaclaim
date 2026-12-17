@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 
 /** The rail's 2×2 dot mark (prototype `.rail-logo`), linking home. */
 export function Logo() {

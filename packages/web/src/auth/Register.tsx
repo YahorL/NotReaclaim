@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { useApi } from '../api/ApiProvider';
 import { useAuth } from './AuthContext';
 import { ApiError } from '../api/client';

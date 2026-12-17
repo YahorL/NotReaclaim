@@ -8,7 +8,7 @@ import { toFormState, defaultFormState, browserTimezone } from '../settings/sett
 import { resolveSettingsZone } from '../settings/useTimezone';
 import { saveErrorText } from '../lib/saveError';
 import { appVersion, formatAppVersion, type AppVersion } from '../lib/appVersion';
-import { NavLink } from 'react-router-dom';
+import { NavLink } from 'react-router';
 import { useAuth } from '../../auth/AuthContext';
 import { Icons } from '../shell/icons';
 

@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 import { render } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiProvider } from '../api/ApiProvider';
 import { AuthProvider } from '../auth/AuthContext';
@@ -89,7 +89,7 @@ export function renderWithProviders(
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ApiProvider client={api}>
-        <MemoryRouter initialEntries={opts.initialEntries ?? ['/']} future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+        <MemoryRouter initialEntries={opts.initialEntries ?? ['/']}>
           <AuthProvider>{children}</AuthProvider>
         </MemoryRouter>
       </ApiProvider>
