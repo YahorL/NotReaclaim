@@ -35,13 +35,18 @@ export type UpdateTaskInput = Partial<CreateTaskInput> & {
 
 export function createTaskRepository(prisma: PrismaClient) {
   return {
+    /**
+     * With no `sortOrder` the task goes to the bottom of the board: the user's max + 1. Read and
+     * insert run under a per-user transaction lock, so concurrent creates (an MCP client creating
+     * tasks in parallel) cannot read the same max and tie — a board move into a tie cannot land.
+     */
     async create(userId: string, data: CreateTaskInput): Promise<Task> {
-      let sortOrder = data.sortOrder;
-      if (sortOrder === undefined) {
-        const agg = await prisma.task.aggregate({ where: { userId }, _max: { sortOrder: true } });
-        sortOrder = (agg._max.sortOrder ?? 0) + 1;
-      }
-      return prisma.task.create({ data: { userId, ...data, sortOrder } });
+      if (data.sortOrder !== undefined) return prisma.task.create({ data: { userId, ...data, sortOrder: data.sortOrder } });
+      return prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`Task.sortOrder:${userId}`}, 0))`;
+        const agg = await tx.task.aggregate({ where: { userId }, _max: { sortOrder: true } });
+        return tx.task.create({ data: { userId, ...data, sortOrder: (agg._max.sortOrder ?? 0) + 1 } });
+      });
     },
 
     findById(userId: string, id: string): Promise<TaskWithSubtasks | null> {

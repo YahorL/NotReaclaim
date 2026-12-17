@@ -86,6 +86,14 @@ describe('TaskRepository', () => {
     expect(explicit.sortOrder).toBe(1.5);
   });
 
+  it('concurrent creates for one user never share a default sortOrder (parallel MCP create_task calls)', async () => {
+    const user = await users.create({ email: 'so-race@example.com' });
+    const created = await Promise.all(
+      Array.from({ length: 8 }, (_, i) => repo.create(user.id, taskInput({ title: `T${i}` }))),
+    );
+    expect(created.map((t) => t.sortOrder).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+
   it('lists by priority, then sortOrder, then dueBy', async () => {
     const user = await users.create({ email: 'so2@example.com' });
     await repo.create(user.id, taskInput({ title: 'second', priority: 2, sortOrder: 5 }));
