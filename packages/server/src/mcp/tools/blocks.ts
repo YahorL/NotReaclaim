@@ -8,7 +8,7 @@
  * does a tool wait, bounded, for the replan and read the task's placement back.
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { z } from 'zod';
+import * as z from 'zod';
 import { computeSpentMs, coversTaskTime, horizonEndMs } from '@notreclaim/core';
 import { NotFoundError, type ScheduledBlock, type Settings, type Task } from '@notreclaim/db';
 import { BadRequestError } from '../../errors.js';

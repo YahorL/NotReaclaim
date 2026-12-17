@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import * as z from 'zod';
 import { isValidTimezone } from '@notreclaim/core';
 
 export const idParamSchema = z.object({ id: z.string().min(1) });
@@ -10,7 +10,11 @@ const hexColorSchema = z.string().regex(/^#[0-9a-f]{6}$/i).nullable().optional()
 // schemas compare unconditionally (zod runs a refine on a dirty object, so e.g. `startsAt: ''`
 // also reports the range issue there), while the block update compares only when both are set.
 const startsBeforeEnds = (startsAt: string, endsAt: string) => Date.parse(startsAt) < Date.parse(endsAt);
-const START_BEFORE_END = { message: 'startsAt must be before endsAt' };
+const START_BEFORE_END = { message: 'startsAt must be before endsAt' } as const;
+
+// zod 4's `.refine()` rewrites the params object it is handed (moves `message` to `error`), so every
+// refine below gets its own copy: the shared constants stay intact for the routes that throw them.
+const refineParams = <T extends object>(params: T): T => ({ ...params });
 
 /**
  * Google's redirect back to /auth/google/callback: a `code` on success, an `error` (e.g.
@@ -38,7 +42,7 @@ const taskFieldsSchema = z.object({
   notBefore: z.string().datetime().nullable().optional(),
   sortOrder: z.number().optional(),
 });
-export const createTaskSchema = taskFieldsSchema.refine((b) => b.minChunkMs <= b.maxChunkMs, CHUNK_ORDER);
+export const createTaskSchema = taskFieldsSchema.refine((b) => b.minChunkMs <= b.maxChunkMs, refineParams(CHUNK_ORDER));
 // Partial: chunk order is checked in the route against the stored row, and only when the
 // patch touches min or max, so rows that already conflict stay editable.
 export const updateTaskSchema = taskFieldsSchema.partial().extend({
@@ -70,7 +74,7 @@ const habitFieldsSchema = z.object({
   preferredEndMinute: minuteOfDaySchema.nullable().optional(),
 });
 export const createHabitSchema = habitFieldsSchema.refine(
-  (b) => preferredWindowInOrder(b.preferredStartMinute, b.preferredEndMinute), PREFERRED_ORDER,
+  (b) => preferredWindowInOrder(b.preferredStartMinute, b.preferredEndMinute), refineParams(PREFERRED_ORDER),
 );
 // Partial: window order is checked in the route against the stored row, and only when the
 // patch touches a bound, so rows that already conflict stay editable.
@@ -110,7 +114,7 @@ const settingsFieldsSchema = z.object({
 // Shared by the PUT refine and the PATCH /settings merged check in settings-routes.
 export const DEFAULT_CHUNK_ORDER = { message: 'must not exceed defaultMaxChunkMs', path: ['defaultMinChunkMs'] };
 export const settingsSchema = settingsFieldsSchema.refine(
-  (b) => b.defaultMinChunkMs <= b.defaultMaxChunkMs, DEFAULT_CHUNK_ORDER,
+  (b) => b.defaultMinChunkMs <= b.defaultMaxChunkMs, refineParams(DEFAULT_CHUNK_ORDER),
 );
 // PATCH: any subset, each field under the PUT rules. Chunk order is checked in the route against
 // the stored row, and only when the patch touches min or max, so other edits are never blocked
@@ -160,7 +164,7 @@ export const createCalendarEventSchema = z
     // 'blocked' = local busy time (relax/personal): busy in the engine, never sent to Google.
     kind: z.enum(['event', 'blocked']).optional(),
   })
-  .refine((b) => startsBeforeEnds(b.startsAt, b.endsAt), START_BEFORE_END);
+  .refine((b) => startsBeforeEnds(b.startsAt, b.endsAt), refineParams(START_BEFORE_END));
 
 export const updateCalendarEventSchema = z
   .object({
@@ -174,7 +178,7 @@ export const updateCalendarEventSchema = z
 
 export const createScheduledBlockSchema = z
   .object({ taskId: z.string().min(1), startsAt: z.string().datetime(), endsAt: z.string().datetime() })
-  .refine((b) => startsBeforeEnds(b.startsAt, b.endsAt), START_BEFORE_END);
+  .refine((b) => startsBeforeEnds(b.startsAt, b.endsAt), refineParams(START_BEFORE_END));
 
 export const updateScheduledBlockSchema = z
   .object({
@@ -182,19 +186,19 @@ export const updateScheduledBlockSchema = z
     endsAt: z.string().datetime().optional(),
     pinned: z.boolean().optional(),
   })
-  .refine((b) => !(b.startsAt && b.endsAt) || startsBeforeEnds(b.startsAt, b.endsAt), START_BEFORE_END);
+  .refine((b) => !(b.startsAt && b.endsAt) || startsBeforeEnds(b.startsAt, b.endsAt), refineParams(START_BEFORE_END));
 
 /** Minimum password length, everywhere a password is set: register, set-password and the admin CLI. */
 export const MIN_PASSWORD_LENGTH = 10;
 
 export const registerSchema = z.object({
-  email: z.string().email(),
+  email: z.email(),
   password: z.string().min(MIN_PASSWORD_LENGTH),
   inviteCode: z.string().min(1).optional(),
 });
 export const loginSchema = z.object({
-  email: z.string().email(),
+  email: z.email(),
   password: z.string().min(1),
 });
 export const setPasswordSchema = z.object({ password: z.string().min(MIN_PASSWORD_LENGTH) });
-export const changeEmailSchema = z.object({ email: z.string().email() });
+export const changeEmailSchema = z.object({ email: z.email() });

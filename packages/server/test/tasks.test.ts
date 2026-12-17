@@ -400,8 +400,11 @@ describe('min/max chunk order', () => {
     const minOnly = await app.inject({ method: 'PATCH', url: `/tasks/${id}`, headers: auth, payload: { minChunkMs: 45 * M } });
     expect(minOnly.statusCode).toBe(400);
     expect(minOnly.json().code).toBe('validation_error');
+    // The route throws the shared CHUNK_ORDER itself: its message must survive the schema's refine.
+    expect(minOnly.json().message).toBe('minChunkMs: must not exceed maxChunkMs');
     const maxOnly = await app.inject({ method: 'PATCH', url: `/tasks/${id}`, headers: auth, payload: { maxChunkMs: 10 * M } });
     expect(maxOnly.statusCode).toBe(400);
+    expect(maxOnly.json().message).toBe('minChunkMs: must not exceed maxChunkMs');
     const got = (await app.inject({ method: 'GET', url: `/tasks/${id}`, headers: auth })).json();
     expect(got).toMatchObject({ minChunkMs: 15 * M, maxChunkMs: 30 * M });
   });

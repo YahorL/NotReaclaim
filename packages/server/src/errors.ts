@@ -1,4 +1,4 @@
-import { ZodError, type ZodIssue } from 'zod';
+import * as z from 'zod';
 import { NotFoundError, ConflictError } from '@notreclaim/db';
 import { SettingsRequiredError } from '@notreclaim/core';
 import { GoogleNotConnectedError, GoogleApiError, GoogleAuthError, GoogleNetworkError, GoogleTimeoutError } from '@notreclaim/google';
@@ -20,14 +20,18 @@ export interface MappedError {
 /**
  * One readable sentence per validation problem — `field.path: reason`, or the bare reason for a
  * body-level rule — joined with "; ". Replaces zod's own `message`, a JSON dump of the issues.
+ * The reason is the issue's own message: an app-level one where a schema sets it, else zod 4's
+ * default wording. A different wording for zod's defaults belongs here, as a
+ * `z.config({ customError })` error map: it also reaches the MCP SDK's own tool-input check,
+ * which formats its issues itself and never comes through this function.
  */
-function validationMessage(issues: readonly ZodIssue[]): string {
+function validationMessage(issues: readonly z.core.$ZodIssue[]): string {
   return issues.map((i) => (i.path.length > 0 ? `${i.path.join('.')}: ${i.message}` : i.message)).join('; ');
 }
 
 /** Map any thrown value to an HTTP status + safe code/message. */
 export function mapDomainError(error: unknown): MappedError {
-  if (error instanceof ZodError) {
+  if (error instanceof z.ZodError) {
     return { status: 400, code: 'validation_error', message: validationMessage(error.issues) };
   }
   if (error instanceof BadRequestError) {

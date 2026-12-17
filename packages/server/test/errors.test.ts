@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ZodError, z } from 'zod';
+import * as z from 'zod';
 import { NotFoundError, ConflictError } from '@notreclaim/db';
 import { SettingsRequiredError } from '@notreclaim/core';
 import { GoogleNotConnectedError, GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleNetworkError, GoogleTimeoutError } from '@notreclaim/google';
@@ -18,7 +18,7 @@ describe('mapDomainError', () => {
     });
     let zerr: unknown;
     try { z.object({ a: z.string() }).parse({}); } catch (e) { zerr = e; }
-    expect(zerr).toBeInstanceOf(ZodError);
+    expect(zerr).toBeInstanceOf(z.ZodError);
     expect(mapDomainError(zerr).status).toBe(400);
     expect(mapDomainError(new Error('other')).status).toBe(500);
   });
@@ -33,22 +33,23 @@ describe('mapDomainError', () => {
 
   it('turns a validation failure into one readable sentence per problem, not zod\'s JSON dump', () => {
     const schema = z.object({
-      email: z.string().email(),
+      email: z.email(),
       hours: z.array(z.object({ end: z.number().min(0) })),
     }).refine(() => false, { message: 'the whole body is wrong' });
     const result = schema.safeParse({ email: 'nope', hours: [{ end: 1 }, { end: -1 }] });
     expect(result.success).toBe(false);
-    const mapped = mapDomainError((result as { error: ZodError }).error);
+    const mapped = mapDomainError((result as { error: z.ZodError }).error);
     expect(mapped).toEqual({
       status: 400,
       code: 'validation_error',
-      message: 'email: Invalid email; hours.1.end: Number must be greater than or equal to 0; the whole body is wrong',
+      // zod 4's default wording (zod 3 said "Invalid email" / "Number must be greater than or equal to 0").
+      message: 'email: Invalid email address; hours.1.end: Too small: expected number to be >=0; the whole body is wrong',
     });
   });
 
   it('prints a body-level (path-less) issue as the bare message', () => {
     const result = z.object({}).refine(() => false, { message: 'empty update' }).safeParse({});
-    expect(mapDomainError((result as { error: ZodError }).error).message).toBe('empty update');
+    expect(mapDomainError((result as { error: z.ZodError }).error).message).toBe('empty update');
   });
 
   it('maps a Google request timeout like any failed Google call (502), not a broken connection', () => {

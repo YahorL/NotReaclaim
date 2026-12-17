@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { NotFoundError, type Settings } from '@notreclaim/db';
 import type { AppDeps, AfterMutation } from './app.js';
-import { ZodError } from 'zod';
+import * as z from 'zod';
 import { settingsSchema, patchSettingsSchema, DEFAULT_CHUNK_ORDER } from './schemas.js';
 import { dataChanged } from './events.js';
 
@@ -68,7 +68,7 @@ export function registerSettingsRoutes(app: FastifyInstance, deps: AppDeps, afte
       if (patch.defaultMinChunkMs !== undefined || patch.defaultMaxChunkMs !== undefined) {
         if (!stored) throw new NotFoundError('Settings not configured');
         if ((patch.defaultMinChunkMs ?? stored.defaultMinChunkMs) > (patch.defaultMaxChunkMs ?? stored.defaultMaxChunkMs)) {
-          throw new ZodError([{ code: 'custom', ...DEFAULT_CHUNK_ORDER }]);
+          throw new z.ZodError([{ code: 'custom', ...DEFAULT_CHUNK_ORDER }]);
         }
       }
       return deps.repos.settings.update(request.userId, { ...patch, ...trackingSince(stored, patch.requireStartToTrack, now) });

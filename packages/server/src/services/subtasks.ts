@@ -1,4 +1,4 @@
-import type { z } from 'zod';
+import type * as z from 'zod';
 import type { Subtask } from '@notreclaim/db';
 import type { updateSubtaskSchema } from '../schemas.js';
 import type { ServiceContext } from './context.js';

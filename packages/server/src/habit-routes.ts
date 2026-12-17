@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { NotFoundError } from '@notreclaim/db';
 import type { AppDeps, AfterMutation } from './app.js';
-import { ZodError } from 'zod';
+import * as z from 'zod';
 import {
   createHabitSchema, updateHabitSchema, idParamSchema, PREFERRED_ORDER, preferredWindowInOrder,
 } from './schemas.js';
@@ -38,7 +38,7 @@ export function registerHabitRoutes(app: FastifyInstance, deps: AppDeps, afterMu
       if (!stored) throw new NotFoundError(`Habit ${id} not found`);
       const start = body.preferredStartMinute !== undefined ? body.preferredStartMinute : stored.preferredStartMinute;
       const end = body.preferredEndMinute !== undefined ? body.preferredEndMinute : stored.preferredEndMinute;
-      if (!preferredWindowInOrder(start, end)) throw new ZodError([{ code: 'custom', ...PREFERRED_ORDER }]);
+      if (!preferredWindowInOrder(start, end)) throw new z.ZodError([{ code: 'custom', ...PREFERRED_ORDER }]);
     }
     const habit = await deps.repos.habits.update(request.userId, id, body);
     announce(request.userId);

@@ -5,7 +5,7 @@
  * a move that changes nothing writes nothing, since every PATCH replans.
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { z } from 'zod';
+import * as z from 'zod';
 import { NotFoundError, type Settings, type Task, type TaskWithSubtasks } from '@notreclaim/db';
 import { BadRequestError } from '../../errors.js';
 import { updateTaskSchema } from '../../schemas.js';

@@ -107,6 +107,8 @@ describe('habit routes', () => {
       const id = (await app.inject({ method: 'POST', url: '/habits', headers: auth, payload: { ...habitBody, preferredStartMinute: 540, preferredEndMinute: 600 } })).json().id;
       const endOnly = await app.inject({ method: 'PATCH', url: `/habits/${id}`, headers: auth, payload: { preferredEndMinute: 500 } });
       expect(endOnly.statusCode).toBe(400);
+      // The route throws the shared PREFERRED_ORDER itself: its message must survive the schema's refine.
+      expect(endOnly.json().message).toBe('preferredEndMinute: must be after preferredStartMinute');
       const startOnly = await app.inject({ method: 'PATCH', url: `/habits/${id}`, headers: auth, payload: { preferredStartMinute: 600 } });
       expect(startOnly.statusCode).toBe(400);
       const both = await app.inject({ method: 'PATCH', url: `/habits/${id}`, headers: auth, payload: { preferredStartMinute: 700, preferredEndMinute: 650 } });

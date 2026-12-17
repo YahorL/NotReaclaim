@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { z } from 'zod';
-import { ZodError } from 'zod';
+import * as z from 'zod';
 import { computeSpentMs, isFrozenTaskRow, isPinnedRow } from '@notreclaim/core';
 import { NotFoundError, type CategoryRepository, type ScheduledBlock, type Settings, type Task } from '@notreclaim/db';
 import { prefetchAccessToken, type PrefetchedToken } from '../google-writeback.js';
@@ -100,7 +99,7 @@ export async function updateTask(
     const stored = await deps.repos.tasks.findById(userId, id);
     if (!stored) throw new NotFoundError(`Task ${id} not found`);
     if ((rest.minChunkMs ?? stored.minChunkMs) > (rest.maxChunkMs ?? stored.maxChunkMs)) {
-      throw new ZodError([{ code: 'custom', ...CHUNK_ORDER }]);
+      throw new z.ZodError([{ code: 'custom', ...CHUNK_ORDER }]);
     }
   }
   const data = {

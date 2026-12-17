@@ -5,7 +5,7 @@
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { DateTime } from 'luxon';
-import { z } from 'zod';
+import * as z from 'zod';
 import { computeDesiredSchedule, horizonEndMs, isDiscardableUnstarted, isValidTimezone, SettingsRequiredError } from '@notreclaim/core';
 import { NotFoundError, type CalendarEvent, type ScheduledBlock, type Settings } from '@notreclaim/db';
 import { BadRequestError } from '../../errors.js';

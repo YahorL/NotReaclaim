@@ -7,7 +7,7 @@
  * where it was placed.
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { z } from 'zod';
+import * as z from 'zod';
 import { NotFoundError, type Settings, type Subtask } from '@notreclaim/db';
 import { BadRequestError } from '../../errors.js';
 import { createSubtaskSchema, createTaskSchema, updateSubtaskSchema, updateTaskSchema } from '../../schemas.js';

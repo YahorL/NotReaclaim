@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import * as z from 'zod';
 import { isValidTimezone } from '@notreclaim/core';
 import { MIN_PASSWORD_LENGTH } from './schemas.js';
 
@@ -56,7 +56,7 @@ class UsageError extends Error {}
 /** A bad invocation found after parsing (password, confirmation): exit 2 like a usage error. */
 export class AdminInputError extends Error {}
 
-const emailSchema = z.string().email();
+const emailSchema = z.email();
 export const norm = (e: string): string => e.trim().toLowerCase();
 
 function email(flag: string, raw: string): string {
