@@ -26,7 +26,10 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <ApiProvider client={api}>
-        <BrowserRouter>
+        {/* useTransitions={false}: commit route changes synchronously, as on v6. v7's default wraps
+            them in startTransition, which let AccountMenu's post-navigation focus land on the old
+            page's heading before the new one rendered. */}
+        <BrowserRouter useTransitions={false}>
           <AuthProvider>
             <App />
           </AuthProvider>

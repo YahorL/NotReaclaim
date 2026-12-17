@@ -89,7 +89,7 @@ export function renderWithProviders(
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ApiProvider client={api}>
-        <MemoryRouter initialEntries={opts.initialEntries ?? ['/']}>
+        <MemoryRouter initialEntries={opts.initialEntries ?? ['/']} useTransitions={false}>
           <AuthProvider>{children}</AuthProvider>
         </MemoryRouter>
       </ApiProvider>
