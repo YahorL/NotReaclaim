@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiProvider } from '../api/ApiProvider';
 import { AuthProvider } from '../auth/AuthContext';
+import { ROUTER_OPTIONS } from '../app/routerOptions';
 import { vi } from 'vitest';
 import { createApiClient, type ApiClient } from '../api/client';
 
@@ -89,7 +90,7 @@ export function renderWithProviders(
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ApiProvider client={api}>
-        <MemoryRouter initialEntries={opts.initialEntries ?? ['/']} useTransitions={false}>
+        <MemoryRouter initialEntries={opts.initialEntries ?? ['/']} {...ROUTER_OPTIONS}>
           <AuthProvider>{children}</AuthProvider>
         </MemoryRouter>
       </ApiProvider>

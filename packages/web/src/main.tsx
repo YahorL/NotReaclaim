@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { App } from './app/App';
+import { ROUTER_OPTIONS } from './app/routerOptions';
 import { ApiProvider } from './api/ApiProvider';
 import { AuthProvider } from './auth/AuthContext';
 import { createApiClient } from './api/client';
@@ -26,10 +27,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <ApiProvider client={api}>
-        {/* useTransitions={false}: commit route changes synchronously, as on v6. v7's default wraps
-            them in startTransition, which let AccountMenu's post-navigation focus land on the old
-            page's heading before the new one rendered. */}
-        <BrowserRouter useTransitions={false}>
+        <BrowserRouter {...ROUTER_OPTIONS}>
           <AuthProvider>
             <App />
           </AuthProvider>
