@@ -330,6 +330,41 @@ describe('delete_task', () => {
     expect(built.reconcileCalls).toHaveLength(1);
     expect(deleteEvent.mock.calls).toEqual([['at', 'cal', 'ev1']]);
   });
+
+  it('delete_task with Google failing: the task is still deleted and each of its upcoming events stays recorded as a pending delete', async () => {
+    const deleteEvent = vi.fn(async () => { throw new Error('fetch failed'); });
+    const built = buildTestApp({
+      now: () => NOW, settings: settingsRow(), tasks: [taskRow('t1')], accessToken: 'at', deleteEvent,
+      blocks: [
+        blockRow('b1', { googleEventId: 'ev1', googleCalendarId: 'cal' }),
+        blockRow('b2', { googleEventId: 'ev2', googleCalendarId: 'cal', startsAt: ny('2026-11-30', '09:00'), endsAt: ny('2026-11-30', '10:00') }),
+      ],
+    });
+
+    const out = await deleteTaskTool(toolContext(built), { taskId: 't1' });
+    for (let i = 0; i < 60; i++) await new Promise<void>((r) => setImmediate(r)); // the detached Google side
+
+    expect(out).toEqual({ deleted: true });
+    expect(await stored(built, 't1')).toBeNull();
+    expect(deleteEvent).toHaveBeenCalled();
+    expect(built.pendingDeletes.ids()).toEqual(['cal/ev1', 'cal/ev2']); // the drain retries them
+  });
+
+  it('delete_task of a task whose blocks were never mirrored makes no Google call', async () => {
+    const deleteEvent = vi.fn(async () => {});
+    const getAccessToken = vi.fn(async () => 'at');
+    const built = buildTestApp({
+      now: () => NOW, settings: settingsRow(), tasks: [taskRow('t1')], getAccessToken, deleteEvent,
+      blocks: [blockRow('b1')],
+    });
+
+    expect(await deleteTaskTool(toolContext(built), { taskId: 't1' })).toEqual({ deleted: true });
+    for (let i = 0; i < 60; i++) await new Promise<void>((r) => setImmediate(r));
+
+    expect(getAccessToken).not.toHaveBeenCalled();
+    expect(deleteEvent).not.toHaveBeenCalled();
+    expect(built.pendingDeletes.ids()).toEqual([]);
+  });
 });
 
 describe('subtask tools', () => {

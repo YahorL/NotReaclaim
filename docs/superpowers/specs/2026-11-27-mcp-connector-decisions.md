@@ -169,7 +169,7 @@ closed are left out. Only items tagged *(verified)* were re-checked in code for 
 - D1 — Legacy `sortOrder` ties (migration `DEFAULT 0`, no backfill): run a one-time backfill per user and column.
 - D2 — An `update_task` priority change should append to the target column (last+1), like a drag.
 - D3 — The `pin_task` default (remaining time) path has no one-week cap, so a web-created task with `durationMs` > 1 week could pin a block longer than a week.
-- D4 — `delete_task` (like web `DELETE /tasks`) leaves the task's Google events behind. *(spec finding 8 / lost-edits ledger; inherited, not fixed)*
+- D4 — `delete_task` (like web `DELETE /tasks`) leaves the task's Google events behind. *(spec finding 8 / lost-edits ledger; inherited, not fixed)* — **already fixed on main** (8a4b611 → 2ac0d76: `deleteTask` → `owner-delete.ts` `deleteWithMirroredEvents`, failures recorded as `PendingGoogleDelete`); MCP failure/unmirrored tests added in fix/misc-followups.
 - D5 — Purge used or expired OAuth auth codes, expired tokens, and old revoked grant rows. Add `grantId`/`userId` indexes.
 - D6 — A `createGrant` 500 after redeem burns the code (the user reconnects). Document it or test it.
 - D7 — `complete_task` re-stamps `completedAt` on repeat; keep it if already completed.
