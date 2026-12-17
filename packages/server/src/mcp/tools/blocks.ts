@@ -198,7 +198,9 @@ export async function moveBlockTool(
  * held (core assemble.ts), so that time is placed only by the replan once that block ends
  * (block-end-wake.ts); any other is unpinned (`mode: 'unpinned'`), and the replan may move it or,
  * with manual tracking (`requireStartToTrack`), clear a begun one that was never Started. Task
- * blocks only; a Started block is rejected (it is the user's tracked work).
+ * blocks only; a Started block is rejected (it is the user's tracked work). Unlike the planner's ×
+ * (`DELETE /schedule/:id`), no "not here" marker (NotHereSlot) is recorded (owner decision): the
+ * planner chooses again and may pick the same slot.
  */
 export async function unpinBlockTool(
   ctx: ToolContext, input: { blockId: string },
@@ -277,6 +279,8 @@ export function registerBlockTools(server: McpServer, ctx: ToolContext): void {
       'gone and NotReclaim schedules that time again (if another block of the task was started and has not ended yet, only once it ' +
       'ends); mode unpinned: the block is unpinned and NotReclaim may move it, or ' +
       '(when the user tracks time only for started blocks) clear it. ' +
+      'Unpinning only lets the planner choose again: unlike removing a block with × in the app, it does not mark the slot as ' +
+      'unwanted, so the planner may pick the same time again — do not promise the user that time will be avoided. ' +
       'Task blocks only; a started block cannot be unpinned: it is tracked work and stays where it is — to end it, use Stop in the app. ' +
       `Answers with the mode and the task's ${PLACEMENT_NOTE}`,
     inputSchema: { blockId },

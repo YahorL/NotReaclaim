@@ -74,7 +74,10 @@ export async function createPinnedBlock(
  *
  * Unpin fix: when the patch unpins a hand-placed task block that was never Started and has not
  * begun (isOrphanOnUnpin, clocked at arrival), the row is removed with its Google event instead
- * (`{ kind: 'removed' }`), and the replan that follows re-places its time. The token for that
+ * (`{ kind: 'removed' }`), and the replan that follows re-places its time — unless the task is held
+ * (a Started block of it runs or lies ahead, core assemble.ts): then that time is planned only by
+ * the replan once that block ends (block-end-wake.ts). No "not here" marker is recorded (unlike
+ * `DELETE /schedule/:id`), so the replan may choose the same slot again. The token for that
  * Google call is looked up before taking the lock: decided on an unlocked peek, and fetched only
  * when the row will be removed and is mirrored. If a replan mirrored it while this waited, the
  * locked section lets go and the call comes back once with a token.

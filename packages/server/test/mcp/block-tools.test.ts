@@ -531,5 +531,10 @@ describe('over the transport', () => {
     // Decision 2026-11-30: the text points a started block to Stop.
     const unpin = (list.body.result.tools as Array<{ name: string; description: string }>).find((t) => t.name === 'unpin_block');
     expect(unpin?.description).toMatch(/started block cannot be unpinned.*use Stop in the app/);
+    // Unlike the planner's ×, unpinning records no "not here": the slot is not avoided (owner decision).
+    expect(unpin?.description).toMatch(/does not mark the slot as unwanted.*may pick the same time again/);
+    // pin_task's default (fix of the Started-block double-booking) is described as it now works.
+    const pin = (list.body.result.tools as Array<{ name: string; description: string }>).find((t) => t.name === 'pin_task');
+    expect(pin?.description).toMatch(/not already running or placed by hand/);
   });
 });
