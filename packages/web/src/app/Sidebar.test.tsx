@@ -9,7 +9,7 @@ import { Sidebar } from './Sidebar';
 function renderSidebar(path = '/') {
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter initialEntries={[path]}>
+      <MemoryRouter initialEntries={[path]} future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
         <AuthProvider>
           <Sidebar />
         </AuthProvider>

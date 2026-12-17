@@ -5,7 +5,7 @@ import { NavLinkItem } from './NavItem';
 
 function renderAt(path: string) {
   return render(
-    <MemoryRouter initialEntries={[path]}>
+    <MemoryRouter initialEntries={[path]} future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <NavLinkItem to="/" end label="Planner" icon={<svg aria-hidden="true" />} />
       <NavLinkItem to="/priorities" label="Priorities" icon={<svg aria-hidden="true" />} />
     </MemoryRouter>,
