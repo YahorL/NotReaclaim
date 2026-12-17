@@ -280,6 +280,23 @@ describe('move_task_on_board', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it('a position beyond the safe-integer range is clamped like any other, and typed integer without bounds', async () => {
+    const built = buildOAuthTestApp({ now: () => NOW, settings: settingsRow(), tasks: board() });
+    const { accessToken } = await issueTokens(built);
+
+    const bottom = resultOf(await callTool(built, accessToken, 'move_task_on_board', { taskId: 'a', column: 'high', position: 1e20 }));
+    expect(bottom.task.board).toEqual({ column: 'high', position: 3 });
+    const top = resultOf(await callTool(built, accessToken, 'move_task_on_board', { taskId: 'a', column: 'high', position: -1e20 }));
+    expect(top.task.board).toEqual({ column: 'high', position: 1 });
+
+    const list = await callMcp(built, accessToken, 'tools/list');
+    const tool = (list.body.result.tools as Array<{ name: string; inputSchema: { properties: Record<string, object> } }>)
+      .find((t) => t.name === 'move_task_on_board');
+    expect(tool?.inputSchema.properties.position).toEqual({
+      type: 'integer', description: '1-based slot in the column after the move (clamped to the column)',
+    });
+  });
+
   it('annotations: not destructive, idempotent, closed world', async () => {
     const built = buildOAuthTestApp();
     const { accessToken } = await issueTokens(built);

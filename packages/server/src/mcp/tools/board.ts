@@ -108,6 +108,15 @@ export async function moveTaskOnBoardTool(ctx: ToolContext, input: MoveTaskOnBoa
   return { ...await boardView(ctx, settings, after, task.id, blocks), moved: true, placement: { replanned, blocks }, ...await googleHint(ctx) };
 }
 
+/**
+ * Any integer, as zod 3's `.int()` took it: zod 4's `.int()` refuses one beyond ±2^53, but the
+ * position is clamped to the column, so a huge one has always meant "the bottom" (or the top).
+ * Still typed `integer` in the tool's JSON schema; the message is zod 4's own for a non-integer.
+ */
+const anyInteger = z.number()
+  .refine(Number.isInteger, { error: 'Invalid input: expected int, received number' })
+  .meta({ type: 'integer' });
+
 export function registerBoardTools(server: McpServer, ctx: ToolContext): void {
   defineTool(server, ctx, 'move_task_on_board', {
     title: 'Move a task on the Priorities board',
@@ -124,7 +133,7 @@ export function registerBoardTools(server: McpServer, ctx: ToolContext): void {
     inputSchema: {
       taskId: z.string().min(1).describe('The task id (from list_tasks)'),
       column: z.enum(BOARD_COLUMNS as [BoardColumn, ...BoardColumn[]]).describe('critical, high, medium, low or backlog'),
-      position: z.number().int().optional().describe('1-based slot in the column after the move (clamped to the column)'),
+      position: anyInteger.optional().describe('1-based slot in the column after the move (clamped to the column)'),
       before: z.string().min(1).optional().describe('Put the task right above this task (an id in the column)'),
       after: z.string().min(1).optional().describe('Put the task right below this task (an id in the column)'),
     },
