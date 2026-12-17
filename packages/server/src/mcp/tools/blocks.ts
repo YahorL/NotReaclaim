@@ -9,10 +9,11 @@
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { NotFoundError, type ScheduledBlock, type Task } from '@notreclaim/db';
+import { computeSpentMs, coversTaskTime, horizonEndMs } from '@notreclaim/core';
+import { NotFoundError, type ScheduledBlock, type Settings, type Task } from '@notreclaim/db';
 import { BadRequestError } from '../../errors.js';
 import { createPinnedBlock, updateBlock, type BlockPatch, type UpdateBlockResult } from '../../services/blocks.js';
-import { LEAVES_PLAN, withSpent } from '../../services/tasks.js';
+import { LEAVES_PLAN } from '../../services/tasks.js';
 import type { ToolContext } from '../context.js';
 import { formatTime, parseUserTime } from '../time.js';
 import { toBlockView, type BlockView } from '../views.js';
@@ -23,6 +24,8 @@ import { GOOGLE_NOTE_CLAUSE, googleHint, MAX_DURATION_MINUTES, placementAfter, t
 const MINUTE_MS = 60_000;
 /** The shortest block `pin_task` places by default, however little of the task is left. */
 const MIN_DEFAULT_PIN_MS = 15 * MINUTE_MS;
+/** Every row from the epoch on: Started blocks dragged beyond the horizon still cover time (as in assemble). */
+const END_OF_TIME = new Date('9999-12-31T23:59:59.999Z');
 
 /** The block's tool-facing 404: the id an agent holds may be stale after a replan. */
 function blockGone(id: string): NotFoundError {
@@ -68,11 +71,49 @@ export interface PinTaskInput {
 }
 
 /**
+ * `pin_task`'s default length: what planning would still place for the task, counted as core's
+ * assemble counts it — the duration, minus spent (computeSpentMs: finished blocks, only Started ones
+ * with manual tracking), minus the FULL length of every block of the task that covers its time
+ * (coversTaskTime: not ended, and Started, placed by hand, or a running auto piece; beyond the
+ * horizon only Started ones). A running Started block is not spent until it ends, so its whole
+ * length is subtracted (its elapsed part as well as the part still to come), and a Started block
+ * ahead holds the task the same way (assemble's held task): pinning more on top would double-book
+ * that time. At least 15 minutes and at most MAX_DURATION_MINUTES (one week); nothing left is a
+ * BadRequestError that says why.
+ */
+async function defaultPinMs(ctx: ToolContext, task: Pick<Task, 'id' | 'durationMs'>, settings: Settings): Promise<number> {
+  const now = ctx.deps.now();
+  const rows = (await ctx.deps.repos.scheduledBlocks.listByUserInRange(ctx.userId, new Date(0), END_OF_TIME))
+    .filter((b) => b.taskId === task.id);
+  const spentMs = computeSpentMs(task.id, rows, settings.requireStartToTrack, now);
+  const horizonEnd = horizonEndMs(now, settings.horizonDays);
+  const coveredMs = rows
+    .filter((b) => coversTaskTime(b, now, settings, horizonEnd))
+    .reduce((sum, b) => sum + (b.endsAt.getTime() - b.startsAt.getTime()), 0);
+  const minutes = (ms: number) => Math.round(ms / MINUTE_MS);
+  if (task.durationMs - spentMs <= 0) {
+    throw new BadRequestError(
+      `Task ${task.id} (${minutes(spentMs)} of ${minutes(task.durationMs)} minutes spent) ` +
+        'has no time left — pass durationMinutes explicitly',
+    );
+  }
+  const leftMs = task.durationMs - spentMs - coveredMs;
+  if (leftMs <= 0) {
+    throw new BadRequestError(
+      `Task ${task.id}: the ${minutes(task.durationMs - spentMs)} minutes it has left are already running or placed by hand ` +
+        '(a started block running or still ahead, or a pinned block) — pass durationMinutes explicitly to add more',
+    );
+  }
+  return Math.min(MAX_DURATION_MINUTES * MINUTE_MS, Math.max(MIN_DEFAULT_PIN_MS, leftMs));
+}
+
+/**
  * `POST /schedule`: a block for the task, placed by hand at `start` (a date and time of day).
- * Without `durationMinutes` the block is the task's remaining time (durationMs − spentMs, at least
- * 15 minutes) — on purpose unlike the web drag, which uses the full duration: an agent pinning
- * "the task" means the rest of it. Rejected, on the task as read under the lock: a task off the
- * plan (backlog, completed, archived), and a start before the call arrived.
+ * Without `durationMinutes` the block is the rest of the task (defaultPinMs: what planning would
+ * still place, at least 15 minutes, at most a week) — on purpose unlike the web drag, which uses the
+ * full duration: an agent pinning "the task" means the rest of it. Rejected, on the task as read
+ * under the lock: a task off the plan (backlog, completed, archived), and a start before the call
+ * arrived.
  */
 export async function pinTaskTool(
   ctx: ToolContext, input: PinTaskInput,
@@ -88,15 +129,7 @@ export async function pinTaskTool(
     const task = await ctx.deps.repos.tasks.findById(ctx.userId, input.taskId);
     if (!task) throw new NotFoundError(`Task ${input.taskId} not found`);
     assertPinnable(task); // before the time-left message, which would ask for a useless retry
-    const spentMs = (await withSpent(ctx, ctx.userId, [task]))[0]!.spentMs;
-    const leftMs = task.durationMs - spentMs;
-    if (leftMs <= 0) {
-      throw new BadRequestError(
-        `Task ${task.id} (${Math.round(spentMs / MINUTE_MS)} of ${Math.round(task.durationMs / MINUTE_MS)} minutes spent) ` +
-          'has no time left — pass durationMinutes explicitly',
-      );
-    }
-    durationMs = Math.max(MIN_DEFAULT_PIN_MS, leftMs);
+    durationMs = await defaultPinMs(ctx, task, settings);
   }
   // The tool schema already demands ≥ 1 minute; this guards a direct call.
   if (!(durationMs > 0)) throw new BadRequestError('durationMinutes must be at least 1');
@@ -205,15 +238,17 @@ export function registerBlockTools(server: McpServer, ctx: ToolContext): void {
     title: 'Pin a task at a time',
     description:
       'Place a block of a task at a fixed time, by hand: NotReclaim keeps a pinned block where it is and schedules the rest of ' +
-      'the task around it. Without durationMinutes the block is the time the task has left (at least 15 minutes); a task with ' +
-      'no time left needs an explicit durationMinutes. start must not be in the past. Only an active task can be pinned: reactivate ' +
+      'the task around it. Without durationMinutes the block is the time the task has left that is not already running or placed ' +
+      'by hand: its duration minus the time spent and minus its started blocks that are running or still ahead and its other ' +
+      `pinned blocks (at least 15 minutes, at most ${MAX_DURATION_MINUTES} minutes); when nothing is left that way, pass an explicit ` +
+      'durationMinutes. start must not be in the past. Only an active task can be pinned: reactivate ' +
       'a backlog, completed or archived task first (move_task_on_board or update_task). ' +
       `${TIME_NOTE} Answers with the new block and the task's ${PLACEMENT_NOTE}`,
     inputSchema: {
       taskId: z.string().min(1).describe('The task id (from list_tasks)'),
       start: z.string().describe('When the block starts: a date and time of day, e.g. 2026-11-28T14:00'),
       durationMinutes: z.number().int().min(1).max(MAX_DURATION_MINUTES).optional()
-        .describe(`Block length in minutes (1–${MAX_DURATION_MINUTES}); default: the time the task has left, at least 15`),
+        .describe(`Block length in minutes (1–${MAX_DURATION_MINUTES}); default: the time the task has left beyond its spent, started and pinned blocks, at least 15`),
     },
     annotations: ADDS,
   }, (input) => pinTaskTool(ctx, input));
