@@ -1,6 +1,15 @@
 import * as z from 'zod';
 import { isValidTimezone } from '@notreclaim/core';
 
+/**
+ * A UTC ISO datetime (`Z`, no offset) as the API has always taken it: seconds and any fraction
+ * optional, so `2026-01-09T17:00Z` is valid. zod 4's own datetime() now requires the seconds
+ * (RFC 3339); this is that check or its minute-precision form, which together accept exactly what
+ * zod 3's `z.string().datetime()` did. Its message is zod 4's datetime wording.
+ */
+const UTC_DATETIME = new RegExp(`(?:${z.regexes.datetime({}).source})|(?:${z.regexes.datetime({ precision: -1 }).source})`);
+const isoDatetime = () => z.string().regex(UTC_DATETIME, { error: 'Invalid ISO datetime' });
+
 export const idParamSchema = z.object({ id: z.string().min(1) });
 
 const taskStatusSchema = z.enum(['pending', 'scheduled', 'completed', 'archived', 'backlog']);
@@ -35,11 +44,11 @@ const taskFieldsSchema = z.object({
   title: z.string().min(1),
   priority: z.number().int(),
   durationMs: z.number().int().positive(),
-  dueBy: z.string().datetime().nullable().optional(),
+  dueBy: isoDatetime().nullable().optional(),
   minChunkMs: z.number().int().positive(),
   maxChunkMs: z.number().int().positive(),
   categoryId: z.string().nullable().optional(),
-  notBefore: z.string().datetime().nullable().optional(),
+  notBefore: isoDatetime().nullable().optional(),
   sortOrder: z.number().optional(),
 });
 export const createTaskSchema = taskFieldsSchema.refine((b) => b.minChunkMs <= b.maxChunkMs, refineParams(CHUNK_ORDER));
@@ -152,15 +161,15 @@ export const updateSubtaskSchema = z.object({
 );
 
 export const rangeQuerySchema = z.object({
-  from: z.string().datetime().optional(),
-  to: z.string().datetime().optional(),
+  from: isoDatetime().optional(),
+  to: isoDatetime().optional(),
 });
 
 export const createCalendarEventSchema = z
   .object({
     title: z.string().min(1),
-    startsAt: z.string().datetime(),
-    endsAt: z.string().datetime(),
+    startsAt: isoDatetime(),
+    endsAt: isoDatetime(),
     // 'blocked' = local busy time (relax/personal): busy in the engine, never sent to Google.
     kind: z.enum(['event', 'blocked']).optional(),
   })
@@ -169,21 +178,21 @@ export const createCalendarEventSchema = z
 export const updateCalendarEventSchema = z
   .object({
     title: z.string().min(1).optional(),
-    startsAt: z.string().datetime().optional(),
-    endsAt: z.string().datetime().optional(),
+    startsAt: isoDatetime().optional(),
+    endsAt: isoDatetime().optional(),
   })
   .refine((b) => b.title !== undefined || b.startsAt !== undefined || b.endsAt !== undefined, {
     message: 'empty update',
   });
 
 export const createScheduledBlockSchema = z
-  .object({ taskId: z.string().min(1), startsAt: z.string().datetime(), endsAt: z.string().datetime() })
+  .object({ taskId: z.string().min(1), startsAt: isoDatetime(), endsAt: isoDatetime() })
   .refine((b) => startsBeforeEnds(b.startsAt, b.endsAt), refineParams(START_BEFORE_END));
 
 export const updateScheduledBlockSchema = z
   .object({
-    startsAt: z.string().datetime().optional(),
-    endsAt: z.string().datetime().optional(),
+    startsAt: isoDatetime().optional(),
+    endsAt: isoDatetime().optional(),
     pinned: z.boolean().optional(),
   })
   .refine((b) => !(b.startsAt && b.endsAt) || startsBeforeEnds(b.startsAt, b.endsAt), refineParams(START_BEFORE_END));
