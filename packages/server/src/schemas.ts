@@ -5,10 +5,15 @@ import { isValidTimezone } from '@notreclaim/core';
  * A UTC ISO datetime (`Z`, no offset) as the API has always taken it: seconds and any fraction
  * optional, so `2026-01-09T17:00Z` is valid. zod 4's own datetime() now requires the seconds
  * (RFC 3339); this is that check or its minute-precision form, which together accept exactly what
- * zod 3's `z.string().datetime()` did. Its message is zod 4's datetime wording.
+ * zod 3's `z.string().datetime()` did. It reports zod's own datetime issue with no message of its
+ * own, so the wording is zod's (or a wording policy's, see errors.ts).
  */
 const UTC_DATETIME = new RegExp(`(?:${z.regexes.datetime({}).source})|(?:${z.regexes.datetime({ precision: -1 }).source})`);
-const isoDatetime = () => z.string().regex(UTC_DATETIME, { error: 'Invalid ISO datetime' });
+const isoDatetime = () => z.string().check((ctx) => {
+  if (!UTC_DATETIME.test(ctx.value)) {
+    ctx.issues.push({ code: 'invalid_format', format: 'datetime', pattern: UTC_DATETIME.source, input: ctx.value, continue: true });
+  }
+});
 
 export const idParamSchema = z.object({ id: z.string().min(1) });
 

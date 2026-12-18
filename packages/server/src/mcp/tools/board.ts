@@ -111,10 +111,13 @@ export async function moveTaskOnBoardTool(ctx: ToolContext, input: MoveTaskOnBoa
 /**
  * Any integer, as zod 3's `.int()` took it: zod 4's `.int()` refuses one beyond ±2^53, but the
  * position is clamped to the column, so a huge one has always meant "the bottom" (or the top).
- * Still typed `integer` in the tool's JSON schema; the message is zod 4's own for a non-integer.
+ * Still typed `integer` in the tool's JSON schema. A non-integer gets zod's own issue for one, with
+ * no message of its own, so the wording is zod's (or a wording policy's, see errors.ts).
  */
 const anyInteger = z.number()
-  .refine(Number.isInteger, { error: 'Invalid input: expected int, received number' })
+  .check((ctx) => {
+    if (!Number.isInteger(ctx.value)) ctx.issues.push({ code: 'invalid_type', expected: 'int', input: ctx.value });
+  })
   .meta({ type: 'integer' });
 
 export function registerBoardTools(server: McpServer, ctx: ToolContext): void {
