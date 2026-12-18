@@ -15,6 +15,18 @@ export type RotateResult =
 
 type TokenPair = { access: TokenInput & { resource: string }; refresh: TokenInput };
 
+/** An unrevoked grant as Settings → Connected apps lists it: `expired` when no refresh token of it is still valid. */
+export type ListedGrant = OAuthGrant & { expired: boolean };
+
+/** How many rows one purge deleted, per table (tokens a purged grant took with it are not counted). */
+export type OAuthPurgeCounts = { grants: number; authCodes: number; accessTokens: number; refreshTokens: number };
+
+/** A grant with no valid refresh token is kept (listed as expired) this long before the purge deletes it. */
+export const EXPIRED_GRANT_RETENTION_MS = 30 * 86_400_000;
+
+/** A refresh token that is unused and unexpired: what keeps a grant alive. */
+const validRefresh = (now: Date) => ({ usedAt: null, expiresAt: { gt: now } });
+
 // Sequential awaits, never Promise.all: an interactive transaction runs on one connection, and
 // Prisma does not support concurrent queries on it.
 async function createTokens(tx: Prisma.TransactionClient, grantId: string, { access, refresh }: TokenPair): Promise<void> {
@@ -123,9 +135,49 @@ export function createOAuthRepository(prisma: PrismaClient) {
       await prisma.oAuthGrant.updateMany({ where: { id: grantId }, data: { lastUsedAt: now } });
     },
 
-    /** The user's unrevoked grants, newest first. */
-    listActiveGrants(userId: string): Promise<OAuthGrant[]> {
-      return prisma.oAuthGrant.findMany({ where: { userId, revokedAt: null }, orderBy: { createdAt: 'desc' } });
+    /**
+     * The user's unrevoked grants, newest first — also those whose refresh token has expired (idle
+     * over its 30 days), flagged `expired`, until purgeExpired deletes them.
+     */
+    async listActiveGrants(userId: string, now: Date): Promise<ListedGrant[]> {
+      const rows = await prisma.oAuthGrant.findMany({
+        where: { userId, revokedAt: null },
+        orderBy: { createdAt: 'desc' },
+        include: { _count: { select: { refreshTokens: { where: validRefresh(now) } } } },
+      });
+      return rows.map(({ _count, ...grant }) => ({ ...grant, expired: _count.refreshTokens === 0 }));
+    },
+
+    /**
+     * Housekeeping, in one transaction (sequential awaits, see createTokens):
+     * - grants that are revoked (their tokens are already gone), or unrevoked with no valid refresh
+     *   token for over EXPIRED_GRANT_RETENTION_MS: none expiring after `now − retention` (the
+     *   unused tail token, the one a rotation leaves, dates when it lapsed). Their tokens go with
+     *   them (cascade); their codes stay, unlinked (SetNull), until those expire;
+     * - auth codes past their expiry, used or not. A used code is kept until then, so a code
+     *   replayed within its TTL still revokes its grant (redeemAuthCode `reused`);
+     * - access tokens past their expiry;
+     * - USED refresh tokens past their expiry. A rotated token is kept until its own expiry, so a
+     *   replay of it until then still reports `reused` and revokes the grant (past its expiry a
+     *   replay becomes `invalid`: it could not refresh anyway). The unused tail token is never
+     *   deleted here, only with its grant: it is what dates an expired grant.
+     */
+    purgeExpired(now: Date, retentionMs = EXPIRED_GRANT_RETENTION_MS): Promise<OAuthPurgeCounts> {
+      const cutoff = new Date(now.getTime() - retentionMs);
+      return prisma.$transaction(async (tx) => {
+        const grants = await tx.oAuthGrant.deleteMany({
+          where: {
+            OR: [
+              { revokedAt: { not: null } },
+              { createdAt: { lte: cutoff }, refreshTokens: { none: validRefresh(cutoff) } },
+            ],
+          },
+        });
+        const authCodes = await tx.oAuthAuthCode.deleteMany({ where: { expiresAt: { lte: now } } });
+        const accessTokens = await tx.oAuthAccessToken.deleteMany({ where: { expiresAt: { lte: now } } });
+        const refreshTokens = await tx.oAuthRefreshToken.deleteMany({ where: { usedAt: { not: null }, expiresAt: { lte: now } } });
+        return { grants: grants.count, authCodes: authCodes.count, accessTokens: accessTokens.count, refreshTokens: refreshTokens.count };
+      });
     },
 
     /**

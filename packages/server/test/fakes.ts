@@ -1,4 +1,4 @@
-import { NotFoundError, ConflictError, isDueForRetry } from '@notreclaim/db';
+import { NotFoundError, ConflictError, isDueForRetry, EXPIRED_GRANT_RETENTION_MS } from '@notreclaim/db';
 import type {
   Settings, Task, TaskWithSubtasks, Habit, ScheduledBlock, CalendarEvent, User, Category, Subtask, TaskStatus,
   CreateTaskInput, UpdateTaskInput, CreateHabitInput, UpdateHabitInput, UpsertSettingsInput,
@@ -356,7 +356,8 @@ export function fakeInviteRepo(opts: { valid?: Set<string> } = {}) {
  * refresh token reports `reused` even when it is also expired, revoked or for the wrong client;
  * an expired one (`expiresAt <= now`) is `invalid` and not consumed; `createGrant` and a rotation
  * are all-or-nothing on a duplicate token hash; revoking deletes the grant's tokens and keeps the
- * first `revokedAt`. Rows are handed out as copies, like Prisma. The arrays are exposed for
+ * first `revokedAt`; `listActiveGrants` flags `expired` and `purgeExpired` deletes as the Prisma one does
+ * (oauth-repository.ts). Rows are handed out as copies, like Prisma. The arrays are exposed for
  * assertions only. `createdAt` comes from `now`; ties list the later insert first.
  */
 export function fakeOAuthRepo(opts: { now?: () => number } = {}) {
@@ -382,6 +383,9 @@ export function fakeOAuthRepo(opts: { now?: () => number } = {}) {
       for (let i = list.length - 1; i >= 0; i--) if (list[i]!.grantId === grantId) list.splice(i, 1);
     }
   };
+  /** An unused refresh token of the grant that expires after `at`. */
+  const hasValidRefresh = (grantId: string, at: Date) =>
+    refreshTokens.some((t) => t.grantId === grantId && t.usedAt === null && t.expiresAt > at);
   const revoke = (grant: OAuthGrant | undefined, now: Date): boolean => {
     if (!grant || grant.revokedAt) return false;
     grant.revokedAt = now;
@@ -441,12 +445,32 @@ export function fakeOAuthRepo(opts: { now?: () => number } = {}) {
       const grant = grants.find((g) => g.id === grantId);
       if (grant) grant.lastUsedAt = now;
     },
-    async listActiveGrants(userId) {
+    async listActiveGrants(userId, now) {
       return grants
         .map((g, index) => ({ g, index }))
         .filter(({ g }) => g.userId === userId && g.revokedAt === null)
         .sort((a, b) => b.g.createdAt.getTime() - a.g.createdAt.getTime() || b.index - a.index)
-        .map(({ g }) => ({ ...g }));
+        .map(({ g }) => ({ ...g, expired: !hasValidRefresh(g.id, now) }));
+    },
+    async purgeExpired(now, retentionMs = EXPIRED_GRANT_RETENTION_MS) {
+      const cutoff = new Date(now.getTime() - retentionMs);
+      const purged = grants.filter((g) => g.revokedAt !== null || (g.createdAt <= cutoff && !hasValidRefresh(g.id, cutoff)));
+      for (const g of purged) {
+        grants.splice(grants.indexOf(g), 1);
+        deleteTokens(g.id); // cascade
+        for (const c of authCodes) if (c.grantId === g.id) c.grantId = null; // SetNull
+      }
+      const remove = <T>(list: T[], gone: (row: T) => boolean) => {
+        let count = 0;
+        for (let i = list.length - 1; i >= 0; i--) if (gone(list[i]!)) { list.splice(i, 1); count++; }
+        return count;
+      };
+      return {
+        grants: purged.length,
+        authCodes: remove(authCodes, (c) => c.expiresAt <= now),
+        accessTokens: remove(accessTokens, (t) => t.expiresAt <= now),
+        refreshTokens: remove(refreshTokens, (t) => t.usedAt !== null && t.expiresAt <= now),
+      };
     },
     async revokeGrantForUser(userId, grantId, now) {
       return revoke(grants.find((g) => g.id === grantId && g.userId === userId), now);

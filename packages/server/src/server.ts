@@ -28,6 +28,7 @@ import { makeReplan, type ReplanPath } from './replan-router.js';
 import { armAtBoot, withBlockEndWake } from './block-end-wake.js';
 import { pollAndReplan } from './replan.js';
 import { startPoller } from './poller.js';
+import { startOAuthPurge } from './oauth-purge.js';
 import { loadServerConfig, loadMcpConfig } from './config.js';
 import { createUserLock } from './user-lock.js';
 import { isGoogleConnected } from './auth/google-connection.js';
@@ -202,11 +203,23 @@ async function main(): Promise<void> {
     log: (err) => app.log.error(err),
   });
 
+  // OAuth housekeeping (MCP connector): now and every 24 h, best effort and logged — also with MCP
+  // off, so rows left from when it was on still go.
+  const oauthPurge = startOAuthPurge({
+    purgeExpired: (now) => oauth.purgeExpired(now),
+    now: () => Date.now(),
+    log: {
+      info: (fields, message) => app.log.info(fields, message),
+      warn: (fields, message) => app.log.warn(fields, message),
+    },
+  });
+
   let shuttingDown = false;
   const shutdown = async (): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
     poller.stop();
+    oauthPurge.stop();
     wake.stop();
     await app.close();
     process.exit(0);

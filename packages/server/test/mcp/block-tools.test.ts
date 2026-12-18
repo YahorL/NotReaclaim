@@ -145,6 +145,89 @@ describe('pin_task', () => {
     expect(out.block).toMatchObject({ taskId: 't1', end: { iso: '2026-11-28T14:30:00-05:00' } });
   });
 
+  it('pin_task default: a running Started block of the task covers its whole length (the elapsed part is not spent yet)', async () => {
+    // 120 min task; Started 09:30–10:30 today, now 10:00: 30 min elapsed (not finished → not spent)
+    // and 30 to come. Planning counts the block's full 60 min, so 60 are left to pin — not 90.
+    const h = app({
+      blocks: [blockRow('run', {
+        startsAt: ny('2026-11-27', '09:30'), endsAt: ny('2026-11-27', '10:30'), startedAt: ny('2026-11-27', '09:30'), pinned: true, engineKey: null,
+      })],
+    });
+
+    const out = await pinTaskTool(h.ctx, { taskId: 't1', start: '2026-11-28T14:00' });
+
+    expect(await h.blocks.findById('u1', out.block.id)).toMatchObject({ startsAt: ny('2026-11-28', '14:00'), endsAt: ny('2026-11-28', '15:00') });
+  });
+
+  it('pin_task default: Started blocks ahead (inside and beyond the horizon) and hand-placed ones ahead are subtracted; auto pieces and an ended Started block are not (twice)', async () => {
+    const h = app({
+      tasks: [taskRow('t1', { durationMs: 4 * HOUR })],
+      blocks: [
+        // Ended Started block: 30 min spent, counted once (as spent).
+        blockRow('done', { startsAt: ny('2026-11-26', '09:00'), endsAt: ny('2026-11-26', '09:30'), startedAt: ny('2026-11-26', '09:00'), pinned: true, engineKey: null }),
+        // Started block still ahead (Start snapped it a few minutes into the future): 45 min.
+        blockRow('ahead', { startsAt: ny('2026-11-27', '10:05'), endsAt: ny('2026-11-27', '10:50'), startedAt: ny('2026-11-27', '09:58'), pinned: true, engineKey: null }),
+        // A Started block dragged beyond the 7-day horizon: 30 min.
+        blockRow('far', { startsAt: ny('2026-12-10', '09:00'), endsAt: ny('2026-12-10', '09:30'), startedAt: ny('2026-11-27', '09:00'), pinned: true, engineKey: null }),
+        // A hand-placed block ahead: 15 min.
+        blockRow('pin', { startsAt: ny('2026-11-30', '09:00'), endsAt: ny('2026-11-30', '09:15'), pinned: true, engineKey: null }),
+        // An auto piece ahead: the replan may move or drop it, so it is not subtracted.
+        blockRow('auto', { startsAt: ny('2026-11-30', '11:00'), endsAt: ny('2026-11-30', '12:00') }),
+      ],
+    });
+
+    const out = await pinTaskTool(h.ctx, { taskId: 't1', start: '2026-11-28T14:00' });
+
+    // 240 − 30 spent − 45 − 30 − 15 = 120 min.
+    expect(await h.blocks.findById('u1', out.block.id)).toMatchObject({ startsAt: ny('2026-11-28', '14:00'), endsAt: ny('2026-11-28', '16:00') });
+  });
+
+  it('pin_task default with manual tracking: an un-started finished block is not spent; a running Started one is subtracted', async () => {
+    const h = app({
+      settings: settingsRow({ requireStartToTrack: true }),
+      blocks: [
+        spentRow('s1', 't1', 60), // never Started: not spent in manual tracking
+        blockRow('run', {
+          startsAt: ny('2026-11-27', '09:45'), endsAt: ny('2026-11-27', '10:15'), startedAt: ny('2026-11-27', '09:45'), pinned: true, engineKey: null,
+        }),
+      ],
+    });
+
+    const out = await pinTaskTool(h.ctx, { taskId: 't1', start: '2026-11-28T14:00' });
+
+    expect(await h.blocks.findById('u1', out.block.id)).toMatchObject({ endsAt: ny('2026-11-28', '15:30') }); // 120 − 30
+  });
+
+  it('pin_task default: everything left is running or placed by hand → bad_request saying so, nothing created', async () => {
+    const h = app({
+      blocks: [
+        spentRow('s1', 't1', 60),
+        blockRow('run', {
+          startsAt: ny('2026-11-27', '09:30'), endsAt: ny('2026-11-27', '10:30'), startedAt: ny('2026-11-27', '09:30'), pinned: true, engineKey: null,
+        }),
+      ],
+    });
+    const create = vi.spyOn(h.blocks, 'create');
+
+    await expect(pinTaskTool(h.ctx, { taskId: 't1', start: '2026-11-28T14:00' })).rejects.toMatchObject({
+      name: 'BadRequestError',
+      message: expect.stringMatching(/already running or placed by hand.*pass durationMinutes explicitly/),
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(h.emitted).toEqual([]);
+    expect(h.reconcileCalls).toEqual([]);
+  });
+
+  it('pin_task default is capped at one week, like an explicit durationMinutes', async () => {
+    const h = app({ tasks: [taskRow('t1', { durationMs: 8 * 24 * HOUR })] });
+
+    const out = await pinTaskTool(h.ctx, { taskId: 't1', start: '2026-11-28T14:00' });
+
+    expect(await h.blocks.findById('u1', out.block.id)).toMatchObject({
+      startsAt: ny('2026-11-28', '14:00'), endsAt: ny('2026-12-05', '14:00'), // 10 080 min
+    });
+  });
+
   it.each([
     ['a start in the past', {}, { start: '2026-11-27T09:59' }],
     ['a date-only start', {}, { start: '2026-11-28' }],
@@ -385,7 +468,8 @@ describe('unpin_block', () => {
 
 describe('the lock rule', () => {
   it.each([
-    ['pin_task', (ctx: ReturnType<typeof app>['ctx']) => pinTaskTool(ctx, { taskId: 't1', start: '2026-11-28T14:00' })],
+    // An explicit length: the fixture's two pinned blocks already cover t1's two hours (no default left).
+    ['pin_task', (ctx: ReturnType<typeof app>['ctx']) => pinTaskTool(ctx, { taskId: 't1', start: '2026-11-28T14:00', durationMinutes: 60 })],
     ['move_block', (ctx: ReturnType<typeof app>['ctx']) => moveBlockTool(ctx, { blockId: 'b1', start: '2026-11-28T13:30' })],
     ['unpin_block (removed)', (ctx: ReturnType<typeof app>['ctx']) => unpinBlockTool(ctx, { blockId: 'b1' })],
     ['unpin_block (unpinned)', (ctx: ReturnType<typeof app>['ctx']) => unpinBlockTool(ctx, { blockId: 'keyed' })],
@@ -447,5 +531,10 @@ describe('over the transport', () => {
     // Decision 2026-11-30: the text points a started block to Stop.
     const unpin = (list.body.result.tools as Array<{ name: string; description: string }>).find((t) => t.name === 'unpin_block');
     expect(unpin?.description).toMatch(/started block cannot be unpinned.*use Stop in the app/);
+    // Unlike the planner's ×, unpinning records no "not here": the slot is not avoided (owner decision).
+    expect(unpin?.description).toMatch(/does not mark the slot as unwanted.*may pick the same time again/);
+    // pin_task's default (fix of the Started-block double-booking) is described as it now works.
+    const pin = (list.body.result.tools as Array<{ name: string; description: string }>).find((t) => t.name === 'pin_task');
+    expect(pin?.description).toMatch(/not already running or placed by hand/);
   });
 });

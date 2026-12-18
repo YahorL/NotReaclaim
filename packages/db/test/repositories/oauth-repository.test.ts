@@ -201,12 +201,12 @@ describe('OAuthRepository', () => {
     // Pin createdAt so "newest first" does not depend on two inserts landing in different milliseconds.
     await prisma.oAuthGrant.update({ where: { id: keep.id }, data: { createdAt: at(-2_000) } });
     await prisma.oAuthGrant.update({ where: { id: gone.id }, data: { createdAt: at(-1_000) } });
-    expect((await repo.listActiveGrants(u.id)).map((g) => g.id)).toEqual([gone.id, keep.id]); // newest first
+    expect((await repo.listActiveGrants(u.id, NOW)).map((g) => g.id)).toEqual([gone.id, keep.id]); // newest first
 
     await repo.revokeGrant(gone.id, NOW);
     expect(await tokenCounts(gone.id)).toEqual({ access: 0, refresh: 0 });
     expect((await prisma.oAuthGrant.findUnique({ where: { id: gone.id } }))?.revokedAt).toEqual(NOW);
-    expect((await repo.listActiveGrants(u.id)).map((g) => g.id)).toEqual([keep.id]);
+    expect((await repo.listActiveGrants(u.id, NOW)).map((g) => g.id)).toEqual([keep.id]);
     expect(await tokenCounts(keep.id)).toEqual({ access: 1, refresh: 1 });
 
     // A second revoke keeps the original stamp.
@@ -237,6 +237,92 @@ describe('OAuthRepository', () => {
     // Already revoked, or unknown: false.
     expect(await repo.revokeGrantForUser(owner.id, g.id, NOW)).toBe(false);
     expect(await repo.revokeGrantForUser(owner.id, '00000000-0000-0000-0000-000000000000', NOW)).toBe(false);
+  });
+
+  it('listActiveGrants flags a grant with no valid refresh token as expired (still listed until purged)', async () => {
+    const u = await user();
+    const live = await grant(u.id, 'live');
+    const lapsed = await grant(u.id, 'lapsed', { accessExpiresAt: at(-86_400_000), refreshExpiresAt: at(-1_000) });
+    // Rotated: its only unused refresh token is the new one, so it is live.
+    const rotated = await grant(u.id, 'rot');
+    expect((await repo.rotateRefreshToken('rt-rot', CLIENT, NOW, nextPair('rot2'))).kind).toBe('ok');
+    await prisma.oAuthGrant.update({ where: { id: live.id }, data: { createdAt: at(-3_000) } });
+    await prisma.oAuthGrant.update({ where: { id: lapsed.id }, data: { createdAt: at(-2_000) } });
+    await prisma.oAuthGrant.update({ where: { id: rotated.id }, data: { createdAt: at(-1_000) } });
+
+    expect((await repo.listActiveGrants(u.id, NOW)).map((g) => [g.id, g.expired])).toEqual([
+      [rotated.id, false], [lapsed.id, true], [live.id, false],
+    ]);
+    // The row's expiry is exclusive, as for every token check: a refresh token expiring now is expired.
+    expect((await repo.listActiveGrants(u.id, at(30 * 86_400_000))).every((g) => g.expired)).toBe(true);
+  });
+
+  describe('purgeExpired', () => {
+    const DAY = 86_400_000;
+
+    it('deletes expired auth codes (used or not) and keeps unexpired ones, so a code reused inside its TTL still revokes', async () => {
+      const u = await user();
+      await code(u.id, 'old-unused', at(-1_000));
+      await code(u.id, 'old-used', at(-1_000));
+      await prisma.oAuthAuthCode.update({ where: { codeHash: 'old-used' }, data: { usedAt: at(-30_000) } });
+      const g = await grant(u.id, 'fresh'); // its code `code-fresh` is used and unexpired
+      await code(u.id, 'live-unused');
+
+      const counts = await repo.purgeExpired(NOW);
+
+      expect(counts.authCodes).toBe(2);
+      expect((await prisma.oAuthAuthCode.findMany({ orderBy: { codeHash: 'asc' } })).map((c) => c.codeHash)).toEqual(['code-fresh', 'live-unused']);
+      expect(await repo.redeemAuthCode('code-fresh', NOW)).toEqual({ kind: 'reused', grantId: g.id });
+    });
+
+    it('deletes expired access tokens and used refresh tokens past their expiry; a rotated token not yet expired still reports reuse', async () => {
+      const u = await user();
+      // Issued 40 days ago, rotated 35 and 1 day(s) ago: rt-a expired, rt-b (used) still unexpired, rt-c the live tail.
+      const g = await grant(u.id, 'a', { accessExpiresAt: at(-40 * DAY + 3_600_000), refreshExpiresAt: at(-10 * DAY) });
+      await prisma.oAuthRefreshToken.update({ where: { tokenHash: 'rt-a' }, data: { usedAt: at(-35 * DAY) } });
+      await prisma.oAuthAccessToken.create({ data: { tokenHash: 'at-b', grantId: g.id, resource: RESOURCE, expiresAt: at(-DAY + 3_600_000) } });
+      await prisma.oAuthRefreshToken.create({ data: { tokenHash: 'rt-b', grantId: g.id, expiresAt: at(20 * DAY), usedAt: at(-DAY) } });
+      await prisma.oAuthAccessToken.create({ data: { tokenHash: 'at-c', grantId: g.id, resource: RESOURCE, expiresAt: at(3_000_000) } });
+      await prisma.oAuthRefreshToken.create({ data: { tokenHash: 'rt-c', grantId: g.id, expiresAt: at(29 * DAY) } });
+
+      const counts = await repo.purgeExpired(NOW);
+
+      expect(counts).toMatchObject({ accessTokens: 2, refreshTokens: 1, grants: 0 });
+      expect((await prisma.oAuthAccessToken.findMany({ where: { grantId: g.id } })).map((t) => t.tokenHash)).toEqual(['at-c']);
+      expect((await prisma.oAuthRefreshToken.findMany({ where: { grantId: g.id }, orderBy: { tokenHash: 'asc' } })).map((t) => t.tokenHash))
+        .toEqual(['rt-b', 'rt-c']);
+      // Reuse revocation is intact: the rotated, unexpired rt-b is still detected.
+      expect(await repo.rotateRefreshToken('rt-b', CLIENT, NOW, nextPair('x'))).toEqual({ kind: 'reused', grantId: g.id });
+    });
+
+    it('deletes revoked grants and grants with no valid refresh token for over 30 days; one lapsed 1 day ago survives repeated purges, listed as expired', async () => {
+      const u = await user();
+      const live = await grant(u.id, 'live');
+      const revoked = await grant(u.id, 'rev');
+      await repo.revokeGrant(revoked.id, at(-1_000));
+      const recent = await grant(u.id, 'recent', { accessExpiresAt: at(-DAY - 1_000), refreshExpiresAt: at(-DAY) });
+      const stale = await grant(u.id, 'stale', { accessExpiresAt: at(-31 * DAY - 1_000), refreshExpiresAt: at(-31 * DAY) });
+      await prisma.oAuthGrant.update({ where: { id: recent.id }, data: { createdAt: at(-31 * DAY) } });
+      await prisma.oAuthGrant.update({ where: { id: stale.id }, data: { createdAt: at(-61 * DAY) } });
+
+      const first = await repo.purgeExpired(NOW);
+      const second = await repo.purgeExpired(at(1_000));
+
+      expect(first.grants).toBe(2);
+      expect(second.grants).toBe(0);
+      expect((await prisma.oAuthGrant.findMany({ orderBy: { createdAt: 'asc' } })).map((g) => g.id)).toEqual([recent.id, live.id]);
+      // The stale grant's tokens went with it; the recent one keeps the token that dates it.
+      expect(await tokenCounts(stale.id)).toEqual({ access: 0, refresh: 0 });
+      expect(await tokenCounts(recent.id)).toEqual({ access: 0, refresh: 1 });
+      expect(await tokenCounts(live.id)).toEqual({ access: 1, refresh: 1 });
+      expect((await repo.listActiveGrants(u.id, NOW)).map((g) => [g.id, g.expired])).toEqual([[live.id, false], [recent.id, true]]);
+      // A code that produced a purged grant loses its link (SetNull), it is not deleted with it.
+      expect((await prisma.oAuthAuthCode.findUnique({ where: { codeHash: 'code-stale' } }))?.grantId).toBeNull();
+
+      // 30 days after its last refresh token expired, the recent grant goes too.
+      expect((await repo.purgeExpired(at(29 * DAY + 1_000))).grants).toBe(1);
+      expect((await prisma.oAuthGrant.findMany()).map((g) => g.id)).toEqual([live.id]);
+    });
   });
 
   it('deleting the user cascades grants, codes and tokens', async () => {

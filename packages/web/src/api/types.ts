@@ -270,4 +270,6 @@ export interface ConnectedApp {
   clientHost: string;
   createdAt: string;
   lastUsedAt: string | null;
+  /** Its refresh token expired (idle past 30 days): the client must reconnect; Remove deletes the row. */
+  expired: boolean;
 }

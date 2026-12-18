@@ -75,7 +75,7 @@ describe('POST /oauth/token — authorization_code', () => {
     await authorizeCode(built);
     expect(built.oauth.authCodes).toHaveLength(1);
     expect(built.oauth.grants).toEqual([]);
-    expect(await built.oauth.listActiveGrants('u1')).toEqual([]);
+    expect(await built.oauth.listActiveGrants('u1', new Date(built.deps.now()))).toEqual([]);
   });
 
   it('accepts the form content type with a charset parameter, and an omitted resource', async () => {

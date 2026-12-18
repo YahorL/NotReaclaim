@@ -168,9 +168,9 @@ closed are left out. Only items tagged *(verified)* were re-checked in code for 
 **Data / scheduling**
 - D1 — Legacy `sortOrder` ties (migration `DEFAULT 0`, no backfill): run a one-time backfill per user and column.
 - D2 — An `update_task` priority change should append to the target column (last+1), like a drag.
-- D3 — The `pin_task` default (remaining time) path has no one-week cap, so a web-created task with `durationMs` > 1 week could pin a block longer than a week.
+- D3 — The `pin_task` default (remaining time) path has no one-week cap, so a web-created task with `durationMs` > 1 week could pin a block longer than a week. — **fixed in fix/mcp-followups** (capped at `MAX_DURATION_MINUTES`; the default also leaves out running/Started-ahead/pinned time, counted like assemble's `coversTaskTime`).
 - D4 — `delete_task` (like web `DELETE /tasks`) leaves the task's Google events behind. *(spec finding 8 / lost-edits ledger; inherited, not fixed)*
-- D5 — Purge used or expired OAuth auth codes, expired tokens, and old revoked grant rows. Add `grantId`/`userId` indexes.
+- D5 — Purge used or expired OAuth auth codes, expired tokens, and old revoked grant rows. Add `grantId`/`userId` indexes. — **purge fixed in fix/mcp-followups** (`purgeExpired`, at start + every 24 h); the token `grantId` indexes are still open (no schema change).
 - D6 — A `createGrant` 500 after redeem burns the code (the user reconnects). Document it or test it.
 - D7 — `complete_task` re-stamps `completedAt` on repeat; keep it if already completed.
 - D8 — `get_calendar` `unscheduled` is uncapped and outside the char budget. The always-one path can exceed the budget (no title max).
@@ -178,10 +178,12 @@ closed are left out. Only items tagged *(verified)* were re-checked in code for 
 - D10 — In manual-tracking mode, a begun un-Started row after unpin may be swept. Check the `unpin_block` description against that.
 - D11 — No refresh-retry grace: a lost token response looks like reuse and revokes the grant. *(spec: "no grace, revisit if it bites")*
 - D12 — The board logic is duplicated between web `boardDnd`/`priorityBucket` and the server port. Extract a shared package.
+- D13 — `unpin_block` records no "not here" marker (the planner's × does), but its description didn't say so. — **fixed in fix/mcp-followups** (description: the planner may pick the same time; behaviour kept, owner decision).
+- D14 — One HTTP 400 on the first `/mcp` POST of every claude.ai connect, cause unknown (no headers or bodies logged). — **logging added in fix/mcp-followups** (`mcp transport rejected request`); likely an unsupported `mcp-protocol-version` on a pre-initialize request, not confirmed, not guess-fixed.
 
 **UI**
 - U1 — Any Settings child calling `useSettingsQuery`/`useTimezone` loops on the first-time-setup 404 path. Fix with `retryOnMount:false` or similar. *(owner note, pre-existing)*
-- U2 — Connected apps lists every grant with `revokedAt: null`, so a grant whose refresh token expired (idle > 30 d) still looks connected. Show expired grants distinctly, or hide them. *(verified in `oauth-repository.ts`; added by the orchestrator, not in the ledger)*
+- U2 — Connected apps lists every grant with `revokedAt: null`, so a grant whose refresh token expired (idle > 30 d) still looks connected. Show expired grants distinctly, or hide them. *(verified in `oauth-repository.ts`; added by the orchestrator, not in the ledger)* — **fixed in fix/mcp-followups** (`expired: true`, "Expired — reconnect from Claude" + Remove).
 - U3 — A revoke 404 doesn't refetch the list, and a concurrent revoke's error can be lost (per-call mutate callbacks).
 - U4 — A long unbroken client name overflows the confirm span at 390 px (`min-w-0 break-words`).
 - U5 — Minor polish: the PILL is a copy of the HabitRow pill; `queryKeys.connectedApps` naming.
