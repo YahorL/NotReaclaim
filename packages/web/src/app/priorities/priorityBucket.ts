@@ -1,6 +1,9 @@
 import { DateTime } from 'luxon';
 import type { SchedulePreview, Task } from '../../api/types';
 
+// The bucket mapping (BUCKETS, priorityToBucket, bucketToPriority) mirrors the backend's one source,
+// packages/db/src/priority.ts: web imports no workspace package (db would bring Prisma into the
+// bundle), so it keeps this copy. Keep the two in step.
 export const BUCKETS = ['critical', 'high', 'medium', 'low'] as const;
 export type BucketKey = (typeof BUCKETS)[number];
 export type BoardColumnKey = BucketKey | 'backlog' | 'completed';

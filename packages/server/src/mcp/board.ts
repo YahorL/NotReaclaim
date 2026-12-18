@@ -7,12 +7,12 @@
  */
 import type { Task } from '@notreclaim/db';
 import { BadRequestError } from '../errors.js';
-import { labelToPriority, priorityLabel, type PriorityLabel } from './priority.js';
+import { labelToPriority, priorityLabel, PRIORITY_LABELS, type PriorityLabel } from './priority.js';
 
 export type BoardColumn = PriorityLabel | 'backlog';
 
 /** Every board column, in display order. */
-export const BOARD_COLUMNS: readonly BoardColumn[] = ['critical', 'high', 'medium', 'low', 'backlog'];
+export const BOARD_COLUMNS: readonly BoardColumn[] = [...PRIORITY_LABELS, 'backlog'];
 
 export type BoardColumns = Record<BoardColumn, Task[]>;
 

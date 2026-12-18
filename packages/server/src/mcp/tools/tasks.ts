@@ -14,7 +14,7 @@ import { createSubtaskSchema, createTaskSchema, updateSubtaskSchema, updateTaskS
 import { createSubtask, deleteSubtask, updateSubtask } from '../../services/subtasks.js';
 import { createTask, deleteTask, updateTask } from '../../services/tasks.js';
 import type { ToolContext } from '../context.js';
-import { labelToPriority, type PriorityLabel } from '../priority.js';
+import { labelToPriority, PRIORITY_LABELS, type PriorityLabel } from '../priority.js';
 import { parseUserTime, type DateOnly } from '../time.js';
 import type { BlockView, TaskView } from '../views.js';
 import { defineTool } from './define.js';
@@ -282,7 +282,7 @@ const TIME_NOTE =
 const title = z.string().trim().min(1);
 const minutes = (what: string) =>
   z.number().int().min(1).max(MAX_DURATION_MINUTES).describe(`${what} in minutes (1–${MAX_DURATION_MINUTES})`);
-const priority = z.enum(['critical', 'high', 'medium', 'low']);
+const priority = z.enum(PRIORITY_LABELS);
 const taskId = z.string().min(1).describe('The task id (from list_tasks)');
 const subtaskId = z.string().min(1).describe('The subtask id (from list_tasks or get_task)');
 
