@@ -23,13 +23,15 @@ const day = (d: number) => new Date(Date.UTC(2026, 0, d, 17));
 
 type Seed = { title: string; priority: number; sortOrder: number; dueBy?: Date | null; status?: 'backlog' | 'completed' | 'archived' | 'scheduled' };
 
+/** Legacy rows, written straight to the table: the repository no longer lets a column tie. */
 async function seed(userId: string, rows: Seed[]): Promise<void> {
   for (const r of rows) {
-    const t = await repo.create(userId, {
-      title: r.title, priority: r.priority, sortOrder: r.sortOrder, dueBy: r.dueBy ?? null,
-      durationMs: 3600000, minChunkMs: 900000, maxChunkMs: 1800000,
+    await prisma.task.create({
+      data: {
+        userId, title: r.title, priority: r.priority, sortOrder: r.sortOrder, dueBy: r.dueBy ?? null,
+        durationMs: 3600000, minChunkMs: 900000, maxChunkMs: 1800000, ...(r.status ? { status: r.status } : {}),
+      },
     });
-    if (r.status) await repo.update(userId, t.id, { status: r.status });
   }
 }
 
