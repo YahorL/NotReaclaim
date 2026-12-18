@@ -33,15 +33,25 @@ function boardColumn(priority: number, status: TaskStatus): Prisma.TaskWhereInpu
  * column's last task (a new task's spacing). With no double left in between, the rest of the
  * column moves up by 1 first. Call it under lockSortOrders; `selfId` (the task being written) is
  * not a clash with itself.
+ *
+ * A negative value stays negative: habits sit at order 0 in the engine, so a task below 0 is
+ * placed before them, and resolving a clash must not carry it to 0 or past. For `wanted < 0` the
+ * next value is at most 0 (the midpoint toward it), and with no double left in between the values
+ * at and below `wanted` move down by 1 instead, freeing `wanted` without moving anything toward 0.
  */
 async function freeSortOrder(tx: Tx, userId: string, selfId: string | null, column: Prisma.TaskWhereInput, wanted: number): Promise<number> {
   const others: Prisma.TaskWhereInput = { userId, ...column, ...(selfId ? { id: { not: selfId } } : {}) };
   if ((await tx.task.count({ where: { ...others, sortOrder: wanted } })) === 0) return wanted;
   const above: Prisma.TaskWhereInput = { ...others, sortOrder: { gt: wanted } };
-  const next = (await tx.task.aggregate({ where: above, _min: { sortOrder: true } }))._min.sortOrder;
+  const columnNext = (await tx.task.aggregate({ where: above, _min: { sortOrder: true } }))._min.sortOrder;
+  const next = wanted < 0 ? Math.min(columnNext ?? 0, 0) : columnNext;
   if (next === null) return storable(wanted + 1);
   const mid = storable((wanted + next) / 2);
   if (mid > wanted && mid < next) return mid;
+  if (wanted < 0) {
+    await tx.task.updateMany({ where: { ...others, sortOrder: { lte: wanted } }, data: { sortOrder: { decrement: 1 } } });
+    return wanted;
+  }
   await tx.task.updateMany({ where: above, data: { sortOrder: { increment: 1 } } });
   return storable(wanted + 0.5);
 }

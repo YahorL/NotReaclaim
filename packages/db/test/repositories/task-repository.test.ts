@@ -339,6 +339,45 @@ describe('TaskRepository: no sortOrder ties within a board column', () => {
     expect(all.y).toBeLessThan(3);
   });
 
+  it('a taken negative value stays below 0: 0 bounds the next value, so the task never ties habits at 0', async () => {
+    const user = await users.create({ email: 'd2-neg@example.com' });
+    await make(user.id, 'x', 4, -1); // the Low column's only task
+    const mover = await make(user.id, 'mover', 2, -1);
+    await repo.update(user.id, mover.id, { priority: 4 });
+    expect(await value(user.id, mover.id)).toBe(-0.5);
+    expect(await column(user.id, low)).toEqual(['x', 'mover']);
+
+    // The column's next value is above 0: 0 is still the bound.
+    const other = await users.create({ email: 'd2-neg-next@example.com' });
+    await make(other.id, 'x', 4, -1);
+    await make(other.id, 'y', 4, 3);
+    const m2 = await make(other.id, 'mover', 2, -1);
+    await repo.update(other.id, m2.id, { priority: 4 });
+    expect(await value(other.id, m2.id)).toBe(-0.5);
+    expect(await column(other.id, low)).toEqual(['x', 'mover', 'y']);
+  });
+
+  it('with no number left between a taken negative value and the next one, the values at and below it move down, never across 0', async () => {
+    const user = await users.create({ email: 'd2-neg-exhausted@example.com' });
+    // No storable value lies between these two (see the exhausted test above).
+    const wanted = -1.00000000000001;
+    await make(user.id, 'w', 4, -3);
+    await make(user.id, 'x', 4, wanted);
+    await make(user.id, 'y', 4, -1);
+    await make(user.id, 'z', 4, -0.5);
+    await make(user.id, 'elsewhere', 2, -3); // another column: untouched
+    const mover = await make(user.id, 'mover', 3, wanted);
+
+    await repo.update(user.id, mover.id, { priority: 4 });
+
+    expect(await column(user.id, low)).toEqual(['w', 'x', 'mover', 'y', 'z']);
+    const values = (await repo.listByUser(user.id)).filter(low).map((t) => t.sortOrder);
+    expect(new Set(values).size).toBe(values.length);
+    expect(Math.max(...values)).toBeLessThan(0);
+    const all = Object.fromEntries((await repo.listByUser(user.id)).map((t) => [t.title, t.sortOrder]));
+    expect(all).toMatchObject({ y: -1, z: -0.5, elsewhere: -3, w: -4 });
+  });
+
   it('concurrent moves onto the same taken value still end up distinct', async () => {
     const user = await users.create({ email: 'd2-race@example.com' });
     await make(user.id, 'x', 4, 1);
