@@ -63,8 +63,9 @@ async function boardView(
 
 /**
  * True when every field of `patch` already holds its value on `task`. Between two neighbours with
- * the same sortOrder the midpoint is that sortOrder, so a move among tied tasks (common: the
- * sortOrder migration left existing tasks at 0) can plan a PATCH that changes nothing.
+ * the same sortOrder the midpoint is that sortOrder, so a move among tied tasks can plan a PATCH
+ * that changes nothing. Migration 20261217000000 broke the legacy ties (the column's DEFAULT 0),
+ * but a priority change or reopen keeps a task's sortOrder and can still land it on a tie.
  */
 function changesNothing(patch: BoardMovePatch, task: Pick<Task, 'sortOrder' | 'priority' | 'status'>): boolean {
   return patch.sortOrder === task.sortOrder
