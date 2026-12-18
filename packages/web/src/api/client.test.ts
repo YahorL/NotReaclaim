@@ -132,7 +132,7 @@ describe('createApiClient', () => {
   });
 
   it('listConnectedApps GETs /auth/connected-apps', async () => {
-    const apps = [{ id: 'g1', clientName: 'Claude', clientHost: 'claude.ai', createdAt: '2026-11-27T10:00:00.000Z', lastUsedAt: null }];
+    const apps = [{ id: 'g1', clientName: 'Claude', clientHost: 'claude.ai', createdAt: '2026-11-27T10:00:00.000Z', lastUsedAt: null, expired: false }];
     const fetchMock = vi.fn(async () => jsonResponse(apps));
     vi.stubGlobal('fetch', fetchMock);
     const api = createApiClient({ baseUrl: '', getToken: () => 't' });

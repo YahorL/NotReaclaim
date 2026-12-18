@@ -9,11 +9,16 @@ const ZONE = 'Asia/Tokyo';
 
 const claude: ConnectedApp = {
   id: 'g1', clientName: 'Claude', clientHost: 'claude.ai',
-  createdAt: '2026-11-26T23:30:00.000Z', lastUsedAt: '2026-11-28T09:00:00.000Z',
+  createdAt: '2026-11-26T23:30:00.000Z', lastUsedAt: '2026-11-28T09:00:00.000Z', expired: false,
 };
 const inspector: ConnectedApp = {
   id: 'g2', clientName: 'Custom client', clientHost: 'local-inspector',
-  createdAt: '2026-11-20T12:00:00.000Z', lastUsedAt: null,
+  createdAt: '2026-11-20T12:00:00.000Z', lastUsedAt: null, expired: false,
+};
+/** A grant whose refresh token expired (idle past 30 days): listed until the server purges it. */
+const lapsed: ConnectedApp = {
+  id: 'g3', clientName: 'Claude', clientHost: 'claude.ai',
+  createdAt: '2026-09-01T12:00:00.000Z', lastUsedAt: '2026-10-01T12:00:00.000Z', expired: true,
 };
 
 describe('ConnectedAppsSection', () => {
@@ -91,6 +96,47 @@ describe('ConnectedAppsSection', () => {
 
     expect(await within(row).findByRole('alert')).toHaveTextContent("Couldn't save. Check your connection and try again.");
     expect(within(row).getByText('Claude')).toBeInTheDocument();
+  });
+
+  it('an expired grant says to reconnect from Claude and offers Remove instead of Revoke', async () => {
+    renderWithProviders(<ConnectedAppsSection zone={ZONE} />, { api: fakeApiClient({ listConnectedApps: async () => [claude, lapsed] }) });
+    const rows = await screen.findAllByTestId('connected-app');
+
+    expect(within(rows[1]!).getByText('Expired — reconnect from Claude')).toBeInTheDocument();
+    expect(within(rows[1]!).getByRole('button', { name: 'Remove' })).toBeInTheDocument();
+    expect(within(rows[1]!).queryByRole('button', { name: 'Revoke' })).toBeNull();
+    expect(within(rows[1]!).getByText('Last used Oct 1, 2026')).toBeInTheDocument();
+    // A live grant is unchanged.
+    expect(within(rows[0]!).queryByText(/Expired/)).toBeNull();
+    expect(within(rows[0]!).getByRole('button', { name: 'Revoke' })).toBeInTheDocument();
+    expect(within(rows[0]!).queryByRole('button', { name: 'Remove' })).toBeNull();
+  });
+
+  it('Remove deletes the expired grant at once (the same DELETE as Revoke) and refetches', async () => {
+    let apps = [claude, lapsed];
+    const listConnectedApps = vi.fn(async () => apps);
+    const revokeConnectedApp = vi.fn(async (id: string) => { apps = apps.filter((a) => a.id !== id); });
+    renderWithProviders(<ConnectedAppsSection zone={ZONE} />, { api: fakeApiClient({ listConnectedApps, revokeConnectedApp }) });
+    const rows = await screen.findAllByTestId('connected-app');
+
+    fireEvent.click(within(rows[1]!).getByRole('button', { name: 'Remove' }));
+
+    await waitFor(() => expect(revokeConnectedApp).toHaveBeenCalledWith('g3'));
+    await waitFor(() => expect(screen.getAllByTestId('connected-app')).toHaveLength(1));
+    expect(screen.queryByText('Expired — reconnect from Claude')).toBeNull();
+  });
+
+  it('says so when a Remove fails, and keeps the expired grant listed', async () => {
+    const revokeConnectedApp = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
+    renderWithProviders(<ConnectedAppsSection zone={ZONE} />, {
+      api: fakeApiClient({ listConnectedApps: async () => [lapsed], revokeConnectedApp }),
+    });
+    const row = await screen.findByTestId('connected-app');
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+
+    expect(await within(row).findByRole('alert')).toHaveTextContent("Couldn't save. Check your connection and try again.");
+    expect(within(row).getByText('Expired — reconnect from Claude')).toBeInTheDocument();
   });
 
   it("says so when the list can't load, instead of claiming nothing is connected", async () => {
