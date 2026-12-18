@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createSigner } from 'fast-jwt';
+import { createHmac } from 'node:crypto';
 import type { User } from '@notreclaim/db';
+import { readGoogleState } from '../src/auth/google-state.js';
 import { buildTestApp, googleCallback, startGoogleFlow, tokenFor, GOOGLE_STATE_COOKIE, type GoogleFlow, type TestAppOptions } from './fakes.js';
 
 /**
@@ -27,6 +28,13 @@ function callback(app: ReturnType<typeof build>['app'], query: Record<string, st
     url: `/auth/google/callback?${new URLSearchParams({ code: 'abc', ...query }).toString()}`,
     headers: cookie ? { cookie } : {},
   });
+}
+
+/** An HS256 JWT over `payload`, signed with `secret` (not the app's). */
+function signWith(secret: string, payload: Record<string, unknown>): string {
+  const part = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const body = `${part({ alg: 'HS256', typ: 'JWT' })}.${part(payload)}`;
+  return `${body}.${createHmac('sha256', secret).update(body).digest('base64url')}`;
 }
 
 /** The JWT payload of a state, decoded without verifying it. */
@@ -121,7 +129,10 @@ describe('the web Google callback refuses a state not bound to this browser', ()
   it('refuses a state signed with another secret', async () => {
     const ctx = build();
     const flow = await startGoogleFlow(ctx.app);
-    const forged = createSigner({ key: 'not-the-secret', expiresIn: 600_000 })({ st: { purpose: 'login', n: flow.nonce } });
+    const exp = Math.floor(Date.now() / 1000) + 600;
+    const forged = signWith('not-the-secret', { st: { purpose: 'login', n: flow.nonce }, exp });
+    // The same token signed with the app's secret is accepted: the refusal is the signature's.
+    expect(readGoogleState(ctx.app, signWith('test-secret', { st: { purpose: 'login', n: flow.nonce }, exp }))).not.toBeNull();
     expectRefused(await callback(ctx.app, { state: forged }, flow.cookie.cookie));
   });
 
