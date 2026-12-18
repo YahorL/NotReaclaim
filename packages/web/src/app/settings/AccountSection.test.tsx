@@ -71,6 +71,7 @@ describe('AccountSection', () => {
       ['access_denied', /cancelled/i],
       ['invalid_state', /expired or was started in another tab/i],
       ['google_error', /couldn't complete/i],
+      ['google_already_linked', /already linked to another NotReclaim account/i],
       ['something_new', /didn't complete/i],
     ])('shows %s as a dismissible alert in the Google area', async (code, text) => {
       renderWithProviders(<AccountSection />, {

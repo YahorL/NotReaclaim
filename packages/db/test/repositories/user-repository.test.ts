@@ -45,6 +45,15 @@ describe('UserRepository', () => {
     ).rejects.toBeInstanceOf(ConflictError);
   });
 
+  it('throws ConflictError when updating googleId to one another user holds (the Google link race)', async () => {
+    await repo.create({ email: 'holder@example.com', googleId: 'google-held' });
+    const other = await repo.create({ email: 'linker@example.com' });
+    await expect(
+      repo.update(other.id, { googleId: 'google-held', googleRefreshToken: 'enc' }),
+    ).rejects.toBeInstanceOf(ConflictError);
+    expect((await repo.findById(other.id))?.googleRefreshToken).toBeNull();
+  });
+
   it('listConnectedIds returns only users with a googleRefreshToken', async () => {
     const connected = await repo.create({ email: 'conn@example.com' });
     await repo.update(connected.id, { googleRefreshToken: 'enc-token' });

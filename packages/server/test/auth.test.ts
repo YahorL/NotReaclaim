@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { buildTestApp, googleCallback, startGoogleFlow, tokenFor } from './fakes.js';
 
 describe('auth', () => {
@@ -90,6 +90,55 @@ describe('auth', () => {
   it('/auth/google/status requires auth', async () => {
     const { app } = buildTestApp();
     expect((await app.inject({ method: 'GET', url: '/auth/google/status' })).statusCode).toBe(401);
+  });
+
+  describe('linking a Google account another user already holds', () => {
+    // u2 is signed in and links; the fake Google answers g-1, which u1 holds.
+    const holder = { id: 'u1', email: 'holder@example.com', passwordHash: null, isAdmin: false, googleId: 'g-1', googleRefreshToken: 'enc-u1', googleAuthBrokenAt: null, autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0) };
+    const linker = { id: 'u2', email: 'linker@example.com', passwordHash: 'h', isAdmin: false, googleId: null, googleRefreshToken: null, googleAuthBrokenAt: null, autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0) };
+    const build = (webClientUrl?: string) => buildTestApp({ users: [holder, linker] as never, webClientUrl });
+
+    async function expectNothingWritten(ctx: ReturnType<typeof build>) {
+      expect(await ctx.users.findById('u1')).toEqual(holder);
+      expect(await ctx.users.findById('u2')).toEqual(linker);
+      expect(ctx.emitted).toEqual([]);
+    }
+
+    it('redirects the signed-in user to the web client with error=google_already_linked, writing nothing', async () => {
+      const ctx = build('http://localhost:5173');
+      const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app, { token: await tokenFor(ctx.app, 'u2') }));
+      expect(res.statusCode).toBe(302);
+      expect(res.headers.location).toBe('http://localhost:5173/auth/callback#error=google_already_linked');
+      await expectNothingWritten(ctx);
+    });
+
+    it('answers 409 JSON without a web client, naming neither the holder nor its email', async () => {
+      const ctx = build();
+      const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app, { token: await tokenFor(ctx.app, 'u2') }));
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({ code: 'google_already_linked' });
+      expect(res.body).not.toContain('u1');
+      expect(res.body).not.toContain('holder@example.com');
+      await expectNothingWritten(ctx);
+    });
+
+    it('gives the same refusal when the account is taken between the check and the write (unique violation)', async () => {
+      const ctx = build('http://localhost:5173');
+      // The pre-check misses (another link landed after it), so the write itself hits the unique googleId.
+      vi.spyOn(ctx.users, 'findByGoogleId').mockResolvedValueOnce(null);
+      const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app, { token: await tokenFor(ctx.app, 'u2') }));
+      expect(res.statusCode).toBe(302);
+      expect(res.headers.location).toBe('http://localhost:5173/auth/callback#error=google_already_linked');
+      await expectNothingWritten(ctx);
+    });
+  });
+
+  it('linking the Google account the signed-in user already has stays a success', async () => {
+    const ctx = buildTestApp(); // default seed: u1 holds g-1, which the fake Google answers
+    const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app, { token: await tokenFor(ctx.app, 'u1') }));
+    expect(res.statusCode).toBe(200);
+    expect(res.json().userId).toBe('u1');
+    expect((await ctx.users.findById('u1'))?.googleId).toBe('g-1');
   });
 
   it('linking a google account clears a broken flag and announces the recovery', async () => {

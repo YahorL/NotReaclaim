@@ -325,6 +325,10 @@ export function fakeUserRepo(seed: User[] = []) {
     // or stale-snapshot races become invisible in tests.
     async update(id: string, data: Partial<User>) {
       const u = byId.get(id); if (!u) throw new NotFoundError(`User ${id}`);
+      // googleId is @unique: the repository turns Prisma's P2002 into a ConflictError.
+      if (data.googleId != null && [...byId.values()].some((o) => o.id !== id && o.googleId === data.googleId)) {
+        throw new ConflictError('Unique constraint violation');
+      }
       const updated = { ...u, ...data }; byId.set(id, updated); return updated;
     },
     /** Mirrors the repository's conditional updateMany: false when the flag doesn't flip. */

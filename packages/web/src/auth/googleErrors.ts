@@ -16,6 +16,7 @@ const LINK_ERRORS: Record<string, string> = {
   invalid_state: 'That Google connection expired or was started in another tab. Please try again.',
   access_denied: 'Connecting Google was cancelled.',
   google_error: "Google couldn't complete the connection. Please try again.",
+  google_already_linked: 'That Google account is already linked to another NotReclaim account.',
 };
 
 function messageFor(map: Record<string, string>, code: string | null, fallback: string): string | null {

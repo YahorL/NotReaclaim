@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import cookie from '@fastify/cookie';
+import { ConflictError } from '@notreclaim/db';
 import type { AppDeps } from './app.js';
 import { authCallbackQuerySchema, consentQuerySchema, registerSchema, loginSchema, setPasswordSchema, changeEmailSchema } from './schemas.js';
 import { hashPassword, verifyPassword } from './auth/password.js';
@@ -30,7 +31,15 @@ const GOOGLE_REFUSAL_MESSAGES = {
   google_error: 'Google did not complete the sign-in',
 } as const;
 type GoogleRefusal = keyof typeof GOOGLE_REFUSAL_MESSAGES;
-const CALLBACK_MESSAGES = { ...DENIAL_MESSAGES, ...GOOGLE_REFUSAL_MESSAGES };
+/**
+ * 409 for a link to a Google account another user already holds (googleId is unique). Names
+ * neither that user nor its email.
+ */
+const LINK_REFUSAL_MESSAGES = {
+  google_already_linked: 'That Google account is already linked to another NotReclaim account',
+} as const;
+type LinkRefusal = keyof typeof LINK_REFUSAL_MESSAGES;
+const CALLBACK_MESSAGES = { ...DENIAL_MESSAGES, ...GOOGLE_REFUSAL_MESSAGES, ...LINK_REFUSAL_MESSAGES };
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
   const guard = { onRequest: [app.authenticate] };
@@ -143,7 +152,7 @@ function registerGoogleSignIn(app: FastifyInstance, deps: AppDeps, inviteAccepte
       const nonce = nonces.length === 1 ? nonces[0] : undefined;
       const { code, state: rawState, error } = authCallbackQuerySchema.parse(request.query);
       /** To the web client's error page when there is one; else JSON with `status`. */
-      const deny = (denial: Denial | GoogleRefusal, status = 403) => {
+      const deny = (denial: Denial | GoogleRefusal | LinkRefusal, status = 403) => {
         if (deps.config.webClientUrl) {
           return reply.redirect(`${deps.config.webClientUrl}/auth/callback#error=${encodeURIComponent(denial)}`, 302);
         }
@@ -186,9 +195,17 @@ function registerGoogleSignIn(app: FastifyInstance, deps: AppDeps, inviteAccepte
         return reply.send({ token, userId });
       };
 
-      // Authenticated linking flow.
+      // Authenticated linking flow. A Google account another user holds is refused, never moved:
+      // checked first, and the unique googleId catches a link that landed after the check.
       if (state.purpose === 'link') {
-        await link(state.userId);
+        const holder = await deps.repos.users.findByGoogleId(googleUserId);
+        if (holder && holder.id !== state.userId) return deny('google_already_linked', 409);
+        try {
+          await link(state.userId);
+        } catch (err) {
+          if (err instanceof ConflictError) return deny('google_already_linked', 409);
+          throw err;
+        }
         return finish(state.userId);
       }
       // Branch 1: known google account → login.
