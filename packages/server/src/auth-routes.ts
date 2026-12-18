@@ -12,7 +12,7 @@ import {
   createUsedNonces, googleStateCookieName, googleStateCookieOptions, googleStateCookieSecure, readGoogleState,
   signGoogleState, GOOGLE_STATE_TTL_S, type GoogleState,
 } from './auth/google-state.js';
-import { newSecret, safeEqual } from './mcp/oauth/crypto.js';
+import { newSecret, safeEqual } from './crypto.js';
 
 
 /** 403 denials shared by password registration and the Google callback. */

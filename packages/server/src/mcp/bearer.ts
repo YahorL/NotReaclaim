@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { AppDeps } from '../app.js';
 import type { McpConfig } from '../config.js';
 import { firstHeaderValue } from './host-gate.js';
-import { sha256Hex } from './oauth/crypto.js';
+import { sha256Hex } from '../crypto.js';
 import type { RateLimiter } from './rate-limit.js';
 
 /** `lastUsedAt` is written at most once per this long per grant. */

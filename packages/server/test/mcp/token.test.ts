@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Writable } from 'node:stream';
 import { TEST_MCP_PUBLIC_URL } from '../fakes.js';
-import { sha256Hex } from '../../src/mcp/oauth/crypto.js';
+import { sha256Hex } from '../../src/crypto.js';
 import {
   authorizeCode, buildOAuthTestApp, CIMD_URL, exchangeCode, issueTokens, PUBLIC, REDIRECT, RESOURCE, tokenRequest,
 } from './oauth-flow.js';

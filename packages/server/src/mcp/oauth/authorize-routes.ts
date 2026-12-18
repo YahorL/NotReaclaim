@@ -3,7 +3,7 @@ import type { AppDeps } from '../../app.js';
 import type { McpConfig } from '../../config.js';
 import { CimdError, type ClientMetadata } from './cimd.js';
 import { CODE_TTL_MS } from './constants.js';
-import { newSecret, safeEqual, sha256Hex } from './crypto.js';
+import { newSecret, safeEqual, sha256Hex } from '../../crypto.js';
 import { pageHeaders, renderConsentPage, renderErrorPage } from './pages.js';
 import { csrfFor, readTx, signTx, txCookieName, txCookieOptions, TX_COOKIE_MAX_AGE_S, type TxClaims } from './tx.js';
 

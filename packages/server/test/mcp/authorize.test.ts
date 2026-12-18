@@ -3,7 +3,8 @@ import { createHash, createHmac } from 'node:crypto';
 import { Writable } from 'node:stream';
 import type { User } from '@notreclaim/db';
 import { buildTestApp, TEST_MCP_PUBLIC_URL, type TestAppOptions } from '../fakes.js';
-import { newSecret, safeEqual, sha256Hex, verifyPkce } from '../../src/mcp/oauth/crypto.js';
+import { newSecret, safeEqual, sha256Hex } from '../../src/crypto.js';
+import { verifyPkce } from '../../src/mcp/oauth/crypto.js';
 import { escapeHtml, pageHeaders } from '../../src/mcp/oauth/pages.js';
 
 const CIMD_URL = 'https://claude.ai/oauth/mcp-oauth-client-metadata';

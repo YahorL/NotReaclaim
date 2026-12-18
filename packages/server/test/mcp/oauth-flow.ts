@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { expect } from 'vitest';
 import { buildTestApp, TEST_MCP_PUBLIC_URL, type TestAppOptions } from '../fakes.js';
-import { newSecret, sha256Hex } from '../../src/mcp/oauth/crypto.js';
+import { newSecret, sha256Hex } from '../../src/crypto.js';
 
 export const CIMD_URL = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
 export const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
