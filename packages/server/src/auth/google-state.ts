@@ -57,18 +57,49 @@ export function googleStateCookieSecure(redirectUri: string): boolean {
   }
 }
 
-/** `__Secure-` when Secure. Not `__Host-`, which requires Path=/. */
+/**
+ * `__Host-` when Secure. A sibling host under the same registrable domain (any other node of
+ * `<tailnet>.ts.net`, a Funnel-exposed app included: the Public Suffix List lists only `ts.net`
+ * and `*.c.ts.net`) can set a cookie for this host with `Domain=` and a longer Path, which the
+ * browser would send first: a planted nonce matching the attacker's state is login CSRF. Browsers
+ * accept a `__Host-` cookie only from the host itself, Secure, with Path=/ and no Domain, so no
+ * sibling can plant one; the callback trusts no other name. Plain over http (local dev), where a
+ * Secure cookie would not come back.
+ */
 export function googleStateCookieName(secure: boolean): string {
-  return secure ? '__Secure-nr_google_oauth' : 'nr_google_oauth';
+  return secure ? '__Host-nr_google_oauth' : 'nr_google_oauth';
 }
 
 /**
  * Attributes for setting and clearing the nonce cookie (a clear must repeat Path and Secure).
- * Path=/auth/google covers the start routes and the callback only; SameSite=Lax still sends it on
- * Google's top-level redirect back.
+ * Path=/ and no Domain, as `__Host-` requires (the same over http, for one set of attributes): the
+ * cookie also rides along on the app's other same-origin requests while it lives (10 minutes at
+ * most, cleared by the callback). SameSite=Lax still sends it on Google's top-level redirect back.
  */
 export function googleStateCookieOptions(secure: boolean) {
-  return { path: '/auth/google', httpOnly: true, sameSite: 'lax' as const, secure };
+  return { path: '/', httpOnly: true, sameSite: 'lax' as const, secure };
+}
+
+/**
+ * Every value the request's Cookie header carries under exactly `name`, in order. The cookie
+ * plugin keeps only the first, which is how a planted cookie would win, so the callback counts
+ * them itself and trusts the nonce only when there is exactly one.
+ */
+export function cookieValues(header: string | undefined, name: string): string[] {
+  if (!header) return [];
+  const values: string[] = [];
+  for (const pair of header.split(';')) {
+    const eq = pair.indexOf('=');
+    if (eq < 0 || pair.slice(0, eq).trim() !== name) continue;
+    let value = pair.slice(eq + 1).trim();
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
+    try {
+      values.push(decodeURIComponent(value));
+    } catch {
+      values.push(value);
+    }
+  }
+  return values;
 }
 
 /**

@@ -23,15 +23,22 @@ Notes
 - `*.ts.net` is a real HTTPS host, which Google accepts as a redirect URI. (If Google ever
   rejects it, fall back to Tailscale Funnel + a custom domain.)
 - The sign-in is bound to the browser that started it: `GET /auth/google` (or
-  `/auth/google/link`) sets a 10-minute nonce cookie (HttpOnly, SameSite=Lax,
-  `Path=/auth/google`; `__Secure-` and Secure when `GOOGLE_REDIRECT_URI` is https) whose value
-  is signed into the OAuth `state`, and `/auth/google/callback` refuses a state without the
-  matching cookie (`#error=invalid_state`). So `GOOGLE_REDIRECT_URI` must be on the same host
-  the web app is served from (same origin behind Caddy). In local dev the cookie is set through
-  the Vite proxy on `localhost:5173` and read on `localhost:3000`: that works because cookies
-  ignore the port, but only if both use `localhost` (not one `127.0.0.1`).
-- The cookie uses a narrow path, so it can't have the `__Host-` prefix. That is fine on
-  `*.ts.net`: `ts.net` is on the Public Suffix List, so a sibling machine can't plant a cookie
-  on your host.
+  `/auth/google/link`) sets a 10-minute nonce cookie (HttpOnly, SameSite=Lax, `Path=/`, no
+  `Domain`; named `__Host-nr_google_oauth` and Secure when `GOOGLE_REDIRECT_URI` is https, plain
+  `nr_google_oauth` over http) whose value is signed into the OAuth `state`, and
+  `/auth/google/callback` refuses a state without the matching cookie (`#error=invalid_state`).
+  So `GOOGLE_REDIRECT_URI` must be on the same host the web app is served from (same origin
+  behind Caddy). In local dev the cookie is set through the Vite proxy on `localhost:5173` and
+  read on `localhost:3000`: that works because cookies ignore the port, but only if both use
+  `localhost` (not one `127.0.0.1`).
+- The `__Host-` prefix is what stops a sibling machine from planting the cookie. The Public
+  Suffix List lists only `ts.net` and `*.c.ts.net`, so `<tailnet>.ts.net` is an ordinary
+  registrable domain: any other node of the tailnet (including an app exposed with Funnel) could
+  set `Domain=<tailnet>.ts.net; Path=/auth/google/callback` with its own nonce, which the browser
+  would send ahead of ours. Browsers accept a `__Host-` cookie only when the host itself sets it,
+  Secure, with `Path=/` and no `Domain`, and the callback trusts no other name (and refuses a
+  request carrying the name twice). The price of `Path=/` is that the cookie rides along on the
+  app's other same-origin requests while it lives — at most 10 minutes, and the callback clears
+  it. Over plain http (local dev) there is no such protection.
 - Going public (REGISTRATION_MODE=open, many users) requires moving the consent screen to
   **In production** and passing Google verification (incl. a CASA assessment for Calendar).

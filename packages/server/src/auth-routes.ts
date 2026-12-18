@@ -9,7 +9,7 @@ import { signSession } from './auth/token.js';
 import { isGoogleConnected } from './auth/google-connection.js';
 import { dataChanged } from './events.js';
 import {
-  createUsedNonces, googleStateCookieName, googleStateCookieOptions, googleStateCookieSecure, readGoogleState,
+  cookieValues, createUsedNonces, googleStateCookieName, googleStateCookieOptions, googleStateCookieSecure, readGoogleState,
   signGoogleState, GOOGLE_STATE_TTL_S, type GoogleState,
 } from './auth/google-state.js';
 import { newSecret, safeEqual } from './crypto.js';
@@ -136,9 +136,11 @@ function registerGoogleSignIn(app: FastifyInstance, deps: AppDeps, inviteAccepte
       consentUrl(reply, (n) => ({ purpose: 'link', n, userId: request.userId })));
 
     scope.get('/auth/google/callback', async (request, reply) => {
-      // The flow ends here whatever the outcome, so the nonce cookie goes.
-      const nonce = request.cookies[cookieName];
-      if (nonce !== undefined) reply.clearCookie(cookieName, cookieOptions);
+      // The flow ends here whatever the outcome, so the nonce cookie goes. More than one cookie of
+      // the name means one was planted (google-state.ts): trust none of them.
+      const nonces = cookieValues(request.headers.cookie, cookieName);
+      if (nonces.length > 0) reply.clearCookie(cookieName, cookieOptions);
+      const nonce = nonces.length === 1 ? nonces[0] : undefined;
       const { code, state: rawState, error } = authCallbackQuerySchema.parse(request.query);
       /** To the web client's error page when there is one; else JSON with `status`. */
       const deny = (denial: Denial | GoogleRefusal, status = 403) => {

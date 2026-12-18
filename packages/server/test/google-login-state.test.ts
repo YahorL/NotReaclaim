@@ -60,25 +60,38 @@ function clearing(res: Awaited<ReturnType<typeof callback>>) {
 
 afterEach(() => { vi.useRealTimers(); });
 
+const HTTPS_REDIRECT = 'https://nr.t.ts.net/auth/google/callback';
+const HOST_COOKIE = `__Host-${GOOGLE_STATE_COOKIE}`;
+
+/** A sign-in started over https: the nonce from the `__Host-` cookie and the state it is bound to. */
+async function startHttpsFlow(app: ReturnType<typeof build>['app']) {
+  const start = await app.inject({ method: 'GET', url: '/auth/google' });
+  const nonce = start.cookies.find((c) => c.name === HOST_COOKIE)!.value;
+  const state = new URL(start.json().url as string).searchParams.get('state')!;
+  return { nonce, state };
+}
+
 describe('starting the web Google sign-in', () => {
-  it('sets a short-lived HttpOnly, SameSite=Lax nonce cookie scoped to /auth/google and binds the state to it', async () => {
+  it('sets a short-lived HttpOnly, SameSite=Lax nonce cookie (plain name over http) and binds the state to it', async () => {
     const { app } = build();
     const res = await app.inject({ method: 'GET', url: '/auth/google' });
     expect(res.statusCode).toBe(200);
     const cookie = res.cookies.find((c) => c.name === GOOGLE_STATE_COOKIE);
-    expect(cookie).toMatchObject({ path: '/auth/google', httpOnly: true, sameSite: 'Lax', maxAge: 600 });
+    expect(cookie).toMatchObject({ path: '/', httpOnly: true, sameSite: 'Lax', maxAge: 600 });
     expect(cookie?.secure).toBeFalsy(); // the redirect URI is http (local dev)
+    expect(cookie?.domain).toBeUndefined();
     expect(cookie!.value.length).toBeGreaterThanOrEqual(43); // 256 random bits, base64url
     const state = new URL(res.json().url as string).searchParams.get('state')!;
     expect(payloadOf(state).st).toMatchObject({ purpose: 'login', n: cookie!.value });
   });
 
-  it('marks the cookie Secure, with the __Secure- prefix, when the redirect URI is https', async () => {
-    const { app } = build({ googleRedirectUri: 'https://nr.t.ts.net/auth/google/callback' });
+  it('uses a __Host- cookie (Secure, Path=/, no Domain) when the redirect URI is https, so a sibling host cannot plant one', async () => {
+    const { app } = build({ googleRedirectUri: HTTPS_REDIRECT });
     const res = await app.inject({ method: 'GET', url: '/auth/google' });
-    const cookie = res.cookies.find((c) => c.name === `__Secure-${GOOGLE_STATE_COOKIE}`);
-    expect(cookie).toMatchObject({ path: '/auth/google', httpOnly: true, sameSite: 'Lax', secure: true, maxAge: 600 });
-    expect(res.cookies.find((c) => c.name === GOOGLE_STATE_COOKIE)).toBeUndefined();
+    expect(res.cookies).toHaveLength(1);
+    const cookie = res.cookies.find((c) => c.name === HOST_COOKIE);
+    expect(cookie).toMatchObject({ path: '/', httpOnly: true, sameSite: 'Lax', secure: true, maxAge: 600 });
+    expect(cookie?.domain).toBeUndefined();
   });
 
   it('gives every start a fresh nonce', async () => {
@@ -175,7 +188,42 @@ describe('the web Google callback refuses a state not bound to this browser', ()
     const victim = await startGoogleFlow(ctx.app);
     const attacker = await startGoogleFlow(ctx.app);
     const res = await callback(ctx.app, { state: attacker.state }, victim.cookie.cookie);
-    expect(clearing(res)).toMatchObject({ path: '/auth/google' });
+    expect(clearing(res)).toMatchObject({ path: '/' });
+  });
+
+  it('over https, refuses a plain-named or __Secure- cookie even when it holds the state\'s nonce (only __Host- is trusted)', async () => {
+    const ctx = build({ googleRedirectUri: HTTPS_REDIRECT });
+    const { nonce, state } = await startHttpsFlow(ctx.app);
+    for (const name of [GOOGLE_STATE_COOKIE, `__Secure-${GOOGLE_STATE_COOKIE}`]) {
+      expectRefused(await callback(ctx.app, { state }, `${name}=${nonce}`));
+    }
+    expect(ctx.exchanges()).toBe(0);
+    // The same nonce under the __Host- name is accepted: the refusals were the names'.
+    expect((await callback(ctx.app, { state }, `${HOST_COOKIE}=${nonce}`)).statusCode).toBe(200);
+  });
+
+  it('refuses a callback carrying two cookies of the accepted name, whichever comes first, and clears the cookie', async () => {
+    const ctx = build({ googleRedirectUri: HTTPS_REDIRECT });
+    const { nonce, state } = await startHttpsFlow(ctx.app);
+    const planted = await startHttpsFlow(ctx.app);
+    for (const cookie of [
+      `${HOST_COOKIE}=${nonce}; ${HOST_COOKIE}=${planted.nonce}`,
+      `${HOST_COOKIE}=${planted.nonce}; ${HOST_COOKIE}=${nonce}`,
+      `${HOST_COOKIE}=${nonce}; ${HOST_COOKIE}=${nonce}`,
+    ]) {
+      const res = await callback(ctx.app, { state }, cookie);
+      expectRefused(res);
+      expect(res.cookies.find((c) => c.name === HOST_COOKIE && c.value === '')).toMatchObject({ path: '/', secure: true });
+    }
+    expect(ctx.exchanges()).toBe(0);
+  });
+
+  it('refuses two plain-named cookies over http too', async () => {
+    const ctx = build();
+    const flow = await startGoogleFlow(ctx.app);
+    const other = await startGoogleFlow(ctx.app);
+    expectRefused(await callback(ctx.app, { state: flow.state }, `${GOOGLE_STATE_COOKIE}=${flow.nonce}; ${GOOGLE_STATE_COOKIE}=${other.nonce}`));
+    expect(ctx.exchanges()).toBe(0);
   });
 });
 
@@ -187,19 +235,18 @@ describe('a valid web Google flow works as before', () => {
     expect(res.json().userId).toBe('u1');
     expect(ctx.exchanges()).toBe(1);
     const cleared = clearing(res);
-    expect(cleared).toMatchObject({ path: '/auth/google', httpOnly: true, sameSite: 'Lax' });
+    expect(cleared).toMatchObject({ path: '/', httpOnly: true, sameSite: 'Lax' });
     expect(cleared!.maxAge === 0 || (cleared!.expires?.getTime() ?? Infinity) <= Date.now()).toBe(true);
   });
 
-  it('clears the Secure cookie with the same attributes over https', async () => {
-    const ctx = build({ googleRedirectUri: 'https://nr.t.ts.net/auth/google/callback' });
-    const start = await ctx.app.inject({ method: 'GET', url: '/auth/google' });
-    const name = `__Secure-${GOOGLE_STATE_COOKIE}`;
-    const nonce = start.cookies.find((c) => c.name === name)!.value;
-    const state = new URL(start.json().url as string).searchParams.get('state')!;
-    const res = await callback(ctx.app, { state }, `${name}=${nonce}`);
+  it('completes over https with the __Host- cookie and clears it with the same attributes', async () => {
+    const ctx = build({ googleRedirectUri: HTTPS_REDIRECT });
+    const { nonce, state } = await startHttpsFlow(ctx.app);
+    const res = await callback(ctx.app, { state }, `other=1; ${HOST_COOKIE}=${nonce}`);
     expect(res.statusCode).toBe(200);
-    expect(res.cookies.find((c) => c.name === name && c.value === '')).toMatchObject({ path: '/auth/google', secure: true });
+    expect(res.json().userId).toBe('u1');
+    expect(ctx.exchanges()).toBe(1);
+    expect(res.cookies.find((c) => c.name === HOST_COOKIE && c.value === '')).toMatchObject({ path: '/', secure: true, httpOnly: true });
   });
 
   it('links Google to the signed-in user who started the link flow', async () => {
@@ -252,7 +299,7 @@ describe('Google sends the browser back without a code (the user cancelled, or G
     });
     expect(res.statusCode).toBe(302);
     expect(res.headers.location).toBe('http://localhost:5173/auth/callback#error=access_denied');
-    expect(clearing(res)).toMatchObject({ path: '/auth/google' });
+    expect(clearing(res)).toMatchObject({ path: '/' });
     expect(ctx.exchanges()).toBe(0);
   });
 
@@ -272,7 +319,7 @@ describe('Google sends the browser back without a code (the user cancelled, or G
     const cancel = await ctx.app.inject({ method: 'GET', url: '/auth/google/callback?error=access_denied', headers: flow.cookie });
     expect(cancel.statusCode).toBe(400);
     expect(cancel.json()).toMatchObject({ code: 'access_denied' });
-    expect(clearing(cancel)).toMatchObject({ path: '/auth/google' });
+    expect(clearing(cancel)).toMatchObject({ path: '/' });
     const noCode = await ctx.app.inject({ method: 'GET', url: '/auth/google/callback' });
     expect(noCode.statusCode).toBe(400);
     expect(noCode.json()).toMatchObject({ code: 'google_error' });
