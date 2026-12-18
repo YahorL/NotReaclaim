@@ -151,7 +151,7 @@ Transcribed from the ledger; open as of `125dcf8` per the ledger. Items the fina
 closed are left out. Only items tagged *(verified)* were re-checked in code for this doc.
 
 **Security**
-- S1 — Web `/auth/google/callback` never validates OAuth state (`readState` returns `{}` when it's missing or invalid), which allows login-CSRF. With MCP public, `readState` also trusts any `JWT_SECRET` token with a top-level `st`. Require state, a purpose discriminator and cookie binding. *(owner note, pre-existing)*
+- S1 — Web `/auth/google/callback` never validates OAuth state (`readState` returns `{}` when it's missing or invalid), which allows login-CSRF. With MCP public, `readState` also trusts any `JWT_SECRET` token with a top-level `st`. Require state, a purpose discriminator and cookie binding. *(owner note, pre-existing)* **Fixed in `fix/google-login-state`.**
 - S2 — Revoke a user's MCP grants when their Google link goes away or changes. MCP sign-in needs a linked Google id, but nothing touches existing grants when it changes. *(verified: there is no unlink route today, only `GET /auth/google/link`, which can re-link a different `googleId`; added by the orchestrator, not in the ledger)*
 - S3 — Validate the `MCP_ALLOWED_REDIRECT_URIS` scheme (https, or loopback http). Today only "absolute URL" is checked. *(verified)*
 - S4 — Config errors echo the raw URL, userinfo included. Client-host entries aren't validated.

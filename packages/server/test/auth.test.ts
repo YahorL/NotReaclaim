@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildTestApp, tokenFor } from './fakes.js';
+import { buildTestApp, googleCallback, startGoogleFlow, tokenFor } from './fakes.js';
 
 describe('auth', () => {
   it('returns a consent URL', async () => {
@@ -11,7 +11,7 @@ describe('auth', () => {
 
   it('callback logs in an existing google user (branch 1)', async () => {
     const { app } = buildTestApp(); // default seed: u1 with googleId g-1
-    const res = await app.inject({ method: 'GET', url: '/auth/google/callback?code=abc' });
+    const res = await googleCallback(app, await startGoogleFlow(app));
     expect(res.statusCode).toBe(200);
     expect(res.json().userId).toBe('u1');
   });
@@ -21,7 +21,7 @@ describe('auth', () => {
       registrationMode: 'closed',
       users: [{ id: 'u5', email: 'a@example.com', passwordHash: 'h', isAdmin: false, googleId: null, googleRefreshToken: null, autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0) } as never],
     });
-    const res = await ctx.app.inject({ method: 'GET', url: '/auth/google/callback?code=abc' });
+    const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
     expect(res.statusCode).toBe(200);
     expect(res.json().userId).toBe('u5');
     expect((await ctx.users.findById('u5'))?.googleId).toBe('g-1'); // linked
@@ -32,20 +32,20 @@ describe('auth', () => {
       googleEmailVerified: false,
       users: [{ id: 'u5', email: 'a@example.com', passwordHash: 'h', isAdmin: false, googleId: null, googleRefreshToken: null, autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0) } as never],
     });
-    const res = await ctx.app.inject({ method: 'GET', url: '/auth/google/callback?code=abc' });
+    const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
     expect(res.statusCode).toBe(403);
     expect((await ctx.users.findById('u5'))?.googleId).toBeNull(); // NOT linked
   });
 
   it('callback rejects a brand-new google email when registration is closed (branch 3)', async () => {
     const ctx = buildTestApp({ registrationMode: 'closed', users: [] });
-    const res = await ctx.app.inject({ method: 'GET', url: '/auth/google/callback?code=abc' });
+    const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
     expect(res.statusCode).toBe(403);
   });
 
   it('callback creates a new account from google in open mode (branch 3)', async () => {
     const ctx = buildTestApp({ registrationMode: 'open', users: [] });
-    const res = await ctx.app.inject({ method: 'GET', url: '/auth/google/callback?code=abc' });
+    const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
     expect(res.statusCode).toBe(200);
     expect(await ctx.users.findByEmail('a@example.com')).not.toBeNull();
     expect(await ctx.settings.getByUserId(res.json().userId)).not.toBeNull();
@@ -96,7 +96,7 @@ describe('auth', () => {
     const ctx = buildTestApp({
       users: [{ id: 'u1', email: 'a@example.com', passwordHash: null, isAdmin: false, googleId: 'g-1', googleRefreshToken: 'stale', googleAuthBrokenAt: new Date('2026-08-24T10:00:00.000Z'), autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0) } as never],
     });
-    const res = await ctx.app.inject({ method: 'GET', url: '/auth/google/callback?code=abc' });
+    const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
     expect(res.statusCode).toBe(200);
     expect((await ctx.users.findById('u1'))?.googleAuthBrokenAt).toBeNull();
     expect(ctx.emitted).toContainEqual({ type: 'google.status', userId: 'u1', broken: false });
@@ -112,9 +112,11 @@ describe('auth', () => {
       users: [{ id: 'u1', email: 'a@example.com', passwordHash: null, isAdmin: false, googleId: 'g-1', googleRefreshToken: 'stale', googleAuthBrokenAt: new Date('2026-08-24T10:00:00.000Z'), autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0) } as never],
       exchangeGate: async () => { if (++arrived === 2) open(); await barrier; },
     });
+    const first = await startGoogleFlow(ctx.app);
+    const second = await startGoogleFlow(ctx.app);
     await Promise.all([
-      ctx.app.inject({ method: 'GET', url: '/auth/google/callback?code=abc' }),
-      ctx.app.inject({ method: 'GET', url: '/auth/google/callback?code=def' }),
+      googleCallback(ctx.app, first, 'abc'),
+      googleCallback(ctx.app, second, 'def'),
     ]);
 
     expect(ctx.emitted.filter((e) => e.type === 'google.status')).toEqual([
@@ -125,7 +127,7 @@ describe('auth', () => {
 
   it('linking a healthy google account announces nothing', async () => {
     const ctx = buildTestApp(); // default seed: healthy u1
-    await ctx.app.inject({ method: 'GET', url: '/auth/google/callback?code=abc' });
+    await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
     expect(ctx.emitted.filter((e) => e.type === 'google.status')).toEqual([]);
   });
 
@@ -150,7 +152,7 @@ describe('auth', () => {
 
   it('callback redirects to the web client with token in the fragment when WEB_CLIENT_URL is set', async () => {
     const { app } = buildTestApp({ webClientUrl: 'http://localhost:5173' });
-    const res = await app.inject({ method: 'GET', url: '/auth/google/callback?code=abc' });
+    const res = await googleCallback(app, await startGoogleFlow(app));
     expect(res.statusCode).toBe(302);
     const loc = res.headers.location as string;
     expect(loc.startsWith('http://localhost:5173/auth/callback#')).toBe(true);
@@ -163,7 +165,7 @@ describe('auth', () => {
 
   it('a refused callback redirects to the web client with the error in the fragment when WEB_CLIENT_URL is set', async () => {
     const { app } = buildTestApp({ webClientUrl: 'http://localhost:5173', registrationMode: 'closed', users: [] });
-    const res = await app.inject({ method: 'GET', url: '/auth/google/callback?code=abc' });
+    const res = await googleCallback(app, await startGoogleFlow(app));
     expect(res.statusCode).toBe(302);
     expect(res.headers.location).toBe('http://localhost:5173/auth/callback#error=registration_closed');
     expect(res.body).toBe('');

@@ -65,7 +65,7 @@ describe('MCP public surface', () => {
   it('with MCP off, a request stamped by the ingress (X-NotReclaim-Surface: public) → quiet 404 before any auth', async () => {
     const { app } = buildTestApp();
     const token = await tokenFor(app, 'u1');
-    for (const url of ['/tasks', '/settings', '/auth/login', '/', '/mcp']) {
+    for (const url of ['/tasks', '/settings', '/auth/login', '/auth/google', '/auth/google/callback?code=c', '/', '/mcp']) {
       for (const surface of ['public', 'PUBLIC', 'tailnet, public']) {
         const res = await app.inject({
           method: 'GET', url, headers: { 'x-notreclaim-surface': surface, authorization: `Bearer ${token}` },
@@ -91,7 +91,7 @@ describe('MCP public surface', () => {
   });
 
   describe.each(SURFACES)('flagged by %s', (_label, surface) => {
-    it.each(['/tasks', '/settings', '/auth/login', '/ws', '/', '/schedule'])('on the public surface %s → 404', async (url) => {
+    it.each(['/tasks', '/settings', '/auth/login', '/auth/google', '/auth/google/callback?code=c', '/ws', '/', '/schedule'])('on the public surface %s → 404', async (url) => {
       const { app } = buildTestApp({ mcp: true });
       // A valid session must not help: the gate runs before any auth.
       const token = await tokenFor(app);

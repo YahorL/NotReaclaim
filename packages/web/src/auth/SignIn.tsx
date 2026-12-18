@@ -1,16 +1,33 @@
 import { useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { useApi } from '../api/ApiProvider';
 import { useAuth } from './AuthContext';
 import { ApiError } from '../api/client';
 import { AuthCard, AuthField, AUTH_LINK } from './AuthCard';
+
+/** Plain-language text for the codes `/auth/google/callback` sends back (via AuthCallback). */
+const GOOGLE_ERRORS: Record<string, string> = {
+  invalid_state: 'That sign-in expired or was started in another tab. Please try again.',
+  access_denied: 'Google sign-in was cancelled.',
+  google_error: "Google couldn't complete the sign-in. Please try again.",
+  registration_closed: "There's no account for that Google address, and sign-ups are closed.",
+  invalid_invite: "There's no account for that Google address yet. Creating one needs a valid invite.",
+  email_unverified: "Your Google email address isn't verified, so it can't be used to sign in.",
+};
+
+/** The message for a `?error=` code; null without one, a generic line for an unknown one. */
+function googleErrorMessage(code: string | null): string | null {
+  if (!code) return null;
+  return Object.hasOwn(GOOGLE_ERRORS, code) ? GOOGLE_ERRORS[code]! : "Sign-in didn't complete. Please try again.";
+}
 
 export function SignIn() {
   const api = useApi();
   const { setAuth } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [searchParams] = useSearchParams();
+  const [error, setError] = useState<string | null>(() => googleErrorMessage(searchParams.get('error')));
   const [busy, setBusy] = useState(false);
 
   const onPasswordSignIn = async (e: React.FormEvent) => {

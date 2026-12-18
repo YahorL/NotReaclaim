@@ -35,4 +35,34 @@ describe('SignIn', () => {
     fireEvent.click(screen.getByRole('button', { name: /sign in$/i }));
     expect(await screen.findByText(/invalid email or password/i)).toBeInTheDocument();
   });
+
+  describe('a refused Google sign-in (/signin?error=… from AuthCallback)', () => {
+    it.each([
+      ['invalid_state', 'That sign-in expired or was started in another tab. Please try again.'],
+      ['access_denied', 'Google sign-in was cancelled.'],
+      ['google_error', "Google couldn't complete the sign-in. Please try again."],
+      ['registration_closed', "There's no account for that Google address, and sign-ups are closed."],
+      ['invalid_invite', "There's no account for that Google address yet. Creating one needs a valid invite."],
+      ['email_unverified', "Your Google email address isn't verified, so it can't be used to sign in."],
+      ['something_new', "Sign-in didn't complete. Please try again."],
+    ])('shows %s in plain language as an alert', async (code, message) => {
+      renderWithProviders(<SignIn />, { initialEntries: [`/signin?error=${code}`] });
+      expect(screen.getByRole('alert')).toHaveTextContent(message);
+    });
+
+    it('shows no alert without an error', () => {
+      renderWithProviders(<SignIn />, { initialEntries: ['/signin'] });
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('replaces the Google error with a password sign-in failure', async () => {
+      const login = vi.fn(async () => { const { ApiError } = await import('../api/client'); throw new ApiError(401, 'invalid_credentials', 'Invalid email or password'); });
+      renderWithProviders(<SignIn />, { api: fakeApiClient({ login }), initialEntries: ['/signin?error=access_denied'] });
+      fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'a@x.com' } });
+      fireEvent.change(screen.getByLabelText(/password/i), { target: { value: 'nope' } });
+      fireEvent.click(screen.getByRole('button', { name: /sign in$/i }));
+      expect(await screen.findByText(/invalid email or password/i)).toBeInTheDocument();
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+    });
+  });
 });
