@@ -167,7 +167,7 @@ closed are left out. Only items tagged *(verified)* were re-checked in code for 
 
 **Data / scheduling**
 - D1 — Legacy `sortOrder` ties (migration `DEFAULT 0`, no backfill): run a one-time backfill per user and column. — **fixed in fix/misc-followups** (migration `20261217000000_task_sort_order_ties`, plus atomic default `sortOrder` on concurrent creates).
-- D2 — An `update_task` priority change should append to the target column (last+1), like a drag.
+- D2 — An `update_task` priority change should append to the target column (last+1), like a drag. — **fixed in fix/misc-followups** (ruling 2026-12-17, relayed by the coordinator: keep the place its sortOrder gives it; only a value already taken in the target column moves it to right after that task — enforced for every write in the task repository).
 - D3 — The `pin_task` default (remaining time) path has no one-week cap, so a web-created task with `durationMs` > 1 week could pin a block longer than a week.
 - D4 — `delete_task` (like web `DELETE /tasks`) leaves the task's Google events behind. *(spec finding 8 / lost-edits ledger; inherited, not fixed)* — **already fixed on main** (8a4b611 → 2ac0d76: `deleteTask` → `owner-delete.ts` `deleteWithMirroredEvents`, failures recorded as `PendingGoogleDelete`); MCP failure/unmirrored tests added in fix/misc-followups.
 - D5 — Purge used or expired OAuth auth codes, expired tokens, and old revoked grant rows. Add `grantId`/`userId` indexes.

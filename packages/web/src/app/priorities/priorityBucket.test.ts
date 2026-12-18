@@ -87,6 +87,17 @@ describe('insertionSortOrder', () => {
     expect(insertionSortOrder(sorted, -5)).toBe(1);   // clamps to 0 → top
     expect(insertionSortOrder(sorted, 100)).toBe(7);  // clamps to length → bottom
   });
+  it('never returns a value already in a column without ties: every drop slot lands strictly between its neighbours', () => {
+    // The server keeps a column free of ties (D2), so the drop math alone cannot create one; a
+    // stale view that does is resolved server-side (the task lands right after the clash).
+    const column = [{ sortOrder: -3 }, { sortOrder: 0 }, { sortOrder: 0.5 }, { sortOrder: 0.75 }, { sortOrder: 9 }];
+    for (let i = 0; i <= column.length; i++) {
+      const v = insertionSortOrder(column, i);
+      expect(column.map((t) => t.sortOrder)).not.toContain(v);
+      if (i > 0) expect(v).toBeGreaterThan(column[i - 1]!.sortOrder);
+      if (i < column.length) expect(v).toBeLessThan(column[i]!.sortOrder);
+    }
+  });
 });
 
 describe('nextBlockMsForTask', () => {
