@@ -1,0 +1,230 @@
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+
+// The other OAuth tests replace google-auth-library wholesale, so they pin our side of the
+// contract but cannot see what the library itself rejects with. Here the REAL library runs
+// against a local HTTP stub: the only change is that each OAuth2Client the wrapper builds has
+// its networked endpoints pointed at the stub (the consent URL base, which never hits the
+// network, stays Google's). The library makes its requests through its own transport (gaxios →
+// node-fetch on Node), not global fetch, so stubbing fetch would not intercept them.
+const stub = vi.hoisted(() => ({ base: '' }));
+vi.mock('google-auth-library', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('google-auth-library')>();
+  class OAuth2Client extends actual.OAuth2Client {
+    constructor(opts: import('google-auth-library').OAuth2ClientOptions = {}) {
+      super({
+        ...opts,
+        endpoints: {
+          tokenInfoUrl: `${stub.base}/tokeninfo`,
+          oauth2TokenUrl: `${stub.base}/token`,
+          oauth2RevokeUrl: `${stub.base}/revoke`,
+          oauth2FederatedSignonPemCertsUrl: `${stub.base}/oauth2/v1/certs`,
+          oauth2FederatedSignonJwkCertsUrl: `${stub.base}/oauth2/v3/certs`,
+          oauth2IapPublicKeyUrl: `${stub.base}/iap`,
+        },
+      });
+    }
+  }
+  return { ...actual, OAuth2Client };
+});
+
+import { createGoogleClient } from '../src/google-client.js';
+import { GoogleAuthError, GoogleGrantRevokedError } from '../src/errors.js';
+
+const CLIENT_ID = 'cid.apps.example';
+const REDIRECT = 'https://app.example/auth/google/callback';
+
+type Reply = { status: number; body: string; contentType?: string } | 'hang';
+interface Seen { method: string; path: string; contentType?: string; form: Record<string, string> }
+
+let replies: Record<string, Reply> = {};
+let seen: Seen[] = [];
+let server: http.Server;
+let idKey: KeyObject;
+let publicPem: string;
+
+const json = (status: number, body: unknown, contentType = 'application/json'): Reply => ({ status, body: JSON.stringify(body), contentType });
+
+function idToken(claims: Record<string, unknown> = {}): string {
+  const now = Math.floor(Date.now() / 1000);
+  const enc = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const data = `${enc({ alg: 'RS256', kid: 'k1', typ: 'JWT' })}.${enc({
+    iss: 'https://accounts.google.com', aud: CLIENT_ID, sub: 'g-42', email: 'owner@example.com', email_verified: true,
+    iat: now - 10, exp: now + 3600, ...claims,
+  })}`;
+  return `${data}.${sign('sha256', Buffer.from(data), idKey).toString('base64url')}`;
+}
+
+beforeAll(async () => {
+  // The key the id_tokens are signed with is the one the stub serves as Google's certificate.
+  const pair = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  idKey = pair.privateKey;
+  publicPem = pair.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c: Buffer) => (raw += c));
+    req.on('end', () => {
+      const path = new URL(req.url ?? '/', 'http://stub').pathname;
+      seen.push({ method: req.method ?? '', path, contentType: req.headers['content-type'], form: Object.fromEntries(new URLSearchParams(raw)) });
+      const reply = replies[path] ?? (path === '/oauth2/v1/certs' ? json(200, { k1: publicPem }) : json(404, { error: 'not_found' }));
+      if (reply === 'hang') return; // never answers
+      res.writeHead(reply.status, reply.contentType ? { 'content-type': reply.contentType } : {});
+      res.end(reply.body);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  stub.base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  server.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+beforeEach(() => {
+  replies = {};
+  seen = [];
+  server.closeAllConnections();
+});
+
+const client = (requestTimeoutMs?: number) =>
+  createGoogleClient({ clientId: CLIENT_ID, clientSecret: 'secret', ...(requestTimeoutMs ? { requestTimeoutMs } : {}) });
+
+describe('token refresh through the real google-auth-library', () => {
+  it('posts the refresh grant and returns the new access token', async () => {
+    replies['/token'] = json(200, { access_token: 'at-9', expires_in: 3599, token_type: 'Bearer' });
+    const before = Date.now();
+    const { accessToken, expiresAt } = await client().refreshAccessToken('rt-1');
+    expect(accessToken).toBe('at-9');
+    expect(expiresAt).toBeGreaterThanOrEqual(before + 3_599_000);
+    expect(expiresAt).toBeLessThanOrEqual(Date.now() + 3_599_000);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ method: 'POST', path: '/token' });
+    expect(seen[0]!.contentType).toMatch(/^application\/x-www-form-urlencoded/);
+    expect(seen[0]!.form).toEqual({ grant_type: 'refresh_token', refresh_token: 'rt-1', client_id: CLIENT_ID, client_secret: 'secret' });
+  });
+
+  it.each([
+    ['400 JSON', json(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' })],
+    ['400 JSON sent as text/plain', json(400, { error: 'invalid_grant' }, 'text/plain')],
+    ['401 JSON', json(401, { error: 'invalid_grant' })],
+  ])('an invalid_grant refusal (%s) is a revoked grant', async (_label, reply) => {
+    replies['/token'] = reply;
+    await expect(client().refreshAccessToken('rt-1')).rejects.toBeInstanceOf(GoogleGrantRevokedError);
+    expect(seen).toHaveLength(1); // a 4xx is not retried
+  });
+
+  it.each([
+    ['a 400 that is not invalid_grant', json(400, { error: 'invalid_client' })],
+    ['invalid_grant under another status (403)', json(403, { error: 'invalid_grant' })],
+  ])('%s stays a plain (transient) GoogleAuthError', async (_label, reply) => {
+    replies['/token'] = reply;
+    const err = await client().refreshAccessToken('rt-1').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GoogleAuthError);
+    expect(err).not.toBeInstanceOf(GoogleGrantRevokedError);
+  });
+
+  it('a 5xx outage is not taken for a revocation (the library retries it first)', async () => {
+    replies['/token'] = json(503, { error: 'backend_error' });
+    const err = await client().refreshAccessToken('rt-1').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GoogleAuthError);
+    expect(err).not.toBeInstanceOf(GoogleGrantRevokedError);
+    expect(seen.length).toBeGreaterThan(1);
+  });
+
+  it('a refused connection is not taken for a revocation', async () => {
+    const closed = http.createServer();
+    await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+    const { port } = closed.address() as AddressInfo;
+    await new Promise<void>((resolve) => closed.close(() => resolve()));
+    const base = stub.base;
+    stub.base = `http://127.0.0.1:${port}`;
+    try {
+      const err = await client().refreshAccessToken('rt-1').catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GoogleAuthError);
+      expect(err).not.toBeInstanceOf(GoogleGrantRevokedError);
+    } finally {
+      stub.base = base;
+    }
+  });
+
+  it('a hung token endpoint is cut off by the request timeout, as a transient GoogleAuthError', async () => {
+    replies['/token'] = 'hang';
+    const started = Date.now();
+    const err = await client(150).refreshAccessToken('rt-1').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GoogleAuthError);
+    expect(err).not.toBeInstanceOf(GoogleGrantRevokedError);
+    expect(seen.length).toBeGreaterThanOrEqual(1);
+    // Each attempt is aborted at the timeout; the library retries a timed-out attempt (noResponseRetries).
+    expect(Date.now() - started).toBeLessThan(150 * 3 + 2_000);
+  });
+});
+
+describe('code exchange and id_token verification through the real google-auth-library', () => {
+  const tokens = (claims: Record<string, unknown> = {}) =>
+    json(200, { access_token: 'at-1', refresh_token: 'rt-1', id_token: idToken(claims), expires_in: 3599, token_type: 'Bearer' });
+
+  it('exchanges the code and verifies the id_token against the served certificates', async () => {
+    replies['/token'] = tokens();
+    const result = await client().exchangeCode('the-code', REDIRECT);
+    expect(result).toMatchObject({ refreshToken: 'rt-1', accessToken: 'at-1', googleUserId: 'g-42', email: 'owner@example.com', emailVerified: true });
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(['POST /token', 'GET /oauth2/v1/certs']);
+    expect(seen[0]!.form).toEqual({
+      grant_type: 'authorization_code', code: 'the-code', redirect_uri: REDIRECT, client_id: CLIENT_ID, client_secret: 'secret',
+      code_verifier: '', // no PKCE: google-auth-library 9 still sends the empty field
+    });
+  });
+
+  it.each([
+    ['another audience', { aud: 'someone-else' }],
+    ['another issuer', { iss: 'https://evil.example' }],
+    ['an expired token', { iat: Math.floor(Date.now() / 1000) - 7200, exp: Math.floor(Date.now() / 1000) - 3600 }],
+  ])('refuses an id_token with %s', async (_label, claims) => {
+    replies['/token'] = tokens(claims);
+    await expect(client().exchangeCode('the-code', REDIRECT)).rejects.toThrow();
+    await expect(client().exchangeIdentityCode('the-code', REDIRECT)).rejects.toThrow();
+  });
+
+  it('refuses an id_token signed by another key', async () => {
+    const forged = idToken();
+    const otherKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+    const data = forged.split('.').slice(0, 2).join('.');
+    replies['/token'] = json(200, { access_token: 'a', refresh_token: 'r', id_token: `${data}.${sign('sha256', Buffer.from(data), otherKey).toString('base64url')}` });
+    await expect(client().exchangeCode('the-code', REDIRECT)).rejects.toThrow(/signature/i);
+  });
+
+  it('a hung certificate endpoint is cut off by the request timeout', async () => {
+    replies['/token'] = tokens();
+    replies['/oauth2/v1/certs'] = 'hang';
+    const started = Date.now();
+    await expect(client(150).exchangeIdentityCode('the-code', REDIRECT)).rejects.toThrow(/certificates/);
+    expect(Date.now() - started).toBeLessThan(150 * 4 + 2_000);
+  });
+
+  it('a hung token endpoint during the exchange is cut off by the request timeout', async () => {
+    replies['/token'] = 'hang';
+    const started = Date.now();
+    await expect(client(150).exchangeCode('the-code', REDIRECT)).rejects.toThrow(/timeout/i);
+    expect(Date.now() - started).toBeLessThan(150 * 3 + 2_000);
+  });
+});
+
+describe('consent URLs from the real google-auth-library', () => {
+  it('the calendar consent URL asks for offline access, consent, and the calendar scope', () => {
+    const url = new URL(client().getConsentUrl(REDIRECT, 'st.ate'));
+    expect(url.origin + url.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      access_type: 'offline', prompt: 'consent', scope: 'openid email https://www.googleapis.com/auth/calendar',
+      state: 'st.ate', response_type: 'code', client_id: CLIENT_ID, redirect_uri: REDIRECT,
+    });
+  });
+
+  it('the identity consent URL asks for openid email only, with no offline access', () => {
+    const url = new URL(client().getIdentityConsentUrl(REDIRECT, 'tx'));
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      prompt: 'select_account', scope: 'openid email', state: 'tx', response_type: 'code', client_id: CLIENT_ID, redirect_uri: REDIRECT,
+    });
+  });
+});
