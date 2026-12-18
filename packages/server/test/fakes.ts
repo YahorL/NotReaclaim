@@ -558,6 +558,8 @@ export interface TestAppOptions {
   /** Full override of the injected replan (e.g. a real makeReplan over fakes); bypasses reconcileCalls. */
   replan?: AppDeps['replan'];
   webClientUrl?: string;
+  /** GOOGLE_REDIRECT_URI; defaults to http://localhost:3000/auth/google/callback. */
+  googleRedirectUri?: string;
   accessToken?: string;
   /** Full override of the token lookup — lets a test assert it was never even attempted. */
   getAccessToken?: AppDeps['google']['tokens']['getAccessToken'];
@@ -643,7 +645,8 @@ export function buildTestApp(opts: TestAppOptions = {}) {
     repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites, oauth, pendingGoogleDeletes: pendingDeletes, notHere },
     google: {
       client: {
-        getConsentUrl: () => 'https://consent.example/auth',
+        getConsentUrl: (redirectUri, state) =>
+          `https://consent.example/auth?redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(state ?? '')}`,
         insertEvent: opts.insertEvent ?? (async () => { throw new Error('not connected'); }),
         deleteEvent: opts.deleteEvent ?? (async () => { throw new Error('not connected'); }),
         patchEvent: opts.patchEvent ?? (async () => { throw new Error('not connected'); }),
@@ -676,7 +679,7 @@ export function buildTestApp(opts: TestAppOptions = {}) {
     events,
     onTimezoneFallback: opts.onTimezoneFallback,
     googleReachability: opts.googleReachability,
-    config: { jwtSecret: 'test-secret', googleRedirectUri: 'http://localhost:3000/auth/google/callback', webClientUrl: opts.webClientUrl, registrationMode: opts.registrationMode ?? 'open' },
+    config: { jwtSecret: 'test-secret', googleRedirectUri: opts.googleRedirectUri ?? 'http://localhost:3000/auth/google/callback', webClientUrl: opts.webClientUrl, registrationMode: opts.registrationMode ?? 'open' },
     now,
     mcp,
   };
@@ -701,4 +704,47 @@ export function toolContext(built: ReturnType<typeof buildTestApp>, userId = 'u1
 export async function tokenFor(app: Awaited<ReturnType<typeof buildTestApp>>['app'], userId = 'u1'): Promise<string> {
   await app.ready();
   return app.jwt.sign({ sub: userId });
+}
+
+/** The web Google sign-in's nonce cookie over http (the test app's redirect URI is http). */
+export const GOOGLE_STATE_COOKIE = 'nr_google_oauth';
+
+export interface GoogleFlow {
+  /** The `state` Google would send back. */
+  state: string;
+  /** The nonce cookie's value, as the browser holds it. */
+  nonce: string;
+  /** A `cookie` header carrying the nonce. */
+  cookie: { cookie: string };
+}
+
+/**
+ * Start the web Google sign-in as the browser does (`GET /auth/google`, or `/auth/google/link`
+ * with a session `token`) and keep what it hands back: the state inside the consent URL and the
+ * nonce cookie.
+ */
+export async function startGoogleFlow(
+  app: Awaited<ReturnType<typeof buildTestApp>>['app'],
+  opts: { token?: string; invite?: string } = {},
+): Promise<GoogleFlow> {
+  const url = opts.token ? '/auth/google/link' : `/auth/google${opts.invite ? `?invite=${encodeURIComponent(opts.invite)}` : ''}`;
+  const res = await app.inject({ method: 'GET', url, headers: opts.token ? { authorization: `Bearer ${opts.token}` } : {} });
+  if (res.statusCode !== 200) throw new Error(`startGoogleFlow: ${url} answered ${res.statusCode}`);
+  const state = new URL(res.json().url as string).searchParams.get('state');
+  const nonce = res.cookies.find((c) => c.name === GOOGLE_STATE_COOKIE)?.value;
+  if (!state || !nonce) throw new Error('startGoogleFlow: no state or no nonce cookie');
+  return { state, nonce, cookie: { cookie: `${GOOGLE_STATE_COOKIE}=${nonce}` } };
+}
+
+/** Google's redirect back to `/auth/google/callback` for `flow` (its state and its cookie). */
+export function googleCallback(
+  app: Awaited<ReturnType<typeof buildTestApp>>['app'],
+  flow: GoogleFlow,
+  code = 'abc',
+) {
+  return app.inject({
+    method: 'GET',
+    url: `/auth/google/callback?${new URLSearchParams({ code, state: flow.state }).toString()}`,
+    headers: flow.cookie,
+  });
 }

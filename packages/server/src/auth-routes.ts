@@ -1,4 +1,5 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import cookie from '@fastify/cookie';
 import type { AppDeps } from './app.js';
 import { authCallbackQuerySchema, consentQuerySchema, registerSchema, loginSchema, setPasswordSchema, changeEmailSchema } from './schemas.js';
 import { hashPassword, verifyPassword } from './auth/password.js';
@@ -7,12 +8,19 @@ import { ensureUserDefaults } from './auth/user-defaults.js';
 import { signSession } from './auth/token.js';
 import { isGoogleConnected } from './auth/google-connection.js';
 import { dataChanged } from './events.js';
+import {
+  createUsedNonces, googleStateCookieName, googleStateCookieOptions, googleStateCookieSecure, readGoogleState,
+  signGoogleState, GOOGLE_STATE_TTL_S, type GoogleState,
+} from './auth/google-state.js';
+import { newSecret, safeEqual } from './mcp/oauth/crypto.js';
+
 
 /** 403 denials shared by password registration and the Google callback. */
 const DENIAL_MESSAGES = {
   email_unverified: 'Your Google email is not verified',
   invalid_invite: 'A valid invite code is required',
   registration_closed: 'Registration is closed',
+  invalid_state: 'This Google sign-in expired or was not started in this browser. Start again.',
 } as const;
 type Denial = keyof typeof DENIAL_MESSAGES;
 
@@ -29,24 +37,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
     return inviteCode ? deps.repos.invites.tryConsume(inviteCode, email, new Date(deps.now())) : false;
   };
 
-  // State is a short-lived signed JWT so we can trust its purpose/userId/inviteCode on return.
-  const signState = (data: Record<string, unknown>) => app.jwt.sign({ st: data }, { expiresIn: '10m' });
-  const readState = (raw?: string): { purpose?: string; userId?: string; inviteCode?: string } => {
-    if (!raw) return {};
-    try { return app.jwt.verify<{ st?: { purpose?: string; userId?: string; inviteCode?: string } }>(raw).st ?? {}; }
-    catch { return {}; }
-  };
-
-  app.get('/auth/google', async (request) => {
-    const { invite } = consentQuerySchema.parse(request.query);
-    const state = signState({ purpose: 'login', ...(invite ? { inviteCode: invite } : {}) });
-    return { url: deps.google.client.getConsentUrl(deps.config.googleRedirectUri, state) };
-  });
-
-  app.get('/auth/google/link', guard, async (request) => {
-    const state = signState({ purpose: 'link', userId: request.userId });
-    return { url: deps.google.client.getConsentUrl(deps.config.googleRedirectUri, state) };
-  });
+  registerGoogleSignIn(app, deps, inviteAccepted);
 
   app.get('/auth/google/status', guard, async (request) => {
     const user = await deps.repos.users.findById(request.userId);
@@ -57,65 +48,6 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
       // broken connection, which needs the user to reconnect.
       unreachableSince: unreachableSinceIso(deps, request.userId),
     };
-  });
-
-  app.get('/auth/google/callback', async (request, reply) => {
-    const { code, state: rawState } = authCallbackQuerySchema.parse(request.query);
-    const state = readState(rawState);
-    const { email: googleEmail, emailVerified, googleUserId, encryptedRefreshToken } =
-      await deps.google.tokens.exchangeCodeForLink(code, deps.config.googleRedirectUri);
-    const email = normalizeEmail(googleEmail);
-    // A fresh grant always heals a broken connection — clear the flag, and announce it only
-    // when it was actually set so clients don't see a status event on every ordinary link.
-    // The clear is the same conditional write the token service uses, so a concurrent refresh
-    // or a second callback can't announce the recovery twice.
-    const link = async (userId: string) => {
-      await deps.repos.users.update(userId, {
-        googleId: googleUserId,
-        googleRefreshToken: encryptedRefreshToken,
-      });
-      if (await deps.repos.users.setGoogleAuthBroken(userId, null)) {
-        deps.events.emit({ type: 'google.status', userId, broken: false });
-      }
-      // Any link can flip `connected` (false → true), which google.status doesn't cover.
-      deps.events.emit(dataChanged(userId, 'googleStatus'));
-    };
-
-    const finish = (userId: string) => {
-      const token = signSession(app, userId);
-      if (deps.config.webClientUrl) {
-        const fragment = `token=${encodeURIComponent(token)}&userId=${encodeURIComponent(userId)}`;
-        return reply.redirect(`${deps.config.webClientUrl}/auth/callback#${fragment}`, 302);
-      }
-      return reply.send({ token, userId });
-    };
-    const deny = (code: Denial) => {
-      if (deps.config.webClientUrl) {
-        return reply.redirect(`${deps.config.webClientUrl}/auth/callback#error=${encodeURIComponent(code)}`, 302);
-      }
-      return reply.code(403).send({ code, message: DENIAL_MESSAGES[code] });
-    };
-
-    // Authenticated linking flow.
-    if (state.purpose === 'link' && state.userId) {
-      await link(state.userId);
-      return finish(state.userId);
-    }
-    // Branch 1: known google account → login.
-    const byGoogle = await deps.repos.users.findByGoogleId(googleUserId);
-    if (byGoogle) { await link(byGoogle.id); return finish(byGoogle.id); }
-    // Beyond here we link/create from the asserted email — only trust a Google-verified one.
-    if (!emailVerified) return deny('email_unverified');
-    // Branch 2: known email → link.
-    const byEmail = await deps.repos.users.findByEmail(email);
-    if (byEmail) { await link(byEmail.id); return finish(byEmail.id); }
-    // Branch 3: new email → gated registration.
-    if (deps.config.registrationMode === 'closed') return deny('registration_closed');
-    if (!(await inviteAccepted(state.inviteCode, email))) return deny('invalid_invite');
-    const created = await deps.repos.users.create({ email });
-    await link(created.id);
-    await ensureUserDefaults(deps.repos.settings, created.id);
-    return finish(created.id);
   });
 
   app.post('/auth/register', async (request, reply) => {
@@ -158,6 +90,109 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
     const { email } = changeEmailSchema.parse(request.body);
     const user = await deps.repos.users.update(request.userId, { email: normalizeEmail(email) });
     return { id: user.id, email: user.email };
+  });
+}
+
+type InviteGate = (inviteCode: string | undefined, email: string) => Promise<boolean>;
+
+/**
+ * The web Google sign-in: the two starts (`/auth/google` to sign in or up, `/auth/google/link` to
+ * link the signed-in user) and the callback both end at. Each start sets a fresh nonce in a
+ * cookie and signs it into the state (auth/google-state.ts); the callback refuses a state whose
+ * nonce is not the browser's. In its own scope for the cookie plugin, which the MCP surface also
+ * registers in its own scope.
+ */
+function registerGoogleSignIn(app: FastifyInstance, deps: AppDeps, inviteAccepted: InviteGate): void {
+  const secure = googleStateCookieSecure(deps.config.googleRedirectUri);
+  const cookieName = googleStateCookieName(secure);
+  const cookieOptions = googleStateCookieOptions(secure);
+  const usedNonces = createUsedNonces();
+
+  app.register(async (scope) => {
+    await scope.register(cookie);
+    const guard = { onRequest: [scope.authenticate] };
+
+    /** A consent URL whose state carries a new nonce, also set as the cookie on this reply. */
+    const consentUrl = (reply: FastifyReply, stateFor: (n: string) => GoogleState): { url: string } => {
+      const n = newSecret('');
+      reply.setCookie(cookieName, n, { ...cookieOptions, maxAge: GOOGLE_STATE_TTL_S });
+      return { url: deps.google.client.getConsentUrl(deps.config.googleRedirectUri, signGoogleState(scope, stateFor(n))) };
+    };
+
+    scope.get('/auth/google', async (request, reply) => {
+      const { invite } = consentQuerySchema.parse(request.query);
+      return consentUrl(reply, (n) => ({ purpose: 'login', n, ...(invite ? { inviteCode: invite } : {}) }));
+    });
+
+    scope.get('/auth/google/link', guard, async (request, reply) =>
+      consentUrl(reply, (n) => ({ purpose: 'link', n, userId: request.userId })));
+
+    scope.get('/auth/google/callback', async (request, reply) => {
+      // The flow ends here whatever the outcome, so the nonce cookie goes.
+      const nonce = request.cookies[cookieName];
+      if (nonce !== undefined) reply.clearCookie(cookieName, cookieOptions);
+      const { code, state: rawState } = authCallbackQuerySchema.parse(request.query);
+      const deny = (code: Denial) => {
+        if (deps.config.webClientUrl) {
+          return reply.redirect(`${deps.config.webClientUrl}/auth/callback#error=${encodeURIComponent(code)}`, 302);
+        }
+        return reply.code(403).send({ code, message: DENIAL_MESSAGES[code] });
+      };
+      // Checked before the code is exchanged: a code from a flow this browser did not start is
+      // never spent, linked or signed in with.
+      const state = readGoogleState(scope, rawState);
+      if (!state || nonce === undefined || !safeEqual(nonce, state.n) || !usedNonces.consume(state.n, deps.now())) {
+        return deny('invalid_state');
+      }
+      const { email: googleEmail, emailVerified, googleUserId, encryptedRefreshToken } =
+        await deps.google.tokens.exchangeCodeForLink(code, deps.config.googleRedirectUri);
+      const email = normalizeEmail(googleEmail);
+      // A fresh grant always heals a broken connection — clear the flag, and announce it only
+      // when it was actually set so clients don't see a status event on every ordinary link.
+      // The clear is the same conditional write the token service uses, so a concurrent refresh
+      // or a second callback can't announce the recovery twice.
+      const link = async (userId: string) => {
+        await deps.repos.users.update(userId, {
+          googleId: googleUserId,
+          googleRefreshToken: encryptedRefreshToken,
+        });
+        if (await deps.repos.users.setGoogleAuthBroken(userId, null)) {
+          deps.events.emit({ type: 'google.status', userId, broken: false });
+        }
+        // Any link can flip `connected` (false → true), which google.status doesn't cover.
+        deps.events.emit(dataChanged(userId, 'googleStatus'));
+      };
+
+      const finish = (userId: string) => {
+        const token = signSession(scope, userId);
+        if (deps.config.webClientUrl) {
+          const fragment = `token=${encodeURIComponent(token)}&userId=${encodeURIComponent(userId)}`;
+          return reply.redirect(`${deps.config.webClientUrl}/auth/callback#${fragment}`, 302);
+        }
+        return reply.send({ token, userId });
+      };
+
+      // Authenticated linking flow.
+      if (state.purpose === 'link') {
+        await link(state.userId);
+        return finish(state.userId);
+      }
+      // Branch 1: known google account → login.
+      const byGoogle = await deps.repos.users.findByGoogleId(googleUserId);
+      if (byGoogle) { await link(byGoogle.id); return finish(byGoogle.id); }
+      // Beyond here we link/create from the asserted email — only trust a Google-verified one.
+      if (!emailVerified) return deny('email_unverified');
+      // Branch 2: known email → link.
+      const byEmail = await deps.repos.users.findByEmail(email);
+      if (byEmail) { await link(byEmail.id); return finish(byEmail.id); }
+      // Branch 3: new email → gated registration.
+      if (deps.config.registrationMode === 'closed') return deny('registration_closed');
+      if (!(await inviteAccepted(state.inviteCode, email))) return deny('invalid_invite');
+      const created = await deps.repos.users.create({ email });
+      await link(created.id);
+      await ensureUserDefaults(deps.repos.settings, created.id);
+      return finish(created.id);
+    });
   });
 }
 
