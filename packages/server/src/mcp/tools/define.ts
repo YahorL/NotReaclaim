@@ -1,4 +1,4 @@
-import type { McpServer, ToolCallback } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import * as z from 'zod';
 import { mapDomainError } from '../../errors.js';
@@ -34,8 +34,8 @@ export function defineTool<S extends z.ZodRawShape>(
   // input JSON schema leaves out the `additionalProperties: false` that tools/list has always
   // carried. Parsing is unchanged: an unknown key is still dropped, not refused.
   const inputSchema = z.object(config.inputSchema).meta({ additionalProperties: false });
-  // The SDK types the callback's input through its own zod-compat inference, which TS cannot
-  // match to `z.infer` for a generic `S`; at runtime it passes the parsed input.
+  // The SDK's generics are given explicitly: inferred from the arguments, its input type would be
+  // the raw shape rather than this object schema. With them, `run` type-checks as the callback.
   const { title, description, annotations } = config;
-  server.registerTool<z.ZodRawShape, typeof inputSchema>(name, { title, description, inputSchema, annotations }, run as unknown as ToolCallback<typeof inputSchema>);
+  server.registerTool<z.ZodRawShape, typeof inputSchema>(name, { title, description, inputSchema, annotations }, run);
 }
