@@ -94,6 +94,31 @@ describe('TaskRepository', () => {
     expect(created.map((t) => t.sortOrder).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
   });
 
+  it('sortOrder writes queued behind the per-user lock for longer than Prisma\'s default 5 s transaction timeout still land', async () => {
+    const user = await users.create({ email: 'so-queue@example.com' });
+    const existing = await repo.create(user.id, taskInput({ title: 'existing' }));
+    // Another write holds the user's sortOrder lock for 6 s (its own transaction is given room for that).
+    let held!: () => void;
+    const lockHeld = new Promise<void>((r) => { held = r; });
+    const holder = prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`Task.sortOrder:${user.id}`}, 0))`;
+      held();
+      await new Promise((r) => setTimeout(r, 6_000));
+    }, { timeout: 20_000 });
+    await lockHeld;
+
+    const writes = await Promise.all([
+      repo.create(user.id, taskInput({ title: 'queued-1' })),
+      repo.create(user.id, taskInput({ title: 'queued-2' })),
+      repo.update(user.id, existing.id, { priority: 2 }),
+    ]);
+    await holder;
+
+    expect(writes.map((t) => t.title)).toEqual(['queued-1', 'queued-2', 'existing']);
+    const values = (await repo.listByUser(user.id)).map((t) => t.sortOrder);
+    expect(new Set(values).size).toBe(3);
+  }, 30_000);
+
   it('lists by priority, then sortOrder, then dueBy', async () => {
     const user = await users.create({ email: 'so2@example.com' });
     await repo.create(user.id, taskInput({ title: 'second', priority: 2, sortOrder: 5 }));

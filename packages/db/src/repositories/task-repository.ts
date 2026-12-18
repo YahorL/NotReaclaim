@@ -13,6 +13,16 @@ async function lockSortOrders(tx: Tx, userId: string): Promise<void> {
 }
 
 /**
+ * Options for every transaction that takes lockSortOrders. The lock is waited for INSIDE the
+ * transaction, so a write queued behind a burst of the same user's writes spends that wait from
+ * `timeout` (Prisma's default 5 s); and each queued transaction holds a pool connection while it
+ * waits, so later ones may wait for a connection (`maxWait`, default 2 s). Each locked section is
+ * a few small queries, so these bounds only matter under contention; past them the write fails
+ * (P2028) rather than hang.
+ */
+const SORT_ORDER_TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const;
+
+/**
  * The Priorities board column a task sits in, as a filter: pending/scheduled tasks by priority
  * bucket (≤1 Critical, 2 High, 3 Medium, ≥4 Low — web priorityBucket.ts, MCP board.ts) and Backlog.
  * null for completed and archived tasks: Completed is ordered by completedAt, archived is hidden,
@@ -116,7 +126,7 @@ export function createTaskRepository(prisma: PrismaClient) {
           sortOrder = await freeSortOrder(tx, userId, null, boardColumn(data.priority, 'pending')!, sortOrder);
         }
         return tx.task.create({ data: { userId, ...data, sortOrder } });
-      });
+      }, SORT_ORDER_TX_OPTIONS);
     },
 
     findById(userId: string, id: string): Promise<TaskWithSubtasks | null> {
@@ -161,7 +171,7 @@ export function createTaskRepository(prisma: PrismaClient) {
           // An unchanged value is not written back (it would only round through Prisma's Float parameter).
           const moved = data.sortOrder !== undefined || sortOrder !== current.sortOrder;
           return tx.task.update({ where: { id }, data: { ...data, ...(moved ? { sortOrder } : {}) } });
-        });
+        }, SORT_ORDER_TX_OPTIONS);
       } catch (error) {
         translatePrismaError(error);
       }
