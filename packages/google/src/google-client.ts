@@ -45,11 +45,13 @@ function oauthErrorCode(data: unknown): string | undefined {
 }
 
 /**
- * Distinguish a dead grant from a bad day at Google. google-auth-library rejects with a
- * GaxiosError carrying `response.status` + parsed `response.data` (and, in newer versions,
- * a top-level `status`); a DNS failure or timeout rejects with a bare Error and no response
- * at all. Only HTTP 400/401 + `error: "invalid_grant"` means the refresh token is gone —
- * 5xx, 429 and network errors are transient and must not raise a "reconnect" alert.
+ * Distinguish a dead grant from a bad day at Google. google-auth-library rejects an HTTP
+ * refusal with a GaxiosError carrying `status`, `response.status` and `response.data` (parsed
+ * JSON for a JSON answer, a string for a text one); a DNS failure, refused or reset connection
+ * or timeout rejects with a GaxiosError that has no response at all (its `code` is the network
+ * code, or "TimeoutError"). Only HTTP 400/401 + `error: "invalid_grant"` means the refresh
+ * token is gone — 5xx, 429 and network errors are transient and must not raise a "reconnect"
+ * alert.
  */
 function isRevokedGrant(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;

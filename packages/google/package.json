@@ -14,7 +14,7 @@
     "@notreclaim/core": "*",
     "@notreclaim/db": "*",
     "@notreclaim/scheduler": "*",
-    "google-auth-library": "^9.14.0"
+    "google-auth-library": "^11.4.1"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

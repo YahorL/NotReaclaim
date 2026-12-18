@@ -173,8 +173,7 @@ describe('code exchange and id_token verification through the real google-auth-l
     expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(['POST /token', 'GET /oauth2/v1/certs']);
     expect(seen[0]!.form).toEqual({
       grant_type: 'authorization_code', code: 'the-code', redirect_uri: REDIRECT, client_id: CLIENT_ID, client_secret: 'secret',
-      code_verifier: '', // no PKCE: google-auth-library 9 still sends the empty field
-    });
+    }); // no PKCE, so no code_verifier (google-auth-library 9 sent it empty; 10+ drops it)
   });
 
   it.each([
