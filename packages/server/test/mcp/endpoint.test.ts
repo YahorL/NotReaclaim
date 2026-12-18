@@ -526,6 +526,27 @@ describe('defineTool', () => {
     expect(listed.tools.find((t) => t.name === 'echo')).toMatchObject({ title: 'Echo', annotations });
   });
 
+  it('lists the input schema with additionalProperties: false, and still drops an unknown key rather than refusing it', async () => {
+    const seen: unknown[] = [];
+    const { client } = await connect((server, log) => {
+      defineTool(server, { app: { log } as unknown as FastifyInstance }, 'echo', {
+        title: 'Echo', description: 'echo', inputSchema: { n: z.number().int().describe('a number') }, annotations,
+      }, async (input) => { seen.push(input); return null; });
+    });
+
+    const listed = await client.listTools();
+    expect(listed.tools.find((t) => t.name === 'echo')?.inputSchema).toEqual({
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      type: 'object',
+      properties: { n: { type: 'integer', minimum: -9007199254740991, maximum: 9007199254740991, description: 'a number' } },
+      required: ['n'],
+      additionalProperties: false,
+    });
+
+    expect(await client.callTool({ name: 'echo', arguments: { n: 1, extra: 'x' } })).toEqual({ content: [{ type: 'text', text: 'null' }] });
+    expect(seen).toEqual([{ n: 1 }]);
+  });
+
   it('a failed Google call (502) answers a generic line — never Google\'s body — and is logged at warn, like the HTTP error handler', async () => {
     const failure = new GoogleApiError(500, '{"error":{"message":"private backend detail"}}');
     const log = { error: vi.fn(), warn: vi.fn() };
