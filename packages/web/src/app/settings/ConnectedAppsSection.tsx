@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useConnectedAppsQuery, useRevokeConnectedAppMutation } from '../../api/queries';
 import type { ConnectedApp } from '../../api/types';
 import { saveErrorText } from '../lib/saveError';
+import { useTimezone } from './useTimezone';
 import { CAPS_LABEL, DANGER_TEXT_BTN } from '../forms/controls';
 
 // The HabitRow confirm pill (36px glass pill; coarse pointers get the 44px target).
@@ -20,12 +21,10 @@ function formatDate(iso: string, zone: string): string {
  * whose refresh token has expired (`expired`: idle past 30 days, kept until the server purges it)
  * says to reconnect from Claude and has Remove instead: the same DELETE, at once, since nothing of it
  * works any more.
- *
- * `zone` (the resolved settings.timezone) comes from the Settings page rather than `useTimezone()`:
- * a second settings-query observer mounting while that query is in its first-time-setup 404 error
- * refetches it, which flips the page back to "Loading…", unmounts this section, and loops.
+ * Dates render in settings.timezone (`useTimezone`).
  */
-export function ConnectedAppsSection({ zone }: { zone: string }) {
+export function ConnectedAppsSection() {
+  const zone = useTimezone();
   const appsQ = useConnectedAppsQuery();
   const revokeM = useRevokeConnectedAppMutation();
   // Keyed by grant id: two grants can share a client name.

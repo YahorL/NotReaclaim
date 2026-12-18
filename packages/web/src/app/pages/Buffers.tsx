@@ -1,5 +1,4 @@
 import { useId, useMemo, useState } from 'react';
-import { ApiError } from '../../api/client';
 import { useSettingsQuery, useSaveBuffersMutation, type BufferValues } from '../../api/queries';
 import { toFormState, defaultFormState, toSettingsInput, browserTimezone, validateBufferMinutesText, type SettingsFormState } from '../settings/settingsForm';
 import { FIELD_ERROR } from '../components/formStyles';
@@ -19,8 +18,8 @@ export function Buffers() {
     return <div className="px-4 pt-4 text-fg-2 md:px-1">Loading…</div>;
   }
 
-  const notConfigured = settingsQ.error instanceof ApiError && settingsQ.error.status === 404;
-  if (settingsQ.isError && !notConfigured) {
+  // A first-time 404 is not an error: the query resolves it to null (no settings row yet).
+  if (settingsQ.isError) {
     return (
       <div className="px-4 pt-4 md:px-1">
         <p className="mb-3 text-danger">Couldn't load settings.</p>

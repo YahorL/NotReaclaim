@@ -139,6 +139,28 @@ describe('useSettingsQuery', () => {
     expect(getSettings).toHaveBeenCalled();
     expect(result.current.data).toEqual({ id: 's1' });
   });
+
+  it('first-time setup: a 404 resolves to null (no settings row yet), and an observer mounting later refetches without going back to pending', async () => {
+    const getSettings = vi.fn(async () => { throw new ApiError(404, 'not_found', 'Settings not configured'); });
+    const { Wrapper } = wrap(fakeApiClient({ getSettings } as never));
+    const first = renderHook(() => useSettingsQuery(), { wrapper: Wrapper });
+    await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+    expect(first.result.current.data).toBeNull();
+
+    const second = renderHook(() => useSettingsQuery(), { wrapper: Wrapper });
+    expect(second.result.current.isLoading).toBe(false);
+    expect(second.result.current.data).toBeNull();
+    await waitFor(() => expect(first.result.current.isFetching).toBe(false));
+    expect(first.result.current.isPending).toBe(false);
+  });
+
+  it('any other failure is still an error', async () => {
+    const getSettings = vi.fn(async () => { throw new ApiError(500, 'internal', 'boom'); });
+    const { Wrapper } = wrap(fakeApiClient({ getSettings } as never));
+    const { result } = renderHook(() => useSettingsQuery(), { wrapper: Wrapper });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.data).toBeUndefined();
+  });
 });
 
 describe('useSaveSettingsMutation (the Settings page)', () => {

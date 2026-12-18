@@ -1,11 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { renderWithProviders, fakeApiClient } from '../../test/fakes';
-import type { ConnectedApp } from '../../api/types';
+import type { ConnectedApp, Settings } from '../../api/types';
 import { ConnectedAppsSection } from './ConnectedAppsSection';
 
-// Dates render in the given zone (settings.timezone): 23:30 UTC on Nov 26 is already Nov 27 in Tokyo.
+// Dates render in settings.timezone (read by the section itself): 23:30 UTC on Nov 26 is already Nov 27 in Tokyo.
 const ZONE = 'Asia/Tokyo';
+const zoneSettings = async () => ({ timezone: ZONE }) as Settings;
 
 const claude: ConnectedApp = {
   id: 'g1', clientName: 'Claude', clientHost: 'claude.ai',
@@ -23,7 +24,7 @@ const lapsed: ConnectedApp = {
 
 describe('ConnectedAppsSection', () => {
   it('shows the empty state', async () => {
-    renderWithProviders(<ConnectedAppsSection zone={ZONE} />, { api: fakeApiClient({ listConnectedApps: async () => [] }) });
+    renderWithProviders(<ConnectedAppsSection />, { api: fakeApiClient({ getSettings: zoneSettings, listConnectedApps: async () => [] }) });
     const section = screen.getByTestId('connected-apps-section');
     expect(within(section).getByRole('heading', { name: 'Connected apps' })).toBeInTheDocument();
     expect(await within(section).findByText(
@@ -32,7 +33,7 @@ describe('ConnectedAppsSection', () => {
   });
 
   it('lists the client name, host, and connected and last-used dates', async () => {
-    renderWithProviders(<ConnectedAppsSection zone={ZONE} />, { api: fakeApiClient({ listConnectedApps: async () => [claude, inspector] }) });
+    renderWithProviders(<ConnectedAppsSection />, { api: fakeApiClient({ getSettings: zoneSettings, listConnectedApps: async () => [claude, inspector] }) });
     const rows = await screen.findAllByTestId('connected-app');
     expect(rows).toHaveLength(2);
 
@@ -52,7 +53,7 @@ describe('ConnectedAppsSection', () => {
     let apps = [claude, inspector];
     const listConnectedApps = vi.fn(async () => apps);
     const revokeConnectedApp = vi.fn(async (id: string) => { apps = apps.filter((a) => a.id !== id); });
-    renderWithProviders(<ConnectedAppsSection zone={ZONE} />, { api: fakeApiClient({ listConnectedApps, revokeConnectedApp }) });
+    renderWithProviders(<ConnectedAppsSection />, { api: fakeApiClient({ getSettings: zoneSettings, listConnectedApps, revokeConnectedApp }) });
     const [row] = await screen.findAllByTestId('connected-app');
 
     fireEvent.click(within(row!).getByRole('button', { name: 'Revoke' }));
@@ -71,8 +72,8 @@ describe('ConnectedAppsSection', () => {
 
   it('Cancel revokes nothing', async () => {
     const revokeConnectedApp = vi.fn(async () => undefined);
-    renderWithProviders(<ConnectedAppsSection zone={ZONE} />, {
-      api: fakeApiClient({ listConnectedApps: async () => [claude], revokeConnectedApp }),
+    renderWithProviders(<ConnectedAppsSection />, {
+      api: fakeApiClient({ getSettings: zoneSettings, listConnectedApps: async () => [claude], revokeConnectedApp }),
     });
     const row = await screen.findByTestId('connected-app');
 
@@ -86,8 +87,8 @@ describe('ConnectedAppsSection', () => {
 
   it('says so when a revoke fails, and keeps the app listed', async () => {
     const revokeConnectedApp = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
-    renderWithProviders(<ConnectedAppsSection zone={ZONE} />, {
-      api: fakeApiClient({ listConnectedApps: async () => [claude], revokeConnectedApp }),
+    renderWithProviders(<ConnectedAppsSection />, {
+      api: fakeApiClient({ getSettings: zoneSettings, listConnectedApps: async () => [claude], revokeConnectedApp }),
     });
     const row = await screen.findByTestId('connected-app');
 
@@ -99,13 +100,13 @@ describe('ConnectedAppsSection', () => {
   });
 
   it('an expired grant says to reconnect from Claude and offers Remove instead of Revoke', async () => {
-    renderWithProviders(<ConnectedAppsSection zone={ZONE} />, { api: fakeApiClient({ listConnectedApps: async () => [claude, lapsed] }) });
+    renderWithProviders(<ConnectedAppsSection />, { api: fakeApiClient({ getSettings: zoneSettings, listConnectedApps: async () => [claude, lapsed] }) });
     const rows = await screen.findAllByTestId('connected-app');
 
     expect(within(rows[1]!).getByText('Expired — reconnect from Claude')).toBeInTheDocument();
     expect(within(rows[1]!).getByRole('button', { name: 'Remove' })).toBeInTheDocument();
     expect(within(rows[1]!).queryByRole('button', { name: 'Revoke' })).toBeNull();
-    expect(within(rows[1]!).getByText('Last used Oct 1, 2026')).toBeInTheDocument();
+    await waitFor(() => expect(within(rows[1]!).getByText('Last used Oct 1, 2026')).toBeInTheDocument());
     // A live grant is unchanged.
     expect(within(rows[0]!).queryByText(/Expired/)).toBeNull();
     expect(within(rows[0]!).getByRole('button', { name: 'Revoke' })).toBeInTheDocument();
@@ -116,7 +117,7 @@ describe('ConnectedAppsSection', () => {
     let apps = [claude, lapsed];
     const listConnectedApps = vi.fn(async () => apps);
     const revokeConnectedApp = vi.fn(async (id: string) => { apps = apps.filter((a) => a.id !== id); });
-    renderWithProviders(<ConnectedAppsSection zone={ZONE} />, { api: fakeApiClient({ listConnectedApps, revokeConnectedApp }) });
+    renderWithProviders(<ConnectedAppsSection />, { api: fakeApiClient({ getSettings: zoneSettings, listConnectedApps, revokeConnectedApp }) });
     const rows = await screen.findAllByTestId('connected-app');
 
     fireEvent.click(within(rows[1]!).getByRole('button', { name: 'Remove' }));
@@ -128,8 +129,8 @@ describe('ConnectedAppsSection', () => {
 
   it('says so when a Remove fails, and keeps the expired grant listed', async () => {
     const revokeConnectedApp = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
-    renderWithProviders(<ConnectedAppsSection zone={ZONE} />, {
-      api: fakeApiClient({ listConnectedApps: async () => [lapsed], revokeConnectedApp }),
+    renderWithProviders(<ConnectedAppsSection />, {
+      api: fakeApiClient({ getSettings: zoneSettings, listConnectedApps: async () => [lapsed], revokeConnectedApp }),
     });
     const row = await screen.findByTestId('connected-app');
 
@@ -140,8 +141,8 @@ describe('ConnectedAppsSection', () => {
   });
 
   it("says so when the list can't load, instead of claiming nothing is connected", async () => {
-    renderWithProviders(<ConnectedAppsSection zone={ZONE} />, {
-      api: fakeApiClient({ listConnectedApps: async () => { throw new Error('boom'); } }),
+    renderWithProviders(<ConnectedAppsSection />, {
+      api: fakeApiClient({ getSettings: zoneSettings, listConnectedApps: async () => { throw new Error('boom'); } }),
     });
     expect(await screen.findByText("Couldn't load connected apps.")).toBeInTheDocument();
     expect(screen.queryByText(/No apps are connected/)).toBeNull();
