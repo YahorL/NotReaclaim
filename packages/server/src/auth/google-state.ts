@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { z } from 'zod';
+import * as z from 'zod';
 
 /**
  * The web Google sign-in's OAuth `state` (`/auth/google`, `/auth/google/link` → Google →
@@ -15,8 +15,8 @@ export type GoogleState =
   | { purpose: 'link'; n: string; userId: string };
 
 const stateSchema = z.discriminatedUnion('purpose', [
-  z.object({ purpose: z.literal('login'), n: z.string().min(1), inviteCode: z.string().min(1).optional() }).strict(),
-  z.object({ purpose: z.literal('link'), n: z.string().min(1), userId: z.string().min(1) }).strict(),
+  z.strictObject({ purpose: z.literal('login'), n: z.string().min(1), inviteCode: z.string().min(1).optional() }),
+  z.strictObject({ purpose: z.literal('link'), n: z.string().min(1), userId: z.string().min(1) }),
 ]);
 
 /** Lifetime of the state and of its nonce cookie. */
