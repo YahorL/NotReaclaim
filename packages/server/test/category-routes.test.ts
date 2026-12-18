@@ -100,6 +100,14 @@ describe('category routes', () => {
       payload: { name: 'Bad Color', windows, color: 'notacolor' },
     });
     expect(res.statusCode).toBe(400);
+    // A plain sentence, not zod's default (which quotes the regex).
+    expect(res.json()).toEqual({ code: 'validation_error', message: 'color: must be a hex colour like #1a2b3c' });
+    const patch = await app.inject({
+      method: 'PATCH', url: '/categories/nope',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { color: '#abc' },
+    });
+    expect(patch.json()).toEqual({ code: 'validation_error', message: 'color: must be a hex colour like #1a2b3c' });
   });
 
   it('PATCHes color on a category', async () => {

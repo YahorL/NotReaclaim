@@ -18,7 +18,8 @@ const isoDatetime = () => z.string().check((ctx) => {
 export const idParamSchema = z.object({ id: z.string().min(1) });
 
 const taskStatusSchema = z.enum(['pending', 'scheduled', 'completed', 'archived', 'backlog']);
-const hexColorSchema = z.string().regex(/^#[0-9a-f]{6}$/i).nullable().optional();
+// A plain message: zod 4's default for a regex quotes the pattern itself to the user.
+const hexColorSchema = z.string().regex(/^#[0-9a-f]{6}$/i, { error: 'must be a hex colour like #1a2b3c' }).nullable().optional();
 
 // Shared by the range refines below. Only the comparison and message are shared: the create
 // schemas compare unconditionally (zod runs a refine on a dirty object, so e.g. `startsAt: ''`
