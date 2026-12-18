@@ -58,8 +58,18 @@ export interface AppDeps {
     subtasks: SubtaskRepository;
     users: Pick<UserRepository, 'findById' | 'findByEmail' | 'findByGoogleId' | 'create' | 'update' | 'setGoogleAuthBroken'>;
     invites: Pick<InviteCodeRepository, 'tryConsume'>;
-    /** Always present (Settings → Connected apps works with the MCP flag off). */
-    oauth: OAuthRepository;
+    /**
+     * Always present (Settings → Connected apps works with the MCP flag off). By consumer: the MCP
+     * bearer check (findActiveAccessToken, touchGrant), /oauth/authorize (createAuthCode),
+     * /oauth/token (redeemAuthCode, createGrant, rotateRefreshToken, revokeGrant) and Connected
+     * apps (listActiveGrants, revokeGrantForUser). The housekeeping purge gets the repository
+     * itself in server.ts.
+     */
+    oauth: Pick<
+      OAuthRepository,
+      | 'findActiveAccessToken' | 'touchGrant' | 'createAuthCode' | 'redeemAuthCode' | 'createGrant'
+      | 'rotateRefreshToken' | 'revokeGrant' | 'listActiveGrants' | 'revokeGrantForUser'
+    >;
     /** Google events whose row is gone but whose delete is unconfirmed (pending-deletes.ts). */
     pendingGoogleDeletes: Pick<PendingGoogleDeleteRepository, 'enqueue' | 'removeEvents'>;
     /** "Not here" markers (2026-12-01): written by DELETE /schedule/:id and Undo, read by planning. */
