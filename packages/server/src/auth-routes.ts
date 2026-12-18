@@ -24,6 +24,14 @@ const DENIAL_MESSAGES = {
 } as const;
 type Denial = keyof typeof DENIAL_MESSAGES;
 
+/** 400s for a Google callback without a code (JSON clients; the web client gets the code). */
+const GOOGLE_REFUSAL_MESSAGES = {
+  access_denied: 'Google sign-in was cancelled',
+  google_error: 'Google did not complete the sign-in',
+} as const;
+type GoogleRefusal = keyof typeof GOOGLE_REFUSAL_MESSAGES;
+const CALLBACK_MESSAGES = { ...DENIAL_MESSAGES, ...GOOGLE_REFUSAL_MESSAGES };
+
 export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
   const guard = { onRequest: [app.authenticate] };
 
@@ -131,13 +139,17 @@ function registerGoogleSignIn(app: FastifyInstance, deps: AppDeps, inviteAccepte
       // The flow ends here whatever the outcome, so the nonce cookie goes.
       const nonce = request.cookies[cookieName];
       if (nonce !== undefined) reply.clearCookie(cookieName, cookieOptions);
-      const { code, state: rawState } = authCallbackQuerySchema.parse(request.query);
-      const deny = (code: Denial) => {
+      const { code, state: rawState, error } = authCallbackQuerySchema.parse(request.query);
+      /** To the web client's error page when there is one; else JSON with `status`. */
+      const deny = (denial: Denial | GoogleRefusal, status = 403) => {
         if (deps.config.webClientUrl) {
-          return reply.redirect(`${deps.config.webClientUrl}/auth/callback#error=${encodeURIComponent(code)}`, 302);
+          return reply.redirect(`${deps.config.webClientUrl}/auth/callback#error=${encodeURIComponent(denial)}`, 302);
         }
-        return reply.code(403).send({ code, message: DENIAL_MESSAGES[code] });
+        return reply.code(status).send({ code: denial, message: CALLBACK_MESSAGES[denial] });
       };
+      // Google sent no code: the user cancelled at Google (access_denied) or Google refused. Nothing
+      // to exchange, so the state does not matter; JSON clients keep the 400 they got before.
+      if (error !== undefined || !code) return deny(error === 'access_denied' ? 'access_denied' : 'google_error', 400);
       // Checked before the code is exchanged: a code from a flow this browser did not start is
       // never spent, linked or signed in with.
       const state = readGoogleState(scope, rawState);

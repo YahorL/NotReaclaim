@@ -240,3 +240,41 @@ describe('a valid web Google flow works as before', () => {
     expect(res.json().userId).toBe('u1');
   });
 });
+
+describe('Google sends the browser back without a code (the user cancelled, or Google refused)', () => {
+  it('redirects a cancel (error=access_denied) to the web client like other refusals, clearing the cookie, without exchanging', async () => {
+    const ctx = build({ webClientUrl: 'http://localhost:5173' });
+    const flow = await startGoogleFlow(ctx.app);
+    const res = await ctx.app.inject({
+      method: 'GET',
+      url: `/auth/google/callback?${new URLSearchParams({ error: 'access_denied', state: flow.state }).toString()}`,
+      headers: flow.cookie,
+    });
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toBe('http://localhost:5173/auth/callback#error=access_denied');
+    expect(clearing(res)).toMatchObject({ path: '/auth/google' });
+    expect(ctx.exchanges()).toBe(0);
+  });
+
+  it('redirects any other Google error, or a callback with no code at all, as google_error', async () => {
+    const ctx = build({ webClientUrl: 'http://localhost:5173' });
+    for (const query of ['?error=server_error', '', '?state=x']) {
+      const res = await ctx.app.inject({ method: 'GET', url: `/auth/google/callback${query}` });
+      expect(res.statusCode, query).toBe(302);
+      expect(res.headers.location, query).toBe('http://localhost:5173/auth/callback#error=google_error');
+    }
+    expect(ctx.exchanges()).toBe(0);
+  });
+
+  it('answers 400 JSON with the same codes when WEB_CLIENT_URL is not set (API-style clients)', async () => {
+    const ctx = build();
+    const flow = await startGoogleFlow(ctx.app);
+    const cancel = await ctx.app.inject({ method: 'GET', url: '/auth/google/callback?error=access_denied', headers: flow.cookie });
+    expect(cancel.statusCode).toBe(400);
+    expect(cancel.json()).toMatchObject({ code: 'access_denied' });
+    expect(clearing(cancel)).toMatchObject({ path: '/auth/google' });
+    const noCode = await ctx.app.inject({ method: 'GET', url: '/auth/google/callback' });
+    expect(noCode.statusCode).toBe(400);
+    expect(noCode.json()).toMatchObject({ code: 'google_error' });
+  });
+});
