@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Writable } from 'node:stream';
 import { TEST_MCP_PUBLIC_URL } from '../fakes.js';
-import { sha256Hex } from '../../src/mcp/oauth/crypto.js';
+import { sha256Hex } from '../../src/crypto.js';
 import {
   authorizeCode, buildOAuthTestApp, CIMD_URL, exchangeCode, issueTokens, PUBLIC, REDIRECT, RESOURCE, tokenRequest,
 } from './oauth-flow.js';
@@ -75,7 +75,7 @@ describe('POST /oauth/token — authorization_code', () => {
     await authorizeCode(built);
     expect(built.oauth.authCodes).toHaveLength(1);
     expect(built.oauth.grants).toEqual([]);
-    expect(await built.oauth.listActiveGrants('u1')).toEqual([]);
+    expect(await built.oauth.listActiveGrants('u1', new Date(built.deps.now()))).toEqual([]);
   });
 
   it('accepts the form content type with a charset parameter, and an omitted resource', async () => {

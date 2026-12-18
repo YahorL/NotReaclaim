@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { CalendarEvent, Category, Habit, ScheduledBlock, Settings, Task } from '@notreclaim/db';
-import { buildTestApp, tokenFor, type TestAppOptions } from './fakes.js';
+import { buildTestApp, googleCallback, startGoogleFlow, tokenFor, type TestAppOptions } from './fakes.js';
 import { createConnectionRegistry } from '../src/connection-registry.js';
 import type { ServerEvent } from '../src/events.js';
 
@@ -202,14 +202,14 @@ describe('writes inside GET routes', () => {
 describe('google link', () => {
   it('linking a healthy account refreshes other tabs\' google status (connected flips)', async () => {
     const ctx = buildTestApp();
-    const res = await ctx.app.inject({ method: 'GET', url: '/auth/google/callback?code=abc' });
+    const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
     expect(res.statusCode).toBe(200);
     expect(dataChanged(ctx.emitted)).toEqual([{ type: 'data.changed', userId: 'u1', resources: ['googleStatus'] }]);
   });
 
   it('a denied callback announces nothing', async () => {
     const ctx = buildTestApp({ users: [], registrationMode: 'closed' });
-    const res = await ctx.app.inject({ method: 'GET', url: '/auth/google/callback?code=abc' });
+    const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
     expect(res.statusCode).toBe(403);
     expect(dataChanged(ctx.emitted)).toEqual([]);
   });

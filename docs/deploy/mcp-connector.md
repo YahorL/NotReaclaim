@@ -207,7 +207,9 @@ check while you're off-tailnet.
 ### 6. Confirm
 
 On the tailnet app, go to Settings → **Connected apps**. The new grant is listed with its
-client name, when it was connected, and when it was last used.
+client name, when it was connected, and when it was last used. A grant whose refresh token has
+expired (Claude idle for more than 30 days) stays listed as **Expired — reconnect from Claude**
+with a **Remove** button until the daily housekeeping deletes it (see [Housekeeping](#housekeeping)).
 
 ### Live check 3 (after setup)
 
@@ -367,9 +369,9 @@ replans like the web app does.
 | `update_subtask` | Renames a checklist item and/or ticks it. |
 | `delete_subtask` | Deletes a checklist item. |
 | `move_task_on_board` | Moves a task on the Priorities board: to another priority column, within its column, or to or from backlog. |
-| `pin_task` | Pins a block of a task at a fixed future time. The duration defaults to the time it has left. |
+| `pin_task` | Pins a block of a task at a fixed future time. The duration defaults to the time it has left that isn't already running or placed by hand (see below), at most one week. |
 | `move_block` | Moves an upcoming task block to a new time, which pins it, as a planner drag does. |
-| `unpin_block` | Hands a pinned task block back to auto-scheduling. A hand-placed one that hasn't begun is removed and re-planned; others just unpin. |
+| `unpin_block` | Hands a pinned task block back to auto-scheduling. A hand-placed one that hasn't begun is removed and re-planned; others just unpin. It doesn't mark the slot as unwanted, so the planner may pick the same time again. |
 
 Habits, settings and calendar events are out of scope. A block that has begun or been started
 is tracked time:
@@ -378,6 +380,18 @@ is tracked time:
 - `unpin_block` refuses only a started block. It unpins a begun one. With automatic tracking
   that block stays where it is; if you track time only for started blocks, the planner may
   move or clear it.
+- `unpin_block` is not the planner's ×. The × records a "not here" marker, so the planner
+  avoids that slot. Unpinning records none: the planner just chooses again and may pick the same
+  time. Duet is told this, so it shouldn't promise that the time will be avoided.
+
+`pin_task` without a duration pins the rest of the task, counted the way the planner counts it:
+the task's duration, minus the time already spent, minus the full length of its blocks that
+already cover time. Those are a started block that is running or still ahead (also one dragged
+beyond the planning horizon), any other pinned block, and, with automatic tracking, an auto piece
+that is running now. A running started block counts in full, because its elapsed part is not
+"spent" until it ends. The block is at least 15 minutes and at most one week long. If nothing is
+left that way, the tool refuses and says the time is already running or placed by hand; Duet can
+then pass an explicit duration.
 
 ## Revoke
 
@@ -391,7 +405,42 @@ To take the whole connector offline (the kill switch):
 2. Run `docker compose stop mcp-ingress`. Then run `docker compose up -d`; a running sidecar is
    not stopped just because its profile was removed.
 
+## Housekeeping
+
+The server deletes expired OAuth rows at start and then every 24 hours. It's best effort: a
+failure logs `oauth housekeeping: purge failed` and the next run tries again; each run logs
+`oauth housekeeping: expired rows purged` with counts per table. It deletes:
+
+- revoked grants (their tokens were already deleted at Revoke);
+- grants with no valid refresh token for more than 30 days, with their tokens. Until then they
+  show in Connected apps as expired;
+- authorization codes past their expiry, used or not;
+- access tokens past their expiry;
+- used (rotated) refresh tokens past their expiry. A used code or refresh token is kept until it
+  expires, so a replay of it until then still revokes the grant.
+
 ## Troubleshooting
+
+### Why did a request to `/mcp` get a 4xx?
+
+A 4xx or 5xx that the MCP transport answers is logged as `mcp transport rejected request`
+(`mcp transport failed request` for a 5xx). The line has the JSON-RPC error the server sent
+(`rpcError.code`, `rpcError.message`), the request's `mcp-protocol-version`, `accept` and
+`content-type` headers, `sessionIdSent` (whether an `mcp-session-id` header was sent, never its
+value), and the JSON-RPC `methods` in the body. It never logs the `Authorization` header or
+any tool arguments. A body the server can't read (bad JSON, wrong media type) logs
+`mcp request rejected` with the same headers.
+
+```sh
+docker compose logs server | grep -E '"mcp (transport rejected|transport failed|request rejected)' | tail -5
+```
+
+Every claude.ai connect starts with one 400, after which `initialize` works. A likely cause is a
+first request that isn't `initialize` and carries an `mcp-protocol-version` the SDK doesn't
+support yet, which the SDK answers with `Unsupported protocol version`. The client then falls
+back to `initialize`. This hasn't been confirmed; check the `rpcError.message` and
+`protocolVersion` on that line. A `/mcp` request with a missing or bad token still always
+gets a 401.
 
 ### Duet loops on 401, or says it needs to reconnect
 

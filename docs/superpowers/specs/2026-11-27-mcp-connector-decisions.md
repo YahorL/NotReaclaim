@@ -151,7 +151,7 @@ Transcribed from the ledger; open as of `125dcf8` per the ledger. Items the fina
 closed are left out. Only items tagged *(verified)* were re-checked in code for this doc.
 
 **Security**
-- S1 — Web `/auth/google/callback` never validates OAuth state (`readState` returns `{}` when it's missing or invalid), which allows login-CSRF. With MCP public, `readState` also trusts any `JWT_SECRET` token with a top-level `st`. Require state, a purpose discriminator and cookie binding. *(owner note, pre-existing)*
+- S1 — Web `/auth/google/callback` never validates OAuth state (`readState` returns `{}` when it's missing or invalid), which allows login-CSRF. With MCP public, `readState` also trusts any `JWT_SECRET` token with a top-level `st`. Require state, a purpose discriminator and cookie binding. *(owner note, pre-existing)* **Fixed in `fix/google-login-state`.**
 - S2 — Revoke a user's MCP grants when their Google link goes away or changes. MCP sign-in needs a linked Google id, but nothing touches existing grants when it changes. *(verified: there is no unlink route today, only `GET /auth/google/link`, which can re-link a different `googleId`; added by the orchestrator, not in the ledger)*
 - S3 — Validate the `MCP_ALLOWED_REDIRECT_URIS` scheme (https, or loopback http). Today only "absolute URL" is checked. *(verified)*
 - S4 — Config errors echo the raw URL, userinfo included. Client-host entries aren't validated.
@@ -166,11 +166,11 @@ closed are left out. Only items tagged *(verified)* were re-checked in code for 
 - S13 — Logging: distinct warn reasons for a missing, unparseable or outside IP; `endpoint.ts` error logs as `{errName, errCode}` plus SDK `onerror`; `defineTool` logs via the app logger (no reqId); sample the flood logs (about 4 lines per rejected request).
 
 **Data / scheduling**
-- D1 — Legacy `sortOrder` ties (migration `DEFAULT 0`, no backfill): run a one-time backfill per user and column.
-- D2 — An `update_task` priority change should append to the target column (last+1), like a drag.
-- D3 — The `pin_task` default (remaining time) path has no one-week cap, so a web-created task with `durationMs` > 1 week could pin a block longer than a week.
-- D4 — `delete_task` (like web `DELETE /tasks`) leaves the task's Google events behind. *(spec finding 8 / lost-edits ledger; inherited, not fixed)*
-- D5 — Purge used or expired OAuth auth codes, expired tokens, and old revoked grant rows. Add `grantId`/`userId` indexes.
+- D1 — Legacy `sortOrder` ties (migration `DEFAULT 0`, no backfill): run a one-time backfill per user and column. — **fixed in fix/misc-followups** (migration `20261217000000_task_sort_order_ties`, plus atomic default `sortOrder` on concurrent creates).
+- D2 — An `update_task` priority change should append to the target column (last+1), like a drag. — **fixed in fix/misc-followups** (ruling 2026-12-17, relayed by the coordinator: keep the place its sortOrder gives it; only a value already taken in the target column moves it to right after that task — enforced for every write in the task repository).
+- D3 — The `pin_task` default (remaining time) path has no one-week cap, so a web-created task with `durationMs` > 1 week could pin a block longer than a week. — **fixed in fix/mcp-followups** (capped at `MAX_DURATION_MINUTES`; the default also leaves out running/Started-ahead/pinned time, counted like assemble's `coversTaskTime`).
+- D4 — `delete_task` (like web `DELETE /tasks`) leaves the task's Google events behind. *(spec finding 8 / lost-edits ledger; inherited, not fixed)* — **already fixed on main** (8a4b611 → 2ac0d76: `deleteTask` → `owner-delete.ts` `deleteWithMirroredEvents`, failures recorded as `PendingGoogleDelete`); MCP failure/unmirrored tests added in fix/misc-followups.
+- D5 — Purge used or expired OAuth auth codes, expired tokens, and old revoked grant rows. Add `grantId`/`userId` indexes. — **purge fixed in fix/mcp-followups** (`purgeExpired`, at start + every 24 h); the token `grantId` indexes are still open (no schema change).
 - D6 — A `createGrant` 500 after redeem burns the code (the user reconnects). Document it or test it.
 - D7 — `complete_task` re-stamps `completedAt` on repeat; keep it if already completed.
 - D8 — `get_calendar` `unscheduled` is uncapped and outside the char budget. The always-one path can exceed the budget (no title max).
@@ -178,10 +178,12 @@ closed are left out. Only items tagged *(verified)* were re-checked in code for 
 - D10 — In manual-tracking mode, a begun un-Started row after unpin may be swept. Check the `unpin_block` description against that.
 - D11 — No refresh-retry grace: a lost token response looks like reuse and revokes the grant. *(spec: "no grace, revisit if it bites")*
 - D12 — The board logic is duplicated between web `boardDnd`/`priorityBucket` and the server port. Extract a shared package.
+- D13 — `unpin_block` records no "not here" marker (the planner's × does), but its description didn't say so. — **fixed in fix/mcp-followups** (description: the planner may pick the same time; behaviour kept, owner decision).
+- D14 — One HTTP 400 on the first `/mcp` POST of every claude.ai connect, cause unknown (no headers or bodies logged). — **logging added in fix/mcp-followups** (`mcp transport rejected request`); likely an unsupported `mcp-protocol-version` on a pre-initialize request, not confirmed, not guess-fixed.
 
 **UI**
-- U1 — Any Settings child calling `useSettingsQuery`/`useTimezone` loops on the first-time-setup 404 path. Fix with `retryOnMount:false` or similar. *(owner note, pre-existing)*
-- U2 — Connected apps lists every grant with `revokedAt: null`, so a grant whose refresh token expired (idle > 30 d) still looks connected. Show expired grants distinctly, or hide them. *(verified in `oauth-repository.ts`; added by the orchestrator, not in the ledger)*
+- U1 — Any Settings child calling `useSettingsQuery`/`useTimezone` loops on the first-time-setup 404 path. Fix with `retryOnMount:false` or similar. *(owner note, pre-existing)* — **fixed in fix/misc-followups** (`useSettingsQuery` resolves the 404 to `null`; Connected apps reads `useTimezone()` again).
+- U2 — Connected apps lists every grant with `revokedAt: null`, so a grant whose refresh token expired (idle > 30 d) still looks connected. Show expired grants distinctly, or hide them. *(verified in `oauth-repository.ts`; added by the orchestrator, not in the ledger)* — **fixed in fix/mcp-followups** (`expired: true`, "Expired — reconnect from Claude" + Remove).
 - U3 — A revoke 404 doesn't refetch the list, and a concurrent revoke's error can be lost (per-call mutate callbacks).
 - U4 — A long unbroken client name overflows the confirm span at 390 px (`min-w-0 break-words`).
 - U5 — Minor polish: the PILL is a copy of the HabitRow pill; `queryKeys.connectedApps` naming.

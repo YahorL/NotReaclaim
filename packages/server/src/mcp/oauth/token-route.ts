@@ -2,7 +2,8 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 import type { AppDeps } from '../../app.js';
 import type { McpConfig } from '../../config.js';
 import { ACCESS_TTL_MS, REFRESH_TTL_MS } from './constants.js';
-import { newSecret, sha256Hex, verifyPkce } from './crypto.js';
+import { newSecret, sha256Hex } from '../../crypto.js';
+import { verifyPkce } from './crypto.js';
 
 type TokenError = 'invalid_request' | 'invalid_grant' | 'unsupported_grant_type';
 

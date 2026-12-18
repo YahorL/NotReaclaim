@@ -181,7 +181,7 @@ type ChunkFields = Pick<TaskFormState, 'minChunkMs' | 'maxChunkMs'>;
 type ChunkDefaults = { defaultMinChunkMs: number; defaultMaxChunkMs: number };
 
 /** The chunk sizes a new task starts with: the user's settings defaults, else a built-in 30 / 120 min. */
-export function chunkSeed(settings?: ChunkDefaults): ChunkFields {
+export function chunkSeed(settings?: ChunkDefaults | null): ChunkFields {
   return {
     minChunkMs: settings?.defaultMinChunkMs ?? 30 * 60_000,
     maxChunkMs: settings?.defaultMaxChunkMs ?? 120 * 60_000,
@@ -201,7 +201,7 @@ export function reseedChunkFields<S extends ChunkFields>(form: S, prevSeed: Chun
   };
 }
 
-export function defaultNewTaskForm(now: number, zone: string, settings?: ChunkDefaults): NewTaskFormState {
+export function defaultNewTaskForm(now: number, zone: string, settings?: ChunkDefaults | null): NewTaskFormState {
   return {
     title: '',
     priority: 4,

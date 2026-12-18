@@ -12,7 +12,15 @@ const hexColorSchema = z.string().regex(/^#[0-9a-f]{6}$/i).nullable().optional()
 const startsBeforeEnds = (startsAt: string, endsAt: string) => Date.parse(startsAt) < Date.parse(endsAt);
 const START_BEFORE_END = { message: 'startsAt must be before endsAt' };
 
-export const authCallbackQuerySchema = z.object({ code: z.string().min(1), state: z.string().optional() });
+/**
+ * Google's redirect back to /auth/google/callback: a `code` on success, an `error` (e.g.
+ * `access_denied` when the user cancels) otherwise. Neither is required here; the route decides.
+ */
+export const authCallbackQuerySchema = z.object({
+  code: z.string().optional(),
+  state: z.string().optional(),
+  error: z.string().optional(),
+});
 export const consentQuerySchema = z.object({ invite: z.string().min(1).optional() });
 
 // Shared by the chunk-order refines below and the PATCH /tasks merged check in task-routes.

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useConnectedAppsQuery, useRevokeConnectedAppMutation } from '../../api/queries';
 import type { ConnectedApp } from '../../api/types';
 import { saveErrorText } from '../lib/saveError';
+import { useTimezone } from './useTimezone';
 import { CAPS_LABEL, DANGER_TEXT_BTN } from '../forms/controls';
 
 // The HabitRow confirm pill (36px glass pill; coarse pointers get the 44px target).
@@ -16,13 +17,14 @@ function formatDate(iso: string, zone: string): string {
 
 /**
  * Settings → Connected apps: the OAuth grants an MCP client (Claude) holds, each with an inline
- * confirm-then-Revoke. Revoking deletes the grant's tokens server-side, so it stops at once.
- *
- * `zone` (the resolved settings.timezone) comes from the Settings page rather than `useTimezone()`:
- * a second settings-query observer mounting while that query is in its first-time-setup 404 error
- * refetches it, which flips the page back to "Loading…", unmounts this section, and loops.
+ * confirm-then-Revoke. Revoking deletes the grant's tokens server-side, so it stops at once. A grant
+ * whose refresh token has expired (`expired`: idle past 30 days, kept until the server purges it)
+ * says to reconnect from Claude and has Remove instead: the same DELETE, at once, since nothing of it
+ * works any more.
+ * Dates render in settings.timezone (`useTimezone`).
  */
-export function ConnectedAppsSection({ zone }: { zone: string }) {
+export function ConnectedAppsSection() {
+  const zone = useTimezone();
   const appsQ = useConnectedAppsQuery();
   const revokeM = useRevokeConnectedAppMutation();
   // Keyed by grant id: two grants can share a client name.
@@ -61,12 +63,17 @@ export function ConnectedAppsSection({ zone }: { zone: string }) {
                     <span className="truncate text-[15px] font-medium">{app.clientName}</span>
                     <span className="truncate text-[13px] text-fg-2">{app.clientHost}</span>
                   </div>
-                  {!confirming && (
+                  {app.expired ? (
+                    <button type="button" disabled={pending} onClick={() => revoke(app)} className={`${DANGER_TEXT_BTN} shrink-0`}>
+                      Remove
+                    </button>
+                  ) : !confirming && (
                     <button type="button" onClick={() => { setFailed(null); setConfirmingId(app.id); }} className={`${DANGER_TEXT_BTN} shrink-0`}>
                       Revoke
                     </button>
                   )}
                 </div>
+                {app.expired && <p className="text-[13px] text-danger">Expired — reconnect from Claude</p>}
                 <div className="flex flex-wrap gap-x-3 text-[12px] text-fg-2">
                   <span>Connected {formatDate(app.createdAt, zone)}</span>
                   <span>Last used {app.lastUsedAt ? formatDate(app.lastUsedAt, zone) : 'never'}</span>

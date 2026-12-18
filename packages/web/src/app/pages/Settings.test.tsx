@@ -28,6 +28,17 @@ describe('Settings page', () => {
     expect((screen.getByTestId('day-0-toggle') as HTMLInputElement).checked).toBe(false);
   });
 
+  it('first-time setup (404): a section reading the settings query itself (Connected apps, via useTimezone) does not send the page back to "Loading…" in a loop', async () => {
+    const getSettings = vi.fn(() => Promise.reject(new ApiError(404, 'not_found', 'Settings not configured')));
+    const app = { id: 'g1', clientName: 'Claude', clientHost: 'claude.ai', createdAt: '2026-11-26T23:30:00.000Z', lastUsedAt: null };
+    renderWithProviders(<SettingsPage />, { api: fakeApiClient({ getSettings, listConnectedApps: async () => [app] } as never) });
+    expect(await screen.findByText('Connected Nov 26, 2026')).toBeInTheDocument(); // the browser zone (UTC in tests)
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.getByTestId('settings-form')).toBeInTheDocument();
+    expect(screen.queryByText(/loading settings/i)).not.toBeInTheDocument();
+    expect(getSettings.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
   it('prefills from existing settings and saves the converted input with a PATCH that leaves the buffers out', async () => {
     const patchSettings = vi.fn(async () => settings());
     const putSettings = vi.fn(async () => settings());
@@ -163,7 +174,7 @@ describe('Settings page', () => {
 
   it('dates Connected apps in settings.timezone, not the browser zone', async () => {
     // Tests run in UTC; 23:30 UTC on Nov 26 is already Nov 27 in Tokyo.
-    const app = { id: 'g1', clientName: 'Claude', clientHost: 'claude.ai', createdAt: '2026-11-26T23:30:00.000Z', lastUsedAt: null };
+    const app = { id: 'g1', clientName: 'Claude', clientHost: 'claude.ai', createdAt: '2026-11-26T23:30:00.000Z', lastUsedAt: null, expired: false };
     const api = fakeApiClient({ getSettings: async () => settings({ timezone: 'Asia/Tokyo' }), listConnectedApps: async () => [app] } as never);
     renderWithProviders(<SettingsPage />, { api });
     expect(await screen.findByText('Connected Nov 27, 2026')).toBeInTheDocument();

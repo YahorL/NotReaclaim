@@ -86,6 +86,14 @@ describe('TaskRepository', () => {
     expect(explicit.sortOrder).toBe(1.5);
   });
 
+  it('concurrent creates for one user never share a default sortOrder (parallel MCP create_task calls)', async () => {
+    const user = await users.create({ email: 'so-race@example.com' });
+    const created = await Promise.all(
+      Array.from({ length: 8 }, (_, i) => repo.create(user.id, taskInput({ title: `T${i}` }))),
+    );
+    expect(created.map((t) => t.sortOrder).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+
   it('lists by priority, then sortOrder, then dueBy', async () => {
     const user = await users.create({ email: 'so2@example.com' });
     await repo.create(user.id, taskInput({ title: 'second', priority: 2, sortOrder: 5 }));
@@ -201,5 +209,197 @@ describe('TaskRepository.listCompletedIdsBefore (the GET /tasks purge peek)', ()
     await make(user.id, 'pending-old', 'pending', new Date('2026-04-01T00:00:00.000Z'));
     await make(other.id, 'other-old', 'completed', new Date('2026-04-01T00:00:00.000Z'));
     expect(await repo.listCompletedIdsBefore(user.id, cutoff)).toEqual([old]);
+  });
+});
+
+/**
+ * No write leaves two of a user's tasks tied on sortOrder in the same board column (follow-up D2):
+ * a tie makes a board move into it impossible (the midpoint of two equal neighbours is their value).
+ * Columns: pending/scheduled tasks by priority bucket (≤1, 2, 3, ≥4) and Backlog; Completed and
+ * archived tasks are ordered by other means and are left alone. Equal values in DIFFERENT columns
+ * are allowed. A task changing column keeps the place its sortOrder gives it there; only when that
+ * value is taken in the new column does it move to right after the task(s) holding it.
+ */
+describe('TaskRepository: no sortOrder ties within a board column', () => {
+  // Created at a value free everywhere, then given its status and value in one update (a completed
+  // task's value is never adjusted, so seeding one that equals an active task's works).
+  let seq = 0;
+  const make = async (userId: string, title: string, priority: number, sortOrder: number, status?: 'backlog' | 'completed' | 'scheduled') => {
+    const t = await repo.create(userId, taskInput({ title, priority, sortOrder: 1e6 + seq++ }));
+    return repo.update(userId, t.id, { sortOrder, ...(status ? { status } : {}) });
+  };
+  const value = async (userId: string, id: string) => (await repo.findById(userId, id))!.sortOrder;
+  /** A column's titles as the board orders them (sortOrder, then due date). */
+  const column = async (userId: string, inColumn: (t: { priority: number; status: string }) => boolean) =>
+    (await repo.listByUser(userId)).filter(inColumn).sort((a, b) => a.sortOrder - b.sortOrder).map((t) => t.title);
+  const low = (t: { priority: number; status: string }) => t.priority >= 4 && (t.status === 'pending' || t.status === 'scheduled');
+
+  it('a priority change into a column where its value is taken lands right after that task, before the next value', async () => {
+    const user = await users.create({ email: 'd2-prio@example.com' });
+    await make(user.id, 'x', 4, 1);
+    await make(user.id, 'y', 4, 3);
+    const mover = await make(user.id, 'mover', 2, 1); // equal to x, but in another column: allowed
+    expect(await value(user.id, mover.id)).toBe(1);
+
+    await repo.update(user.id, mover.id, { priority: 4 });
+
+    expect(await value(user.id, mover.id)).toBe(2);
+    expect(await column(user.id, low)).toEqual(['x', 'mover', 'y']);
+  });
+
+  it('after the last task of the column it steps by 1, like a new task', async () => {
+    const user = await users.create({ email: 'd2-last@example.com' });
+    await make(user.id, 'x', 4, 5);
+    const mover = await make(user.id, 'mover', 1, 5);
+    await repo.update(user.id, mover.id, { priority: 5 }); // 5 is the Low column too
+    expect(await value(user.id, mover.id)).toBe(6);
+  });
+
+  it('a value free in the new column is kept: the task lands where its sortOrder puts it', async () => {
+    const user = await users.create({ email: 'd2-free@example.com' });
+    await make(user.id, 'x', 4, 1);
+    await make(user.id, 'y', 4, 3);
+    const mover = await make(user.id, 'mover', 2, 2.5);
+    await repo.update(user.id, mover.id, { priority: 4 });
+    expect(await value(user.id, mover.id)).toBe(2.5);
+    expect(await column(user.id, low)).toEqual(['x', 'mover', 'y']);
+  });
+
+  it('reopening a completed task, and moving one out of or into Backlog, resolve a clash the same way', async () => {
+    const user = await users.create({ email: 'd2-status@example.com' });
+    await make(user.id, 'x', 4, 1);
+    await make(user.id, 'b', 4, 7, 'backlog');
+    const done = await make(user.id, 'done', 4, 1, 'completed'); // completed: no column, the clash is allowed
+    expect(await value(user.id, done.id)).toBe(1);
+    await repo.update(user.id, done.id, { status: 'pending', completedAt: null });
+    expect(await value(user.id, done.id)).toBe(2);
+
+    const parked = await make(user.id, 'parked', 4, 7);
+    await repo.update(user.id, parked.id, { status: 'backlog' });
+    expect(await value(user.id, parked.id)).toBe(8);
+
+    const back = await make(user.id, 'back', 3, 1, 'backlog'); // equal to x, but in Backlog
+    await repo.update(user.id, back.id, { status: 'pending', priority: 4 });
+    expect(await column(user.id, low)).toEqual(['x', 'back', 'done']);
+    const values = (await repo.listByUser(user.id)).filter(low).map((t) => t.sortOrder);
+    expect(new Set(values).size).toBe(values.length);
+  });
+
+  it('a board drag whose sortOrder is already taken in its column (a stale view) lands right after that task', async () => {
+    const user = await users.create({ email: 'd2-drag@example.com' });
+    await make(user.id, 'x', 4, 1);
+    await make(user.id, 'y', 4, 2);
+    const mover = await make(user.id, 'mover', 4, 3);
+    await repo.update(user.id, mover.id, { sortOrder: 1 });
+    expect(await value(user.id, mover.id)).toBe(1.5);
+    expect(await column(user.id, low)).toEqual(['x', 'mover', 'y']);
+  });
+
+  it('a task keeping its own value is not a clash; nor is an equal value in another column, or among completed tasks', async () => {
+    const user = await users.create({ email: 'd2-self@example.com' });
+    const t = await make(user.id, 't', 4, 4);
+    await make(user.id, 'other-col', 2, 9);
+    await make(user.id, 'done-a', 4, 11, 'completed');
+    await repo.update(user.id, t.id, { sortOrder: 4, priority: 5 });
+    expect(await value(user.id, t.id)).toBe(4);
+    await repo.update(user.id, t.id, { sortOrder: 9 });
+    expect(await value(user.id, t.id)).toBe(9);
+    const doneB = await make(user.id, 'done-b', 4, 12, 'completed');
+    await repo.update(user.id, doneB.id, { sortOrder: 11 });
+    expect(await value(user.id, doneB.id)).toBe(11);
+  });
+
+  it('an explicit sortOrder on create that is taken in the column lands right after that task', async () => {
+    const user = await users.create({ email: 'd2-create@example.com' });
+    await make(user.id, 'x', 4, 1);
+    await make(user.id, 'y', 4, 2);
+    const t = await repo.create(user.id, taskInput({ title: 't', priority: 4, sortOrder: 1 }));
+    expect(t.sortOrder).toBe(1.5);
+  });
+
+  it('with no number left between the taken value and the next one, the rest of the column moves up by 1', async () => {
+    const user = await users.create({ email: 'd2-exhausted@example.com' });
+    // No value Prisma can store lies between 1 and this (it writes Float parameters with ~16
+    // significant digits; 1 + Number.EPSILON would be stored as 1).
+    const next = 1.00000000000001;
+    await make(user.id, 'x', 4, 1);
+    await make(user.id, 'y', 4, next);
+    await make(user.id, 'z', 4, 2);
+    await make(user.id, 'elsewhere', 2, next); // another column: untouched
+    const mover = await make(user.id, 'mover', 3, 1);
+
+    await repo.update(user.id, mover.id, { priority: 4 });
+
+    expect(await column(user.id, low)).toEqual(['x', 'mover', 'y', 'z']);
+    const values = (await repo.listByUser(user.id)).filter(low).map((t) => t.sortOrder);
+    expect(new Set(values).size).toBe(values.length);
+    const all = Object.fromEntries((await repo.listByUser(user.id)).map((t) => [t.title, t.sortOrder]));
+    expect(all).toMatchObject({ x: 1, mover: 1.5, z: 3, elsewhere: next });
+    expect(all.y).toBeGreaterThan(2);
+    expect(all.y).toBeLessThan(3);
+  });
+
+  it('a taken negative value stays below 0: 0 bounds the next value, so the task never ties habits at 0', async () => {
+    const user = await users.create({ email: 'd2-neg@example.com' });
+    await make(user.id, 'x', 4, -1); // the Low column's only task
+    const mover = await make(user.id, 'mover', 2, -1);
+    await repo.update(user.id, mover.id, { priority: 4 });
+    expect(await value(user.id, mover.id)).toBe(-0.5);
+    expect(await column(user.id, low)).toEqual(['x', 'mover']);
+
+    // The column's next value is above 0: 0 is still the bound.
+    const other = await users.create({ email: 'd2-neg-next@example.com' });
+    await make(other.id, 'x', 4, -1);
+    await make(other.id, 'y', 4, 3);
+    const m2 = await make(other.id, 'mover', 2, -1);
+    await repo.update(other.id, m2.id, { priority: 4 });
+    expect(await value(other.id, m2.id)).toBe(-0.5);
+    expect(await column(other.id, low)).toEqual(['x', 'mover', 'y']);
+  });
+
+  it('with no number left between a taken negative value and the next one, the values at and below it move down, never across 0', async () => {
+    const user = await users.create({ email: 'd2-neg-exhausted@example.com' });
+    // No storable value lies between these two (see the exhausted test above).
+    const wanted = -1.00000000000001;
+    await make(user.id, 'w', 4, -3);
+    await make(user.id, 'x', 4, wanted);
+    await make(user.id, 'y', 4, -1);
+    await make(user.id, 'z', 4, -0.5);
+    await make(user.id, 'elsewhere', 2, -3); // another column: untouched
+    const mover = await make(user.id, 'mover', 3, wanted);
+
+    await repo.update(user.id, mover.id, { priority: 4 });
+
+    expect(await column(user.id, low)).toEqual(['w', 'x', 'mover', 'y', 'z']);
+    const values = (await repo.listByUser(user.id)).filter(low).map((t) => t.sortOrder);
+    expect(new Set(values).size).toBe(values.length);
+    expect(Math.max(...values)).toBeLessThan(0);
+    const all = Object.fromEntries((await repo.listByUser(user.id)).map((t) => [t.title, t.sortOrder]));
+    expect(all).toMatchObject({ y: -1, z: -0.5, elsewhere: -3, w: -4 });
+  });
+
+  it('concurrent moves onto the same taken value still end up distinct', async () => {
+    const user = await users.create({ email: 'd2-race@example.com' });
+    await make(user.id, 'x', 4, 1);
+    // All at 1, each where that is allowed: other columns, and completed tasks (no column).
+    const movers = [
+      await make(user.id, 'crit', 1, 1), await make(user.id, 'high', 2, 1), await make(user.id, 'med', 3, 1),
+      await make(user.id, 'parked', 4, 1, 'backlog'),
+      await make(user.id, 'done-1', 4, 1, 'completed'), await make(user.id, 'done-2', 4, 1, 'completed'),
+      await make(user.id, 'done-3', 4, 1, 'completed'),
+    ];
+    await Promise.all(movers.map((m) => repo.update(user.id, m.id, { priority: 4, status: 'pending' })));
+    const values = (await repo.listByUser(user.id)).filter(low).map((t) => t.sortOrder);
+    expect(values).toHaveLength(8);
+    expect(new Set(values).size).toBe(8);
+  });
+
+  it('an update of another user\'s task is still NotFound, and a field-only update never touches sortOrder', async () => {
+    const a = await users.create({ email: 'd2-own-a@example.com' });
+    const b = await users.create({ email: 'd2-own-b@example.com' });
+    const t = await make(a.id, 't', 4, 1);
+    await expect(repo.update(b.id, t.id, { priority: 2 })).rejects.toBeInstanceOf(NotFoundError);
+    await expect(repo.update(a.id, 'missing', { priority: 2 })).rejects.toBeInstanceOf(NotFoundError);
+    expect((await repo.update(a.id, t.id, { title: 'renamed' })).sortOrder).toBe(1);
   });
 });

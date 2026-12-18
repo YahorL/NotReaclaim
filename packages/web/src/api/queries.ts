@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { useMutation, useMutationState, useQuery, useQueryClient, type Mutation, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { useApi } from './ApiProvider';
 import { ApiError, type ApiClient } from './client';
-import type { CreateTaskInput, UpdateTaskInput, CreateHabitInput, UpdateHabitInput, SettingsInput, UpdateScheduledBlockInput, CreateCategoryInput, UpdateCategoryInput, CreateSubtaskInput, UpdateSubtaskInput, CreateCalendarEventInput, UpdateCalendarEventInput, CreateScheduledBlockInput, ScheduledBlock, SkippedSlot } from './types';
+import type { CreateTaskInput, UpdateTaskInput, CreateHabitInput, UpdateHabitInput, SettingsInput, UpdateScheduledBlockInput, CreateCategoryInput, UpdateCategoryInput, CreateSubtaskInput, UpdateSubtaskInput, CreateCalendarEventInput, UpdateCalendarEventInput, CreateScheduledBlockInput, ScheduledBlock, Settings, SkippedSlot } from './types';
 
 export const queryKeys = {
   scheduleRoot: ['schedule'] as const,
@@ -537,9 +537,27 @@ export function useDeleteHabitMutation() {
   return useApiMutation((api, id: string) => api.deleteHabit(id), HABIT_ROOTS);
 }
 
+/**
+ * The user's settings, or `null` when there is no settings row yet (first-time setup: GET answers
+ * 404). Resolving that 404 to a value rather than an error matters: a data-less errored query is
+ * refetched by every observer that mounts (retryOnMount) and by any invalidation, and each refetch
+ * puts it back to pending — the Settings page showed "Loading…", unmounted its sections, and a
+ * section reading this query re-mounted into the same refetch, in a loop. Saves with no row yet
+ * must PUT (PATCH is 404 too): see useSaveSettingsMutation / useSaveBuffersMutation.
+ */
 export function useSettingsQuery() {
   const api = useApi();
-  return useQuery({ queryKey: queryKeys.settings(), queryFn: () => api.getSettings() });
+  return useQuery({
+    queryKey: queryKeys.settings(),
+    queryFn: async (): Promise<Settings | null> => {
+      try {
+        return await api.getSettings();
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) return null;
+        throw err;
+      }
+    },
+  });
 }
 
 const SETTINGS_ROOTS = [queryKeys.settingsRoot, queryKeys.scheduleRoot] as const;
@@ -547,8 +565,8 @@ const SETTINGS_ROOTS = [queryKeys.settingsRoot, queryKeys.scheduleRoot] as const
 /**
  * The Settings page's save: a PATCH of the fields that page owns, i.e. everything but the two
  * buffers (the Buffers page's), so it cannot revert a buffer change saved there meanwhile nor fail
- * on a stored buffer it does not show. `configured` false = no settings row yet (GET was 404, and
- * PATCH would be too): the whole input is PUT instead, its buffers being the form's defaults.
+ * on a stored buffer it does not show. `configured` false = no settings row yet (the settings query
+ * is `null`; PATCH would be 404): the whole input is PUT instead, its buffers being the form's defaults.
  */
 export function useSaveSettingsMutation(configured: boolean) {
   return useApiMutation((api, input: SettingsInput) => {

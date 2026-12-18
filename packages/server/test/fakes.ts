@@ -1,4 +1,4 @@
-import { NotFoundError, ConflictError, isDueForRetry } from '@notreclaim/db';
+import { NotFoundError, ConflictError, isDueForRetry, EXPIRED_GRANT_RETENTION_MS } from '@notreclaim/db';
 import type {
   Settings, Task, TaskWithSubtasks, Habit, ScheduledBlock, CalendarEvent, User, Category, Subtask, TaskStatus,
   CreateTaskInput, UpdateTaskInput, CreateHabitInput, UpdateHabitInput, UpsertSettingsInput,
@@ -356,7 +356,8 @@ export function fakeInviteRepo(opts: { valid?: Set<string> } = {}) {
  * refresh token reports `reused` even when it is also expired, revoked or for the wrong client;
  * an expired one (`expiresAt <= now`) is `invalid` and not consumed; `createGrant` and a rotation
  * are all-or-nothing on a duplicate token hash; revoking deletes the grant's tokens and keeps the
- * first `revokedAt`. Rows are handed out as copies, like Prisma. The arrays are exposed for
+ * first `revokedAt`; `listActiveGrants` flags `expired` and `purgeExpired` deletes as the Prisma one does
+ * (oauth-repository.ts). Rows are handed out as copies, like Prisma. The arrays are exposed for
  * assertions only. `createdAt` comes from `now`; ties list the later insert first.
  */
 export function fakeOAuthRepo(opts: { now?: () => number } = {}) {
@@ -382,6 +383,9 @@ export function fakeOAuthRepo(opts: { now?: () => number } = {}) {
       for (let i = list.length - 1; i >= 0; i--) if (list[i]!.grantId === grantId) list.splice(i, 1);
     }
   };
+  /** An unused refresh token of the grant that expires after `at`. */
+  const hasValidRefresh = (grantId: string, at: Date) =>
+    refreshTokens.some((t) => t.grantId === grantId && t.usedAt === null && t.expiresAt > at);
   const revoke = (grant: OAuthGrant | undefined, now: Date): boolean => {
     if (!grant || grant.revokedAt) return false;
     grant.revokedAt = now;
@@ -441,12 +445,32 @@ export function fakeOAuthRepo(opts: { now?: () => number } = {}) {
       const grant = grants.find((g) => g.id === grantId);
       if (grant) grant.lastUsedAt = now;
     },
-    async listActiveGrants(userId) {
+    async listActiveGrants(userId, now) {
       return grants
         .map((g, index) => ({ g, index }))
         .filter(({ g }) => g.userId === userId && g.revokedAt === null)
         .sort((a, b) => b.g.createdAt.getTime() - a.g.createdAt.getTime() || b.index - a.index)
-        .map(({ g }) => ({ ...g }));
+        .map(({ g }) => ({ ...g, expired: !hasValidRefresh(g.id, now) }));
+    },
+    async purgeExpired(now, retentionMs = EXPIRED_GRANT_RETENTION_MS) {
+      const cutoff = new Date(now.getTime() - retentionMs);
+      const purged = grants.filter((g) => g.revokedAt !== null || (g.createdAt <= cutoff && !hasValidRefresh(g.id, cutoff)));
+      for (const g of purged) {
+        grants.splice(grants.indexOf(g), 1);
+        deleteTokens(g.id); // cascade
+        for (const c of authCodes) if (c.grantId === g.id) c.grantId = null; // SetNull
+      }
+      const remove = <T>(list: T[], gone: (row: T) => boolean) => {
+        let count = 0;
+        for (let i = list.length - 1; i >= 0; i--) if (gone(list[i]!)) { list.splice(i, 1); count++; }
+        return count;
+      };
+      return {
+        grants: purged.length,
+        authCodes: remove(authCodes, (c) => c.expiresAt <= now),
+        accessTokens: remove(accessTokens, (t) => t.expiresAt <= now),
+        refreshTokens: remove(refreshTokens, (t) => t.usedAt !== null && t.expiresAt <= now),
+      };
     },
     async revokeGrantForUser(userId, grantId, now) {
       return revoke(grants.find((g) => g.id === grantId && g.userId === userId), now);
@@ -558,6 +582,8 @@ export interface TestAppOptions {
   /** Full override of the injected replan (e.g. a real makeReplan over fakes); bypasses reconcileCalls. */
   replan?: AppDeps['replan'];
   webClientUrl?: string;
+  /** GOOGLE_REDIRECT_URI; defaults to http://localhost:3000/auth/google/callback. */
+  googleRedirectUri?: string;
   accessToken?: string;
   /** Full override of the token lookup — lets a test assert it was never even attempted. */
   getAccessToken?: AppDeps['google']['tokens']['getAccessToken'];
@@ -643,7 +669,8 @@ export function buildTestApp(opts: TestAppOptions = {}) {
     repos: { settings, tasks, habits, scheduledBlocks, calendarEvents, categories, subtasks, users, invites, oauth, pendingGoogleDeletes: pendingDeletes, notHere },
     google: {
       client: {
-        getConsentUrl: () => 'https://consent.example/auth',
+        getConsentUrl: (redirectUri, state) =>
+          `https://consent.example/auth?redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(state ?? '')}`,
         insertEvent: opts.insertEvent ?? (async () => { throw new Error('not connected'); }),
         deleteEvent: opts.deleteEvent ?? (async () => { throw new Error('not connected'); }),
         patchEvent: opts.patchEvent ?? (async () => { throw new Error('not connected'); }),
@@ -676,7 +703,7 @@ export function buildTestApp(opts: TestAppOptions = {}) {
     events,
     onTimezoneFallback: opts.onTimezoneFallback,
     googleReachability: opts.googleReachability,
-    config: { jwtSecret: 'test-secret', googleRedirectUri: 'http://localhost:3000/auth/google/callback', webClientUrl: opts.webClientUrl, registrationMode: opts.registrationMode ?? 'open' },
+    config: { jwtSecret: 'test-secret', googleRedirectUri: opts.googleRedirectUri ?? 'http://localhost:3000/auth/google/callback', webClientUrl: opts.webClientUrl, registrationMode: opts.registrationMode ?? 'open' },
     now,
     mcp,
   };
@@ -701,4 +728,47 @@ export function toolContext(built: ReturnType<typeof buildTestApp>, userId = 'u1
 export async function tokenFor(app: Awaited<ReturnType<typeof buildTestApp>>['app'], userId = 'u1'): Promise<string> {
   await app.ready();
   return app.jwt.sign({ sub: userId });
+}
+
+/** The web Google sign-in's nonce cookie over http (the test app's redirect URI is http). */
+export const GOOGLE_STATE_COOKIE = 'nr_google_oauth';
+
+export interface GoogleFlow {
+  /** The `state` Google would send back. */
+  state: string;
+  /** The nonce cookie's value, as the browser holds it. */
+  nonce: string;
+  /** A `cookie` header carrying the nonce. */
+  cookie: { cookie: string };
+}
+
+/**
+ * Start the web Google sign-in as the browser does (`GET /auth/google`, or `/auth/google/link`
+ * with a session `token`) and keep what it hands back: the state inside the consent URL and the
+ * nonce cookie.
+ */
+export async function startGoogleFlow(
+  app: Awaited<ReturnType<typeof buildTestApp>>['app'],
+  opts: { token?: string; invite?: string } = {},
+): Promise<GoogleFlow> {
+  const url = opts.token ? '/auth/google/link' : `/auth/google${opts.invite ? `?invite=${encodeURIComponent(opts.invite)}` : ''}`;
+  const res = await app.inject({ method: 'GET', url, headers: opts.token ? { authorization: `Bearer ${opts.token}` } : {} });
+  if (res.statusCode !== 200) throw new Error(`startGoogleFlow: ${url} answered ${res.statusCode}`);
+  const state = new URL(res.json().url as string).searchParams.get('state');
+  const nonce = res.cookies.find((c) => c.name === GOOGLE_STATE_COOKIE)?.value;
+  if (!state || !nonce) throw new Error('startGoogleFlow: no state or no nonce cookie');
+  return { state, nonce, cookie: { cookie: `${GOOGLE_STATE_COOKIE}=${nonce}` } };
+}
+
+/** Google's redirect back to `/auth/google/callback` for `flow` (its state and its cookie). */
+export function googleCallback(
+  app: Awaited<ReturnType<typeof buildTestApp>>['app'],
+  flow: GoogleFlow,
+  code = 'abc',
+) {
+  return app.inject({
+    method: 'GET',
+    url: `/auth/google/callback?${new URLSearchParams({ code, state: flow.state }).toString()}`,
+    headers: flow.cookie,
+  });
 }

@@ -1,16 +1,19 @@
 import { useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { useApi } from '../api/ApiProvider';
 import { useAuth } from './AuthContext';
 import { ApiError } from '../api/client';
 import { AuthCard, AuthField, AUTH_LINK } from './AuthCard';
+import { googleSignInErrorMessage } from './googleErrors';
+
 
 export function SignIn() {
   const api = useApi();
   const { setAuth } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [searchParams] = useSearchParams();
+  const [error, setError] = useState<string | null>(() => googleSignInErrorMessage(searchParams.get('error')));
   const [busy, setBusy] = useState(false);
 
   const onPasswordSignIn = async (e: React.FormEvent) => {

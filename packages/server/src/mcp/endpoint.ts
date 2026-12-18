@@ -1,3 +1,4 @@
+import type { ServerResponse } from 'node:http';
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { McpConfig } from '../config.js';
@@ -14,6 +15,71 @@ const BEARER_FAILURE_WINDOW_MS = 60_000;
 /** A JSON-RPC error with no request id, for failures outside any one message. */
 function jsonRpcError(code: number, message: string) {
   return { jsonrpc: '2.0', error: { code, message }, id: null };
+}
+
+/** At most this much of an error response body is kept to read its JSON-RPC error for the log. */
+const ERROR_BODY_CAP = 4096;
+/** Client-controlled values are cut to this length in the log. */
+const LOG_VALUE_CAP = 200;
+/** At most this many JSON-RPC methods of a batch are logged. */
+const LOG_METHODS_CAP = 10;
+
+const cut = (value: string, cap = LOG_VALUE_CAP) => (value.length > cap ? `${value.slice(0, cap)}…` : value);
+const headerValue = (value: string | string[] | undefined) =>
+  value === undefined ? undefined : cut(Array.isArray(value) ? value.join(', ') : value);
+
+/**
+ * The request headers that decide how the SDK transport answers, for a rejection's log line: never
+ * the Authorization header, and only whether an `mcp-session-id` was sent (not its value).
+ */
+function requestShape(request: FastifyRequest) {
+  return {
+    protocolVersion: headerValue(request.headers['mcp-protocol-version']),
+    accept: headerValue(request.headers.accept),
+    contentType: headerValue(request.headers['content-type']),
+    sessionIdSent: request.headers['mcp-session-id'] !== undefined,
+  };
+}
+
+/** The JSON-RPC method names in a parsed body (one message or a batch): never params or arguments. */
+function methodsOf(body: unknown): string[] {
+  const messages = Array.isArray(body) ? body : [body];
+  return messages.slice(0, LOG_METHODS_CAP).flatMap((m) =>
+    m !== null && typeof m === 'object' && typeof (m as { method?: unknown }).method === 'string'
+      ? [cut((m as { method: string }).method, 64)]
+      : []);
+}
+
+/**
+ * Keeps the first ERROR_BODY_CAP bytes the SDK writes to `res` while its status is 4xx/5xx (an
+ * error response is one small JSON-RPC error), and returns a reader of its `error.code` and
+ * `error.message` — never `error.data`. A 2xx body is never kept.
+ */
+function captureErrorBody(res: ServerResponse): () => { code?: unknown; message?: string } | undefined {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  const keep = (chunk: unknown) => {
+    if (res.statusCode < 400 || size >= ERROR_BODY_CAP) return;
+    if (typeof chunk !== 'string' && !(chunk instanceof Uint8Array)) return;
+    const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    const part = bytes.subarray(0, ERROR_BODY_CAP - size);
+    chunks.push(Buffer.from(part));
+    size += part.length;
+  };
+  const write = res.write.bind(res) as (...args: unknown[]) => boolean;
+  const end = res.end.bind(res) as (...args: unknown[]) => ServerResponse;
+  res.write = ((...args: unknown[]) => { keep(args[0]); return write(...args); }) as typeof res.write;
+  res.end = ((...args: unknown[]) => { keep(args[0]); return end(...args); }) as typeof res.end;
+  return () => {
+    if (chunks.length === 0) return undefined;
+    try {
+      const error = (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { error?: { code?: unknown; message?: unknown } }).error;
+      if (!error) return undefined;
+      return { code: error.code, ...(typeof error.message === 'string' ? { message: cut(error.message, 500) } : {}) };
+    } catch {
+      return undefined; // cut off or not JSON: the status and the request shape still say a lot
+    }
+  };
 }
 
 /**
@@ -37,7 +103,7 @@ export function registerMcpEndpoint(scope: FastifyInstance, ctx: ServiceContext,
   function errorHandler(error: FastifyError, request: FastifyRequest, reply: FastifyReply) {
     const status = error.statusCode ?? 500;
     if (status >= 400 && status < 500) {
-      request.log.info({ errName: error.name, errCode: error.code }, 'mcp request rejected');
+      request.log.info({ errName: error.name, errCode: error.code, ...requestShape(request) }, 'mcp request rejected');
       return reply.code(status).send(status === 400 ? jsonRpcError(-32700, 'Parse error') : jsonRpcError(-32600, 'Invalid Request'));
     }
     request.log.error({ errName: error.name, errCode: error.code }, 'mcp request failed');
@@ -56,6 +122,18 @@ export function registerMcpEndpoint(scope: FastifyInstance, ctx: ServiceContext,
       server.close().catch((err) => request.log.warn(err));
     });
     await server.connect(transport);
+    // A 4xx/5xx the SDK transport answers (unsupported protocol version, Accept or Content-Type,
+    // an invalid JSON-RPC message, ...) is logged once the response is sent, with the JSON-RPC
+    // error it sent, the request headers that decide it and the method names — never the
+    // Authorization header, the session id's value or any params (tool arguments).
+    const sentError = captureErrorBody(reply.raw);
+    reply.raw.once('finish', () => {
+      const status = reply.raw.statusCode;
+      if (status < 400) return;
+      const fields = { status, rpcError: sentError(), ...requestShape(request), methods: methodsOf(request.body) };
+      if (status >= 500) request.log.warn(fields, 'mcp transport failed request');
+      else request.log.info(fields, 'mcp transport rejected request');
+    });
     // From here the SDK writes the response; Fastify must not.
     reply.hijack();
     try {

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Task } from '@notreclaim/db';
 import { BadRequestError } from '../../src/errors.js';
-import { boardColumns, boardPosition, planBoardMove, sortBucket, taskMovePatch } from '../../src/mcp/board.js';
+import { boardColumns, boardPosition, insertionSortOrder, planBoardMove, sortBucket, taskMovePatch } from '../../src/mcp/board.js';
 
 const task = (over: Partial<Task> = {}): Task => ({
   id: 't1', userId: 'u1', title: 'T', priority: 2, sortOrder: 0, durationMs: 1,
@@ -134,5 +134,19 @@ describe('boardColumns / boardPosition', () => {
 
   it('sortBucket orders by sortOrder, then due date with undated last', () => {
     expect(sortBucket(tasks.filter((t) => t.priority === 3)).map((t) => t.id)).toEqual(['m-first', 'm-early', 'm-late', 'm-undated']);
+  });
+});
+
+describe('insertionSortOrder (move_task_on_board)', () => {
+  it('never returns a value already in a column without ties: every slot lands strictly between its neighbours', () => {
+    // The task repository keeps a column free of ties (D2), so a move's value cannot create one; a
+    // value that clashes anyway (a concurrent write) lands right after the clash in the repository.
+    const column = [{ sortOrder: -3 }, { sortOrder: 0 }, { sortOrder: 0.5 }, { sortOrder: 0.75 }, { sortOrder: 9 }];
+    for (let i = 0; i <= column.length; i++) {
+      const v = insertionSortOrder(column, i);
+      expect(column.map((t) => t.sortOrder)).not.toContain(v);
+      if (i > 0) expect(v).toBeGreaterThan(column[i - 1]!.sortOrder);
+      if (i < column.length) expect(v).toBeLessThan(column[i]!.sortOrder);
+    }
   });
 });
