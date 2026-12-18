@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createCalendarEventSchema, rangeQuerySchema } from '../src/schemas.js';
+import { createCalendarEventSchema, rangeQuerySchema, registerSchema, setPasswordSchema } from '../src/schemas.js';
 
 // What zod 3's z.string().datetime() accepted, which the API keeps accepting on zod 4.
 describe('datetime fields', () => {
@@ -24,5 +24,18 @@ describe('datetime fields', () => {
       ['startsAt', 'Invalid ISO datetime'],
       ['', 'startsAt must be before endsAt'],
     ]);
+  });
+});
+
+// zod 3 counted a password's length in UTF-16 code units, as the form's minLength and the admin CLI do.
+describe('password length', () => {
+  it('counts UTF-16 code units: five emoji are ten, four emoji and a letter nine', () => {
+    expect(setPasswordSchema.safeParse({ password: '😀'.repeat(5) }).success).toBe(true);
+    expect(registerSchema.safeParse({ email: 'a@example.com', password: '😀'.repeat(5) }).success).toBe(true);
+    const short = setPasswordSchema.safeParse({ password: `${'😀'.repeat(4)}a` });
+    expect(short.success).toBe(false);
+    expect(short.error!.issues.map((i) => [i.path.join('.'), i.message])).toEqual([['password', 'Too small: expected string to have >=10 characters']]);
+    expect(setPasswordSchema.safeParse({ password: '0123456789' }).success).toBe(true);
+    expect(setPasswordSchema.safeParse({ password: '012345678' }).success).toBe(false);
   });
 });

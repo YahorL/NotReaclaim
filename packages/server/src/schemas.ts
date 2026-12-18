@@ -205,14 +205,26 @@ export const updateScheduledBlockSchema = z
 /** Minimum password length, everywhere a password is set: register, set-password and the admin CLI. */
 export const MIN_PASSWORD_LENGTH = 10;
 
+/**
+ * At least MIN_PASSWORD_LENGTH UTF-16 code units, as zod 3's `.min()` counted and as the browser's
+ * `minLength` and the admin CLI still count. zod 4.5+'s `.min()` counts code points, which would
+ * refuse e.g. five emoji that the sign-up form lets through. Reports zod's own too_small issue
+ * with no message of its own, so the wording is zod's (or a wording policy's, see errors.ts).
+ */
+const passwordSchema = z.string().check((ctx) => {
+  if (ctx.value.length < MIN_PASSWORD_LENGTH) {
+    ctx.issues.push({ code: 'too_small', origin: 'string', minimum: MIN_PASSWORD_LENGTH, inclusive: true, input: ctx.value, continue: true });
+  }
+});
+
 export const registerSchema = z.object({
   email: z.email(),
-  password: z.string().min(MIN_PASSWORD_LENGTH),
+  password: passwordSchema,
   inviteCode: z.string().min(1).optional(),
 });
 export const loginSchema = z.object({
   email: z.email(),
   password: z.string().min(1),
 });
-export const setPasswordSchema = z.object({ password: z.string().min(MIN_PASSWORD_LENGTH) });
+export const setPasswordSchema = z.object({ password: passwordSchema });
 export const changeEmailSchema = z.object({ email: z.email() });
