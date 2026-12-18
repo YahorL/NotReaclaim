@@ -1,9 +1,11 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { useApi } from '../../api/ApiProvider';
 import { saveErrorText } from '../lib/saveError';
 import { useGoogleStatusQuery } from '../../api/queries';
 import { GOOGLE_LINK_FAILED, startGoogleLink } from '../lib/googleLink';
 import { CAPS_LABEL, INPUT } from '../forms/controls';
+import { googleLinkErrorMessage } from '../../auth/googleErrors';
 
 export function AccountSection() {
   const api = useApi();
@@ -12,6 +14,12 @@ export function AccountSection() {
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [linkFailed, setLinkFailed] = useState(false);
+  // A link Google or the callback refused comes back here as ?googleError= (AuthCallback).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const callbackError = googleLinkErrorMessage(searchParams.get('googleError'));
+  const dismissCallbackError = () => {
+    setSearchParams((prev) => { const next = new URLSearchParams(prev); next.delete('googleError'); return next; }, { replace: true });
+  };
 
   const savePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -46,6 +54,14 @@ export function AccountSection() {
       </form>
 
       <div className="border-t border-line pt-4">
+        {callbackError && (
+          <div data-testid="google-callback-error" role="alert" className="mb-3 flex flex-wrap items-center gap-3">
+            <span className="text-[13px] text-danger">{callbackError}</span>
+            <button type="button" onClick={dismissCallbackError} className="rounded-pill px-2 py-1 text-[13px] font-medium text-accent-fg hover:underline">
+              Dismiss
+            </button>
+          </div>
+        )}
         {broken ? (
           <div data-testid="google-broken" className="flex flex-wrap items-center gap-3">
             <span className="text-[13px] font-medium text-danger">⚠ Google Calendar connection broken — sync is stopped.</span>

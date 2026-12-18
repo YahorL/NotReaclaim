@@ -65,4 +65,29 @@ describe('AccountSection', () => {
     fireEvent.click(await screen.findByRole('button', { name: /connect google/i }));
     expect(await screen.findByTestId('google-link-error')).toHaveTextContent(/could not start/i);
   });
+
+  describe('a Google link refused at the callback (/settings?googleError=… from AuthCallback)', () => {
+    it.each([
+      ['access_denied', /cancelled/i],
+      ['invalid_state', /expired or was started in another tab/i],
+      ['google_error', /couldn't complete/i],
+      ['something_new', /didn't complete/i],
+    ])('shows %s as a dismissible alert in the Google area', async (code, text) => {
+      renderWithProviders(<AccountSection />, {
+        api: fakeApiClient({ getGoogleStatus: disconnected }),
+        initialEntries: [`/settings?googleError=${code}`],
+      });
+      const alert = await screen.findByTestId('google-callback-error');
+      expect(alert).toHaveAttribute('role', 'alert');
+      expect(alert).toHaveTextContent(text);
+      fireEvent.click(screen.getByRole('button', { name: /dismiss/i }));
+      await waitFor(() => expect(screen.queryByTestId('google-callback-error')).toBeNull());
+    });
+
+    it('shows no notice without a code', async () => {
+      renderWithProviders(<AccountSection />, { api: fakeApiClient({ getGoogleStatus: disconnected }), initialEntries: ['/settings'] });
+      await screen.findByRole('button', { name: /connect google/i });
+      expect(screen.queryByTestId('google-callback-error')).toBeNull();
+    });
+  });
 });
