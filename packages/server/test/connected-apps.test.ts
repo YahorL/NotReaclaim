@@ -36,13 +36,33 @@ describe('Settings → Connected apps', () => {
     expect(res.json()).toEqual([
       {
         id: staticGrant.grantId, clientName: 'Custom client', clientHost: 'local-inspector',
-        createdAt: '2026-01-05T00:00:00.000Z', lastUsedAt: null,
+        createdAt: '2026-01-05T00:00:00.000Z', lastUsedAt: null, expired: false,
       },
       {
         id: kept.grantId, clientName: 'Claude', clientHost: 'claude.ai',
-        createdAt: '2026-01-05T00:00:00.000Z', lastUsedAt: '2026-01-06T09:30:00.000Z',
+        createdAt: '2026-01-05T00:00:00.000Z', lastUsedAt: '2026-01-06T09:30:00.000Z', expired: false,
       },
     ]);
+  });
+
+  it('a grant whose refresh token has expired is still listed, flagged expired, and DELETE removes it', async () => {
+    const built = buildOAuthTestApp();
+    const live = await issueTokens(built);
+    const lapsed = await issueTokens(built, { clientId: OTHER_CLIENT });
+    // Idle past its refresh token's 30 days (not purged yet): no valid refresh token left.
+    for (const t of built.oauth.refreshTokens) if (t.grantId === lapsed.grantId) t.expiresAt = new Date(built.deps.now());
+
+    const res = await built.app.inject({ method: 'GET', url: '/auth/connected-apps', headers: await session(built) });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().map((a: { id: string; expired: boolean }) => [a.id, a.expired])).toEqual([
+      [lapsed.grantId, true], [live.grantId, false],
+    ]);
+
+    const del = await built.app.inject({ method: 'DELETE', url: `/auth/connected-apps/${lapsed.grantId}`, headers: await session(built) });
+    expect(del.statusCode).toBe(204);
+    const after = await built.app.inject({ method: 'GET', url: '/auth/connected-apps', headers: await session(built) });
+    expect(after.json().map((a: { id: string }) => a.id)).toEqual([live.grantId]);
   });
 
   it('with the MCP flag off the API is still on, and the list is empty', async () => {
