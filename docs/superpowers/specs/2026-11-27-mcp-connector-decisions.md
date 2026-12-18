@@ -166,7 +166,7 @@ closed are left out. Only items tagged *(verified)* were re-checked in code for 
 - S13 — Logging: distinct warn reasons for a missing, unparseable or outside IP; `endpoint.ts` error logs as `{errName, errCode}` plus SDK `onerror`; `defineTool` logs via the app logger (no reqId); sample the flood logs (about 4 lines per rejected request).
 
 **Data / scheduling**
-- D1 — Legacy `sortOrder` ties (migration `DEFAULT 0`, no backfill): run a one-time backfill per user and column.
+- D1 — Legacy `sortOrder` ties (migration `DEFAULT 0`, no backfill): run a one-time backfill per user and column. — **fixed in fix/misc-followups** (migration `20261217000000_task_sort_order_ties`, plus atomic default `sortOrder` on concurrent creates).
 - D2 — An `update_task` priority change should append to the target column (last+1), like a drag.
 - D3 — The `pin_task` default (remaining time) path has no one-week cap, so a web-created task with `durationMs` > 1 week could pin a block longer than a week.
 - D4 — `delete_task` (like web `DELETE /tasks`) leaves the task's Google events behind. *(spec finding 8 / lost-edits ledger; inherited, not fixed)* — **already fixed on main** (8a4b611 → 2ac0d76: `deleteTask` → `owner-delete.ts` `deleteWithMirroredEvents`, failures recorded as `PendingGoogleDelete`); MCP failure/unmirrored tests added in fix/misc-followups.
@@ -180,7 +180,7 @@ closed are left out. Only items tagged *(verified)* were re-checked in code for 
 - D12 — The board logic is duplicated between web `boardDnd`/`priorityBucket` and the server port. Extract a shared package.
 
 **UI**
-- U1 — Any Settings child calling `useSettingsQuery`/`useTimezone` loops on the first-time-setup 404 path. Fix with `retryOnMount:false` or similar. *(owner note, pre-existing)*
+- U1 — Any Settings child calling `useSettingsQuery`/`useTimezone` loops on the first-time-setup 404 path. Fix with `retryOnMount:false` or similar. *(owner note, pre-existing)* — **fixed in fix/misc-followups** (`useSettingsQuery` resolves the 404 to `null`; Connected apps reads `useTimezone()` again).
 - U2 — Connected apps lists every grant with `revokedAt: null`, so a grant whose refresh token expired (idle > 30 d) still looks connected. Show expired grants distinctly, or hide them. *(verified in `oauth-repository.ts`; added by the orchestrator, not in the ledger)*
 - U3 — A revoke 404 doesn't refetch the list, and a concurrent revoke's error can be lost (per-call mutate callbacks).
 - U4 — A long unbroken client name overflows the confirm span at 390 px (`min-w-0 break-words`).
