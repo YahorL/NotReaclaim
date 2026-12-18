@@ -30,5 +30,8 @@ Notes
   the web app is served from (same origin behind Caddy). In local dev the cookie is set through
   the Vite proxy on `localhost:5173` and read on `localhost:3000`: that works because cookies
   ignore the port, but only if both use `localhost` (not one `127.0.0.1`).
+- The cookie uses a narrow path, so it can't have the `__Host-` prefix. That is fine on
+  `*.ts.net`: `ts.net` is on the Public Suffix List, so a sibling machine can't plant a cookie
+  on your host.
 - Going public (REGISTRATION_MODE=open, many users) requires moving the consent screen to
   **In production** and passing Google verification (incl. a CASA assessment for Calendar).
