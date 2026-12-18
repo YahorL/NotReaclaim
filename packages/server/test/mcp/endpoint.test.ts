@@ -310,7 +310,7 @@ describe('POST /mcp', () => {
     expect(logs.join('')).not.toContain(accessToken);
   });
 
-  it('over a real socket: initialize, notifications/initialized and ping on one keep-alive connection', async () => {
+  it('over a real socket: initialize, notifications/initialized and ping on one keep-alive connection; a rejection logs its JSON-RPC error', async () => {
     const { logs, logStream } = captureLogs();
     const built = buildOAuthTestApp({ logStream });
     const { accessToken } = await issueTokens(built);
@@ -318,7 +318,7 @@ describe('POST /mcp', () => {
     try {
       const addr = built.app.server.address();
       const port = typeof addr === 'object' && addr ? addr.port : 0;
-      const post = (message: object) => fetch(`http://127.0.0.1:${port}/mcp`, {
+      const post = (message: object, extra: Record<string, string> = {}) => fetch(`http://127.0.0.1:${port}/mcp`, {
         method: 'POST',
         headers: {
           ...PUBLIC,
@@ -326,6 +326,7 @@ describe('POST /mcp', () => {
           'content-type': 'application/json',
           accept: 'application/json, text/event-stream',
           'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+          ...extra,
         },
         body: JSON.stringify(message),
       });
@@ -341,11 +342,20 @@ describe('POST /mcp', () => {
       const ping = await post({ jsonrpc: '2.0', id: 2, method: 'ping' });
       expect(ping.status).toBe(200);
       expect(await ping.json()).toEqual({ jsonrpc: '2.0', id: 2, result: {} });
+      // A transport rejection over a real ServerResponse: its JSON-RPC error reaches the log line.
+      const rejected = await post({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, { 'mcp-protocol-version': '2099-01-01' });
+      expect(rejected.status).toBe(400);
+      await rejected.text();
     } finally {
       await built.app.close();
     }
     const levels = logs.map((l) => JSON.parse(l).level as number);
     expect(levels.filter((level) => level >= 40)).toEqual([]);
+    const line = logs.map((l) => JSON.parse(l)).find((l) => l.msg === 'mcp transport rejected request');
+    expect(line).toMatchObject({
+      status: 400, protocolVersion: '2099-01-01', methods: ['tools/list'],
+      rpcError: { code: -32000, message: expect.stringContaining('Unsupported protocol version: 2099-01-01') },
+    });
   });
 
   it('a bearer token in the query string is never looked up or logged (? and ; forms)', async () => {
