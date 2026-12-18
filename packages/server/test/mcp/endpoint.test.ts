@@ -373,6 +373,105 @@ describe('POST /mcp', () => {
   });
 });
 
+describe('MCP transport error logging', () => {
+  const SECRET_ARG = 'secret-tool-argument-value';
+  const SESSION_ID = 'session-id-value-from-client';
+  const rejectedLines = (logs: string[]) => logs.map((l) => JSON.parse(l)).filter((l) => l.msg === 'mcp transport rejected request');
+
+  it('a 4xx from the SDK transport logs its JSON-RPC error, the request headers that matter and the methods — never the token, arguments or session id', async () => {
+    const { logs, logStream } = captureLogs();
+    const built = buildOAuthTestApp({ logStream });
+    const { accessToken } = await issueTokens(built);
+
+    // A non-initialize request with a protocol version the SDK does not list (e.g. a client
+    // probing a newer revision before falling back to initialize).
+    const res = await built.app.inject({
+      method: 'POST', url: '/mcp',
+      headers: {
+        ...PUBLIC, authorization: `Bearer ${accessToken}`, 'content-type': 'application/json',
+        accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2099-01-01', 'mcp-session-id': SESSION_ID,
+      },
+      payload: { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'get_task', arguments: { taskId: SECRET_ARG } } },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: { code: -32000, message: expect.stringContaining('Unsupported protocol version: 2099-01-01') } });
+    const lines = rejectedLines(logs);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      level: 30,
+      status: 400,
+      rpcError: { code: -32000, message: expect.stringContaining('Unsupported protocol version: 2099-01-01') },
+      protocolVersion: '2099-01-01',
+      accept: 'application/json, text/event-stream',
+      contentType: 'application/json',
+      sessionIdSent: true,
+      methods: ['tools/call'],
+    });
+    const all = logs.join('');
+    expect(all).not.toContain(SECRET_ARG);
+    expect(all).not.toContain(SESSION_ID);
+    expect(all).not.toContain(accessToken);
+  });
+
+  it('a batch lists every method; a missing header is logged as absent', async () => {
+    const { logs, logStream } = captureLogs();
+    const built = buildOAuthTestApp({ logStream });
+    const { accessToken } = await issueTokens(built);
+
+    // No text/event-stream in Accept: the SDK answers 406.
+    const res = await built.app.inject({
+      method: 'POST', url: '/mcp',
+      headers: { ...PUBLIC, authorization: `Bearer ${accessToken}`, 'content-type': 'application/json', accept: 'application/json' },
+      payload: [{ jsonrpc: '2.0', id: 1, method: 'ping' }, { jsonrpc: '2.0', method: 'notifications/initialized' }],
+    });
+
+    expect(res.statusCode).toBe(406);
+    expect(rejectedLines(logs)).toEqual([expect.objectContaining({
+      status: 406, rpcError: { code: -32000, message: expect.stringContaining('Not Acceptable') },
+      accept: 'application/json', sessionIdSent: false, methods: ['ping', 'notifications/initialized'],
+    })]);
+    expect(rejectedLines(logs)[0].protocolVersion).toBeUndefined();
+  });
+
+  it('a request the transport answers 2xx logs no rejection', async () => {
+    const { logs, logStream } = captureLogs();
+    const built = buildOAuthTestApp({ logStream });
+    const { accessToken } = await issueTokens(built);
+
+    expect((await initialize(built, accessToken)).status).toBe(200);
+    expect((await callMcp(built, accessToken, 'tools/list')).status).toBe(200);
+
+    expect(rejectedLines(logs)).toEqual([]);
+  });
+
+  it('a body Fastify cannot read logs the same request headers with its rejection', async () => {
+    const { logs, logStream } = captureLogs();
+    const built = buildOAuthTestApp({ logStream });
+    const { accessToken } = await issueTokens(built);
+
+    const res = await built.app.inject({
+      method: 'POST', url: '/mcp', payload: '{not json',
+      headers: { ...PUBLIC, authorization: `Bearer ${accessToken}`, 'content-type': 'application/json', 'mcp-protocol-version': MCP_PROTOCOL_VERSION },
+    });
+
+    expect(res.statusCode).toBe(400);
+    const line = logs.map((l) => JSON.parse(l)).find((l) => l.msg === 'mcp request rejected');
+    expect(line).toMatchObject({ protocolVersion: MCP_PROTOCOL_VERSION, contentType: 'application/json', sessionIdSent: false });
+    expect(logs.join('')).not.toContain(accessToken);
+  });
+
+  it('an unknown token on /mcp is still a 401 (no transport rejection logged)', async () => {
+    const { logs, logStream } = captureLogs();
+    const built = buildOAuthTestApp({ logStream });
+
+    const res = await rawMcp(built, { token: 'nra_unknown', headers: { 'mcp-protocol-version': '2099-01-01' } });
+
+    expect(res.statusCode).toBe(401);
+    expect(rejectedLines(logs)).toEqual([]);
+  });
+});
+
 describe('defineTool', () => {
   async function connect(register: (server: McpServer, log: { error: ReturnType<typeof vi.fn> }) => void) {
     const log = { error: vi.fn() };
