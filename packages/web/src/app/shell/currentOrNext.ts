@@ -10,7 +10,7 @@ export type TrackingMode = 'manual' | 'automatic';
  * Start route reads a missing settings row as "not automatic"). Settings still loading, failing or
  * absent keep today's manual rule.
  */
-export function trackingModeOf(settings: Pick<Settings, 'requireStartToTrack'> | undefined): TrackingMode {
+export function trackingModeOf(settings: Pick<Settings, 'requireStartToTrack'> | null | undefined): TrackingMode {
   return settings?.requireStartToTrack === false ? 'automatic' : 'manual';
 }
 

@@ -1,11 +1,9 @@
-import { ApiError } from '../../api/client';
 import { useSettingsQuery, useSaveSettingsMutation } from '../../api/queries';
 import { SettingsForm } from '../settings/SettingsForm';
 import { AccountSection } from '../settings/AccountSection';
 import { ConnectedAppsSection } from '../settings/ConnectedAppsSection';
 import { AppearanceSection } from '../settings/AppearanceSection';
 import { toFormState, defaultFormState, browserTimezone } from '../settings/settingsForm';
-import { resolveSettingsZone } from '../settings/useTimezone';
 import { saveErrorText } from '../lib/saveError';
 import { appVersion, formatAppVersion, type AppVersion } from '../lib/appVersion';
 import { NavLink } from 'react-router-dom';
@@ -17,15 +15,15 @@ const MOBILE_ROW = 'glass flex items-center justify-between rounded-card px-4 py
 /** `version` is injectable so tests don't depend on build-time env injection. */
 export function Settings({ version }: { version?: AppVersion } = {}) {
   const settingsQ = useSettingsQuery();
-  const updateM = useSaveSettingsMutation(settingsQ.data !== undefined);
+  const updateM = useSaveSettingsMutation(settingsQ.data != null);
   const { signOut } = useAuth();
 
   if (settingsQ.isLoading) {
     return <div className="px-4 pt-4 text-fg-2 md:px-1">Loading settings…</div>;
   }
 
-  const notConfigured = settingsQ.error instanceof ApiError && settingsQ.error.status === 404;
-  if (settingsQ.isError && !notConfigured) {
+  // A first-time 404 is not an error: the query resolves it to null (no settings row yet).
+  if (settingsQ.isError) {
     return (
       <div className="px-4 pt-4 md:px-1">
         <p className="mb-3 text-danger">Couldn't load settings.</p>
@@ -62,7 +60,7 @@ export function Settings({ version }: { version?: AppVersion } = {}) {
         <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
           <AppearanceSection />
           <AccountSection />
-          <ConnectedAppsSection zone={resolveSettingsZone(settingsQ.data?.timezone, browserTimezone())} />
+          <ConnectedAppsSection />
         </div>
         {/* The avatar dropdown is dropped from the mobile bar, so sign-out lands here.
             The signed-in email is not available client-side (AuthContext holds only

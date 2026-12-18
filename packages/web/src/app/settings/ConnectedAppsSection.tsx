@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useConnectedAppsQuery, useRevokeConnectedAppMutation } from '../../api/queries';
 import type { ConnectedApp } from '../../api/types';
 import { saveErrorText } from '../lib/saveError';
+import { useTimezone } from './useTimezone';
 import { CAPS_LABEL, DANGER_TEXT_BTN } from '../forms/controls';
 
 // The HabitRow confirm pill (36px glass pill; coarse pointers get the 44px target).
@@ -17,12 +18,10 @@ function formatDate(iso: string, zone: string): string {
 /**
  * Settings → Connected apps: the OAuth grants an MCP client (Claude) holds, each with an inline
  * confirm-then-Revoke. Revoking deletes the grant's tokens server-side, so it stops at once.
- *
- * `zone` (the resolved settings.timezone) comes from the Settings page rather than `useTimezone()`:
- * a second settings-query observer mounting while that query is in its first-time-setup 404 error
- * refetches it, which flips the page back to "Loading…", unmounts this section, and loops.
+ * Dates render in settings.timezone (`useTimezone`).
  */
-export function ConnectedAppsSection({ zone }: { zone: string }) {
+export function ConnectedAppsSection() {
+  const zone = useTimezone();
   const appsQ = useConnectedAppsQuery();
   const revokeM = useRevokeConnectedAppMutation();
   // Keyed by grant id: two grants can share a client name.
