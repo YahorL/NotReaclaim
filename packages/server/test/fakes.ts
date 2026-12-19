@@ -20,6 +20,28 @@ import type { ServerEvent } from '../src/events.js';
 
 const FIXED_NOW = Date.parse('2026-01-05T00:00:00.000Z'); // Monday
 
+/**
+ * The DateTime range the real repositories can carry: Prisma's query engine refuses any year outside
+ * 0000..9999 (and the client an Invalid Date) before Postgres sees it, so the call throws. Pinned
+ * against a real database by packages/db/test/repositories/date-range.test.ts — keep the two in step.
+ * The fakes below throw likewise, so a route that passes such a date (POST /schedule/:id/stop read
+ * every block up to `new Date('9999-12-31T23:59:59.999Z')`: a 500 on every call in production) fails in this suite too.
+ */
+const MIN_STORABLE_MS = Date.parse('0000-01-01T00:00:00.000Z');
+const MAX_STORABLE_MS = Date.parse('9999-12-31T23:59:59.999Z');
+export function assertStorableDate(label: string, value: unknown): void {
+  if (!(value instanceof Date)) return;
+  const ms = value.getTime();
+  if (Number.isNaN(ms) || ms < MIN_STORABLE_MS || ms > MAX_STORABLE_MS) {
+    const shown = Number.isNaN(ms) ? 'Invalid Date' : value.toISOString();
+    throw new Error(`fake repository: ${label} = ${shown} is outside the DateTime range the real database accepts (0000-01-01..9999-12-31T23:59:59.999Z)`);
+  }
+}
+/** Every Date field of a write's data. */
+function assertStorableDates(label: string, data: object): void {
+  for (const [key, value] of Object.entries(data)) assertStorableDate(`${label}.${key}`, value);
+}
+
 /** Called with the ids of the rows a delete removed, like the schema's onDelete: Cascade to blocks. */
 type OnDeleted = (userId: string, ids: string[]) => void;
 
@@ -36,6 +58,7 @@ export function fakeTaskRepo(seed: Task[] = [], onDeleted: OnDeleted = () => {})
   });
   return {
     async create(userId: string, data: CreateTaskInput): Promise<Task> {
+      assertStorableDates('tasks.create', data);
       const row = make(userId, data); rows.push(row); return row;
     },
     async findById(userId: string, id: string): Promise<TaskWithSubtasks | null> {
@@ -45,6 +68,7 @@ export function fakeTaskRepo(seed: Task[] = [], onDeleted: OnDeleted = () => {})
       return rows.filter((r) => r.userId === userId && (!opts.status || r.status === opts.status));
     },
     async update(userId: string, id: string, data: UpdateTaskInput): Promise<Task> {
+      assertStorableDates('tasks.update', data);
       const row = rows.find((r) => r.id === id && r.userId === userId);
       if (!row) throw new NotFoundError(`Task ${id}`);
       Object.assign(row, data); return row;
@@ -140,12 +164,14 @@ export function fakeScheduledBlockRepo(seed: ScheduledBlock[] = [], clock: () =>
   let rows = [...seed];
   return {
     async listByUserInRange(userId: string, start: Date, end: Date): Promise<ScheduledBlock[]> {
+      assertStorableDates('scheduledBlocks.listByUserInRange', { start, end });
       return rows.filter((b) => b.userId === userId && b.startsAt < end && b.endsAt > start);
     },
     async findById(userId: string, id: string): Promise<ScheduledBlock | null> {
       return rows.find((b) => b.id === id && b.userId === userId) ?? null;
     },
     async create(userId: string, data: CreateScheduledBlockInput): Promise<ScheduledBlock> {
+      assertStorableDates('scheduledBlocks.create', data);
       const row = {
         id: `block-${rows.length + 1}`, userId, taskId: null, habitId: null,
         pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null,
@@ -154,6 +180,7 @@ export function fakeScheduledBlockRepo(seed: ScheduledBlock[] = [], clock: () =>
       rows.push(row); return row;
     },
     async update(userId: string, id: string, data: UpdateScheduledBlockInput): Promise<ScheduledBlock> {
+      assertStorableDates('scheduledBlocks.update', data);
       const row = rows.find((b) => b.id === id && b.userId === userId);
       if (!row) throw new NotFoundError(`ScheduledBlock ${id}`);
       Object.assign(row, data, { updatedAt: new Date(clock()) }); return row;
@@ -184,11 +211,13 @@ export function fakeCalendarEventRepo(seed: CalendarEvent[] = []) {
   const stamp = () => new Date(++last);
   return {
     async listByUserInRange(userId: string, start: Date, end: Date): Promise<CalendarEvent[]> {
+      assertStorableDates('calendarEvents.listByUserInRange', { start, end });
       return rows.filter(
         (e) => e.userId === userId && e.startsAt < end && e.endsAt > start,
       );
     },
     async create(userId: string, data: CreateCalendarEventInput): Promise<CalendarEvent> {
+      assertStorableDates('calendarEvents.create', data);
       const row: CalendarEvent = {
         id: `cal-${++n}`, userId, googleCalendarId: null, googleEventId: null,
         source: 'app', kind: 'event',
@@ -199,6 +228,7 @@ export function fakeCalendarEventRepo(seed: CalendarEvent[] = []) {
       return row;
     },
     async update(userId: string, id: string, data: UpdateCalendarEventInput): Promise<CalendarEvent> {
+      assertStorableDates('calendarEvents.update', data);
       const row = rows.find((r) => r.id === id && r.userId === userId);
       if (!row) throw new NotFoundError(`CalendarEvent ${id}`);
       Object.assign(row, data, { updatedAt: stamp() });

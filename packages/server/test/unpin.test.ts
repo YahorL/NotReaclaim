@@ -82,7 +82,7 @@ describe('PATCH /schedule/:id {pinned:false} on a hand-placed block that has not
     expect(res.statusCode).toBe(200);
     await replanned(emitted);
     expect(await scheduledBlocks.findById('u1', 'b1')).toBeNull();
-    const rows = (await scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15))).filter((r) => r.taskId === 't1');
+    const rows = (await scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'))).filter((r) => r.taskId === 't1');
     expect(rows.reduce((ms, r) => ms + (r.endsAt.getTime() - r.startsAt.getTime()), 0)).toBe(3_600_000);
   });
 

@@ -136,7 +136,7 @@ describe('Start on a piece that is already running', () => {
     const res = await a.send('POST', '/schedule/p/start');
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ startsAt: '2026-01-05T09:00:00.000Z', endsAt: '2026-01-05T10:00:00.000Z', pinned: true, startedAt: '2026-01-05T09:20:00.000Z' });
-    const rows = await a.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    const rows = await a.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
     expect(computeSpentMs('t1', rows, false, iso('10:00').getTime())).toBe(60 * 60_000);
   });
 
@@ -144,7 +144,7 @@ describe('Start on a piece that is already running', () => {
   // hand-over MOMENT (the exact minute), not at the piece's old start (where a block begun after it
   // would be kept whole, both counting from then on).
   const tracked = async (a: Awaited<ReturnType<typeof app>>, taskIds: string[], at: string) => {
-    const rows = await a.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    const rows = await a.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
     return taskIds.reduce((sum, t) => sum + computeSpentMs(t, rows, false, iso(at).getTime()), 0) / 60_000;
   };
   it.each([

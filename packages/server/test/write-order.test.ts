@@ -71,8 +71,8 @@ function harness(opts: TestAppOptions & { onGoogle?: (googleEventId: string) => 
   let ctx: Ctx;
   let raw: { blocks: Ctx['scheduledBlocks']; events: Ctx['calendarEvents'] };
   const snapshot = async () => {
-    const blocks = await raw.blocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
-    const events = await raw.events.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    const blocks = await raw.blocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
+    const events = await raw.events.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
     const announced = ctx.emitted.filter((e) => e.type === 'data.changed').length;
     return `blocks=[${blocks.map((b) => b.id).join(',')}] events=[${events.map((e) => `${e.id}:${e.title}`).join(',')}]`
       + ` announced=${announced} replans=${ctx.reconcileCalls.length}`;
@@ -219,7 +219,7 @@ describe('GET /schedule manual-mode sweep: order', () => {
       'google.deleteEvent cal-auto/g-a | blocks=[b] events=[] announced=0 replans=0',
       'blocks.delete b',
     ]);
-    expect((await h.raw.blocks.listByUserInRange('u1', new Date(0), new Date(8.64e15))).map((b) => b.id)).toEqual(['b']);
+    expect((await h.raw.blocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'))).map((b) => b.id)).toEqual(['b']);
     expect(h.dataChangedCount()).toBe(0);
   });
 
@@ -381,7 +381,7 @@ describe('DELETE /schedule/:id: order', () => {
       'blocks.delete b1',
       'emit data.changed [schedule,tasks] | replans=0',
     ]);
-    expect(await h.raw.blocks.listByUserInRange('u1', new Date(0), new Date(8.64e15))).toEqual([]);
+    expect(await h.raw.blocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'))).toEqual([]);
   });
 });
 
@@ -647,7 +647,7 @@ describe('DELETE /calendar/events/:id: order', () => {
       'events.delete e1',
       'emit data.changed [calendarEvents,schedule] | replans=0',
     ]);
-    expect(await h.raw.events.listByUserInRange('u1', new Date(0), new Date(8.64e15))).toEqual([]);
+    expect(await h.raw.events.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'))).toEqual([]);
     expect(h.reconcileCalls).toHaveLength(1);
   });
 });

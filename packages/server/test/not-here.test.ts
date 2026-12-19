@@ -147,10 +147,10 @@ describe('end to end through planLocally: × moves the time elsewhere, Undo brin
     });
     ctx = buildTestApp({ settings: settings(), replan, now: () => iso('08:00').getTime() });
     await replan('u1', iso('08:00').getTime());
-    const times = async () => (await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15)))
+    const times = async () => (await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z')))
       .filter((b) => b.taskId === 't1').map((b) => `${b.startsAt.toISOString().slice(11, 16)}–${b.endsAt.toISOString().slice(11, 16)}`);
     expect(await times()).toEqual(['09:00–10:00']);
-    const [row] = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    const [row] = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
     const token = await tokenFor(ctx.app);
     const res = await ctx.app.inject({ method: 'DELETE', url: `/schedule/${row!.id}`, headers: { authorization: `Bearer ${token}` } });
     await vi.waitFor(async () => expect(await times()).toEqual(['10:00–11:00']));

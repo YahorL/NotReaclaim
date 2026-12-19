@@ -262,7 +262,7 @@ describe('the reviewer\'s scenario through a real reconcile: DELETE, then a re-p
       return update(u, id, data);
     };
     await expect(cycle()).rejects.toThrow('Connection reset');
-    const [row] = await h.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    const [row] = await h.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
     expect(row!.googleEventId).toBeNull();
     expect([...events.keys()]).toEqual([eventIdFor('block', row!.id)]);
 
@@ -270,7 +270,7 @@ describe('the reviewer\'s scenario through a real reconcile: DELETE, then a re-p
     expect([...events.keys()]).toEqual([]);
 
     await cycle(); // the task is planned again: a new row, a new event
-    const rows = await h.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    const rows = await h.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
     expect(rows).toHaveLength(1);
     expect([...events.keys()]).toEqual([eventIdFor('block', rows[0]!.id)]);
   });
