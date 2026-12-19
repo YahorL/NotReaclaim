@@ -59,7 +59,7 @@ describe('habit routes', () => {
     const auth = { authorization: `Bearer ${token}` };
     const id = (await app.inject({ method: 'POST', url: '/habits', headers: auth, payload: habitBody })).json().id;
 
-    await app.inject({ method: 'PATCH', url: `/habits/${id}`, headers: auth, payload: { priority: 5 } });
+    await app.inject({ method: 'PATCH', url: `/habits/${id}`, headers: auth, payload: { priority: 4 } });
     await app.inject({ method: 'DELETE', url: `/habits/${id}`, headers: auth });
 
     expect(reconcileCalls).toHaveLength(3); // create + patch + delete

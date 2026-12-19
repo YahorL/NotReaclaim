@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
+import * as core from '@notreclaim/core';
 import { MAX_HORIZON_DAYS, MS_PER_DAY, planLocally } from '@notreclaim/core';
 import type { CalendarEvent, ScheduledBlock, Settings, Task } from '@notreclaim/db';
 import { makeReplan } from '../src/replan-router.js';
@@ -164,5 +165,26 @@ describe('a stored horizonDays above the cap (saved before it)', () => {
     const res = await app.inject({ method: 'PATCH', url: '/settings', headers: auth, payload: { timezone: 'Europe/Berlin', taskBufferMs: 600000 } });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ timezone: 'Europe/Berlin', taskBufferMs: 600000, horizonDays: LEGACY });
+  });
+});
+
+// The web cannot import core: packages/web/src/app/lib/limits.ts keeps literal copies of the input
+// limits its forms have a control for. This keeps every copy equal to core's (a new mirror goes here).
+describe('web mirrors of core limits (drift guard)', () => {
+  const webLimits = readFileSync(new URL('../../web/src/app/lib/limits.ts', import.meta.url), 'utf8');
+  const mirrored = [
+    'MAX_TITLE_LENGTH', 'MAX_CATEGORY_NAME_LENGTH', 'MAX_TASK_DURATION_MS', 'MAX_CHUNK_MS', 'MAX_TASK_PIECES',
+    'MIN_DEFAULT_CHUNK_MS', 'MAX_HABIT_PER_PERIOD', 'MIN_HABIT_CHUNK_MS', 'MAX_HABIT_CHUNK_MS', 'MIN_HABIT_PRIORITY', 'MAX_HABIT_PRIORITY',
+  ] as const;
+
+  it.each(mirrored)('%s equals core', (name) => {
+    const value = core[name];
+    expect(typeof value).toBe('number');
+    expect(webLimits).toContain(`export const ${name} = ${value};`);
+  });
+
+  it('mirrors nothing the list above does not check', () => {
+    const declared = [...webLimits.matchAll(/^export const ([A-Z_]+) = \d+;$/gm)].map((m) => m[1]);
+    expect(declared.sort()).toEqual([...mirrored].sort());
   });
 });

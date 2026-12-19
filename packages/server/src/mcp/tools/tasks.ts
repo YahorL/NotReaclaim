@@ -8,6 +8,7 @@
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import * as z from 'zod';
+import { MAX_TASK_DURATION_MS, MAX_TITLE_LENGTH } from '@notreclaim/core';
 import { NotFoundError, type Settings, type Subtask } from '@notreclaim/db';
 import { BadRequestError } from '../../errors.js';
 import { createSubtaskSchema, createTaskSchema, updateSubtaskSchema, updateTaskSchema } from '../../schemas.js';
@@ -21,8 +22,8 @@ import { defineTool } from './define.js';
 import { getTask, requireSettings, upcomingBlocks, zoneOf } from './read.js';
 
 const MINUTE_MS = 60_000;
-/** The longest task (and chunk) a tool accepts: one week. */
-export const MAX_DURATION_MINUTES = 10_080;
+/** The longest task (and chunk) a tool accepts: one week (10,080 minutes, core MAX_TASK_DURATION_MS). */
+export const MAX_DURATION_MINUTES = MAX_TASK_DURATION_MS / MINUTE_MS;
 
 /**
  * Where a task is scheduled after a write: `replanned` is true when the write's replan settled in
@@ -279,7 +280,8 @@ const PLACEMENT_NOTE =
 const TIME_NOTE =
   "Times are ISO 8601 (YYYY-MM-DD or YYYY-MM-DDTHH:MM); without an offset they are wall time in the user's timezone.";
 
-const title = z.string().trim().min(1);
+// The routes' title limit (core MAX_TITLE_LENGTH), counted after trimming.
+const title = z.string().trim().min(1).max(MAX_TITLE_LENGTH, { message: `must be at most ${MAX_TITLE_LENGTH} characters` });
 const minutes = (what: string) =>
   z.number().int().min(1).max(MAX_DURATION_MINUTES).describe(`${what} in minutes (1–${MAX_DURATION_MINUTES})`);
 const priority = z.enum(PRIORITY_LABELS);
