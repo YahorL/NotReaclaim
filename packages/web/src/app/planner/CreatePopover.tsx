@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { useCreateTaskMutation, useCreateCalendarEventMutation, useCreateScheduledBlockMutation, useTasksQuery, useCategoriesQuery, usePendingPlannerWrites } from '../../api/queries';
+import { useCreateTaskMutation, useCreateCalendarEventMutation, useCreateScheduledBlockMutation, useTasksQuery, useCategoriesQuery, usePendingPlannerWrites, useSettingsQuery } from '../../api/queries';
 import { DurationStepper } from '../components/DurationStepper';
 import { WINDOW_END_MIN, SLOT_MIN, formatHm } from './weekModel';
 import { MS_PER_MIN, toIso } from '../lib/time';
@@ -7,6 +7,8 @@ import { saveErrorText } from '../lib/saveError';
 import { dateFieldToIso, defaultDueLocal } from '../tasks/taskForm';
 import { useZoneChange } from '../settings/useTimezone';
 import { isActiveTask } from '../priorities/priorityBucket';
+import { endedSlotRefusal } from './endedSlot';
+import { useRerenderAt } from '../lib/useRerenderAt';
 
 export interface CreatePopoverProps {
   dayStartMs: number;
@@ -57,12 +59,14 @@ export function CreatePopover({ dayStartMs, startMin, topPct, onClose, align = '
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const busyHintId = useId();
+  const endedSlotId = useId();
   const createTaskM = useCreateTaskMutation();
   const createEventM = useCreateCalendarEventMutation();
   // Its failures already show inline (create-error), so no toast on top.
   const createBlockM = useCreateScheduledBlockMutation({ inlineErrors: true });
   const tasksQ = useTasksQuery();
   const categoriesQ = useCategoriesQuery();
+  const settingsQ = useSettingsQuery();
   const categories = categoriesQ.data ?? [];
   const activeTasks = (tasksQ.data ?? []).filter(isActiveTask);
   const existingChosen = mode === 'task' && taskId !== '';
@@ -91,7 +95,18 @@ export function CreatePopover({ dayStartMs, startMin, topPct, onClose, align = '
   const dueIso = dateFieldToIso(dueLocal, zone);
   const afterIso = dateFieldToIso(afterLocal, zone);
   const datesOk = !showNewTaskFields || (typeof dueIso === 'string' && afterIso !== undefined);
-  const canSubmit = !pending && !busyElsewhere && hasTitle && datesOk;
+  // Task mode on a slot that has already ended, in manual tracking: the server would refuse the
+  // block (endedSlot.ts). Derived, so the reason shows before the button is reached and clears as
+  // soon as the slot is stretched past now or the mode changes; for a new task it also keeps the
+  // task from being created only for its block to be refused.
+  const endedSlotFor = (nowMs: number) => (mode === 'task'
+    ? endedSlotRefusal({ endsAtMs: endMs, nowMs, requireStartToTrack: settingsQ.data?.requireStartToTrack })
+    : null);
+  const renderNowMs = now();
+  const endedSlot = endedSlotFor(renderNowMs);
+  // A slot still to end while the popover stays open: show the reason once it has ended.
+  useRerenderAt(mode === 'task' && endedSlot === null && settingsQ.data?.requireStartToTrack === true ? endMs : null, renderNowMs);
+  const canSubmit = !pending && !busyElsewhere && hasTitle && datesOk && endedSlot === null;
   // Any failure, not only the server's answers: a request that never got one (offline) reads
   // "Couldn't save. Check your connection…" through saveErrorText.
   const saveError = [createTaskM.error, createEventM.error, createBlockM.error].find((e) => e instanceof Error);
@@ -111,7 +126,8 @@ export function CreatePopover({ dayStartMs, startMin, topPct, onClose, align = '
   }, [onClose, compact]);
 
   const submit = () => {
-    if (!canSubmit) return;
+    // Re-checked on a fresh clock: the slot may have ended while the popover stayed open.
+    if (!canSubmit || endedSlotFor(now()) !== null) return;
     if (mode === 'blocked') {
       createEventM.mutate(
         { title: title.trim() || DEFAULT_BLOCKED_TITLE, startsAt: toIso(startMs), endsAt: toIso(endMs), kind: 'blocked' },
@@ -223,13 +239,15 @@ export function CreatePopover({ dayStartMs, startMin, topPct, onClose, align = '
         <DurationStepper label="slot" size={22} valueMs={durationMs} onChange={(ms) => setDurationMs(Math.max(SLOT_MIN * MS_PER_MIN, Math.min(ms, maxDurationMs)))} />
       </div>
       <p data-testid="slot-label" className="mb-3 text-[13px] tabular-nums text-fg-2">{formatHm(startMs, zone)} – {formatHm(endMs, zone)}</p>
+      {endedSlot && <p id={endedSlotId} data-testid="ended-slot-error" role="alert" className="mb-2 text-[11px] text-danger">{endedSlot}</p>}
       {saveError && <p data-testid="create-error" className="mb-2 text-[11px] text-danger">{saveErrorText(saveError)}</p>}
       {busyElsewhere && <p id={busyHintId} data-testid="create-busy-hint" className="mb-2 text-[11px] text-fg-2">{CREATE_BUSY_HINT}</p>}
       <button
         type="button"
         data-testid="create-submit"
         disabled={!canSubmit}
-        aria-describedby={busyElsewhere ? busyHintId : undefined}
+        // The disabled button names why: the busy hint, the ended-slot reason, or both.
+        aria-describedby={[busyElsewhere && busyHintId, endedSlot && endedSlotId].filter(Boolean).join(' ') || undefined}
         onClick={submit}
         className="btn-accent h-10 w-full rounded-pill text-[14px] font-semibold"
       >

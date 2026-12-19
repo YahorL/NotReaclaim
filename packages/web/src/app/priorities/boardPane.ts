@@ -22,3 +22,28 @@ export function boardPaneClass(dragging: boolean): string {
   const base = 'min-h-0 flex-1 overflow-auto overscroll-contain scroll-pl-4 px-4 pb-10 md:px-1 md:pb-1 md:overscroll-auto';
   return dragging ? `${base} snap-none` : `${base} snap-x snap-mandatory md:snap-none`;
 }
+
+/**
+ * Re-engage snapping without losing the place the drag ended at.
+ *
+ * Turning `snap-mandatory` back on does not snap to the nearest column — the browser resnaps to
+ * the snap target it had *selected* before snapping was dropped, i.e. the offset the pane held
+ * when the drag STARTED. Drag a card two columns along and the pane yanks itself back, leaving
+ * the card the user just dropped off-screen behind them.
+ *
+ * Writing the held offset back after the flip forces a fresh resolution from where the pane
+ * actually is, so it settles onto the column under the drop instead. `schedule` exists because
+ * the write has to land after the class change is in the DOM (a `requestAnimationFrame` in the
+ * app, a collected callback in tests); the read is taken before `flip`, while the pane is still
+ * un-snapped. The settle itself is a live check (a real phone): jsdom does not scroll.
+ */
+export function holdScrollAcrossSnap(
+  pane: { scrollLeft: number } | null,
+  flip: () => void,
+  schedule: (write: () => void) => void,
+): void {
+  if (!pane) { flip(); return; }
+  const held = pane.scrollLeft;
+  flip();
+  schedule(() => { pane.scrollLeft = held; });
+}

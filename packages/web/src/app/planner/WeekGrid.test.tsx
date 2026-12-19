@@ -535,6 +535,14 @@ describe('WeekGrid held release target (no jump, rollback springs home)', () => 
     }
   });
 
+  it('a commit the planner refuses (onCommit returns false) springs home at once, with no hold', () => {
+    const onCommit = vi.fn(() => false as const);
+    render(<WeekGrid {...base} blocks={[block()]} onCommit={onCommit} />);
+    dragDownAnHour();
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(tile().style.top).toBe(top(13));
+  });
+
   it('the data wins when the server put the block somewhere else', () => {
     const { rerender } = render(<WeekGrid {...base} blocks={[block()]} onCommit={vi.fn()} />);
     dragDownAnHour();

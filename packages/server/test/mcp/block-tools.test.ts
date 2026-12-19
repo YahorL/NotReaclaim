@@ -218,6 +218,13 @@ describe('pin_task', () => {
     expect(h.reconcileCalls).toEqual([]);
   });
 
+  it('pin_task in manual tracking: an ended slot keeps pin_task\'s own past-start wording (its check runs before the sweep guard)', async () => {
+    const h = app({ settings: settingsRow({ requireStartToTrack: true }) });
+
+    await expect(pinTaskTool(h.ctx, { taskId: 't1', start: '2026-11-27T08:00', durationMinutes: 30 }))
+      .rejects.toMatchObject({ name: 'BadRequestError', message: expect.stringContaining('is in the past') });
+  });
+
   it('pin_task default is capped at one week, like an explicit durationMinutes', async () => {
     const h = app({ tasks: [taskRow('t1', { durationMs: 8 * 24 * HOUR })] });
 

@@ -1,3 +1,4 @@
+import { isDiscardableUnstarted } from '@notreclaim/core';
 import { NotFoundError, type ScheduledBlock, type TaskWithSubtasks } from '@notreclaim/db';
 import type { AppDeps } from '../app.js';
 import { isOrphanOnUnpin, removeBlockAndEvent } from '../block-removal.js';
@@ -21,6 +22,37 @@ export type BlockPatch = { startsAt?: Date; endsAt?: Date; pinned?: boolean };
 /** Why PATCH {pinned: false} on a Started block is refused (also the MCP tool's wording). */
 export const STARTED_UNPIN_MESSAGE =
   'This block was started: a started block is tracked work and stays where it is. Use Stop to end it.';
+/**
+ * Why a task block is refused on a slot that has already ended while "Only count time after I
+ * press Start" is on (400, like the other refusals). Answered only when the manual-mode sweep in
+ * GET /schedule (manual-sweep.ts) would delete the row on the next load — before this, the write
+ * answered 201/200 and the block silently vanished. The web says the same words (planner
+ * endedSlot.ts ENDED_SLOT_TEXT) when it refuses such a slot before sending it.
+ */
+export const ENDED_SLOT_MESSAGE =
+  'That time has already passed. With "Only count time after I press Start" on, a block there can\'t be counted. Pick a time that ends later.';
+
+/**
+ * Refuses a task block write that would leave a row the manual-mode sweep discards: core's own
+ * rule (isDiscardableUnstarted), so it agrees exactly with the sweep — a slot that ended before
+ * manual tracking was switched on (`requireStartSince`) is kept by the sweep and allowed here; a
+ * Started block or a habit block is never swept. Settings are read only for a slot that has
+ * ended, so a write to the future pays nothing. Automatic tracking (or no settings row) never
+ * sweeps: there a finished block is the time log.
+ */
+async function refuseSweptSlot(
+  deps: Pick<AppDeps, 'repos'>,
+  userId: string,
+  row: { taskId: string | null; startedAt: Date | null; endsAt: Date },
+  now: number,
+): Promise<void> {
+  if (row.taskId == null || row.startedAt != null || row.endsAt.getTime() > now) return;
+  const settings = await deps.repos.settings.getByUserId(userId);
+  if (settings?.requireStartToTrack && isDiscardableUnstarted(row, now, settings.requireStartSince)) {
+    throw new BadRequestError(ENDED_SLOT_MESSAGE);
+  }
+}
+
 export type UpdateBlockResult = { kind: 'updated'; block: ScheduledBlock } | { kind: 'removed'; id: string };
 
 /**
@@ -35,7 +67,9 @@ export function announceBlockWrite(deps: Pick<AppDeps, 'events'>, userId: string
  * A hand-placed (pinned) block for a task. The task is read unlocked first (404 if unknown).
  * With `check`, the task is read again under the lock and `check` runs on that fresh copy
  * (with the arrival clock) before the block is created: a throw writes nothing and never
- * replans. The block takes the title of the task as read last.
+ * replans. The block takes the title of the task as read last. A slot the manual-mode sweep
+ * would discard (ended, "Only count time after I press Start" on) is refused under the lock,
+ * after `check`, with ENDED_SLOT_MESSAGE (refuseSweptSlot).
  */
 export async function createPinnedBlock(
   ctx: ServiceContext,
@@ -57,6 +91,8 @@ export async function createPinnedBlock(
       task = await read();
       check(task, now);
     }
+    // After `check`: a caller's own (stricter) refusal keeps its wording (MCP pin_task: past starts).
+    await refuseSweptSlot(deps, userId, { taskId: task.id, startedAt: null, endsAt: input.endsAt }, now);
     return deps.repos.scheduledBlocks.create(userId, {
       taskId: task.id, title: task.title, startsAt: input.startsAt, endsAt: input.endsAt, pinned: true,
     });
@@ -70,7 +106,9 @@ export async function createPinnedBlock(
  * Updates a block. An object patch without `pinned: false` is a blind update under the lock
  * (no read, no token lookup; 404 from the update). Otherwise the row is re-read under the lock
  * (404 if gone) and the patch — the function form computed from that row and the arrival clock,
- * where it may throw (e.g. BadRequestError) to write nothing — is applied to it.
+ * where it may throw (e.g. BadRequestError) to write nothing — is applied to it. A patch whose
+ * new end is at or before now also reads the row: a move or resize the manual-mode sweep would
+ * discard is refused (ENDED_SLOT_MESSAGE, refuseSweptSlot), nothing written.
  *
  * Unpin fix: when the patch unpins a hand-placed task block that was never Started and has not
  * begun (isOrphanOnUnpin, clocked at arrival), the row is removed with its Google event instead
@@ -94,8 +132,10 @@ export async function updateBlock(
 ): Promise<{ result: UpdateBlockResult; replan: Promise<void> }> {
   const { app, deps } = ctx;
   const now = deps.now();
-  // Only a patch that is a function or unpins needs the row; any other is a blind update.
-  const blind = typeof patch === 'function' || patch.pinned === false ? null : patch;
+  // Only a patch that is a function, unpins, or ends the block at or before now (the manual-mode
+  // sweep check below) needs the row; any other is a blind update.
+  const endsInPast = (p: BlockPatch) => p.endsAt != null && p.endsAt.getTime() <= now;
+  const blind = typeof patch === 'function' || patch.pinned === false || endsInPast(patch) ? null : patch;
   const dataFor = (row: ScheduledBlock) => (typeof patch === 'function' ? patch(row, now) : patch);
   const removes = (row: ScheduledBlock, data: BlockPatch) => data.pinned === false && isOrphanOnUnpin(row, now);
   const onFailure = { fields: { blockId: id }, message: 'google write-back failed: unpinned block event not removed remotely' };
@@ -110,6 +150,9 @@ export async function updateBlock(
     // Decision 2026-11-30: a Started block is tracked work and always stays pinned (core treats it
     // as pinned whatever its flag). Nothing is written, nothing announced, no replan.
     if (data.pinned === false && row.startedAt != null) throw new BadRequestError(STARTED_UNPIN_MESSAGE);
+    // A move or resize onto a slot that has ended: refused when the manual-mode sweep would
+    // discard the result (the row's own task and Started state, the new end).
+    if (data.endsAt) await refuseSweptSlot(deps, userId, { taskId: row.taskId, startedAt: row.startedAt, endsAt: data.endsAt }, now);
     if (removes(row, data)) {
       if (isMirrored(row) && !token) return 'needs-token';
       await removeBlockAndEvent(app, deps, userId, row, token, onFailure);

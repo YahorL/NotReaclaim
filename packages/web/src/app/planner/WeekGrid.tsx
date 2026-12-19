@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { usePrefersReducedMotion } from '../../theme/usePrefersReducedMotion';
 import { useDroppable } from '@dnd-kit/core';
 import type { ScheduledBlock, CalendarEvent } from '../../api/types';
@@ -165,7 +165,8 @@ export interface WeekGridProps {
   onPrev: () => void;
   onToday: () => void;
   onNext: () => void;
-  onCommit: (id: string, patch: { startsAt?: string; endsAt?: string; pinned?: boolean }) => void;
+  /** Returns false when the planner refuses the change up front: the tile goes straight back. */
+  onCommit: (id: string, patch: { startsAt?: string; endsAt?: string; pinned?: boolean }) => void | false;
   /** Drag/resize commit for app-created calendar events (Google-owned events are read-only). */
   onCommitEvent?: (id: string, patch: { startsAt: string; endsAt: string }) => void;
   /** Compact layout only: a tap on an app-created event or blocked time opens the event editor. */
@@ -181,6 +182,8 @@ export interface WeekGridProps {
   dayStartMinute?: number;
   panelHidden?: boolean;
   onTogglePanel?: () => void;
+  /** The compact Tasks-sheet toggle, for a surface that hands focus back to it (Planner's task drawer). */
+  panelToggleRef?: Ref<HTMLButtonElement>;
   /** Below-md layout: narrow gutter, wrapped toolbar, Tasks sheet button, no legend. */
   compact?: boolean;
   /** Coarse pointer: long-press-armed drag, bigger resize target, always-visible actions. */
@@ -290,7 +293,7 @@ function toItems(blocks: ScheduledBlock[], events: CalendarEvent[], zone: string
 }
 
 export function WeekGrid(props: WeekGridProps) {
-  const { days, nowMs, weekLabel, blocks, events, onPrev, onToday, onNext, onCommit, onCommitEvent, onEditEvent, onDeleteBlock, onDeleteEvent, taskDrop = null, accents = {}, zone = 'UTC', dayStartMinute = 0, panelHidden, onTogglePanel, compact = false, coarse = false, onEditTask, selectedKey = null, onSelect, filters = ALL_SHOWN, onToggleFilter, landing, entranceKey = null, pendingKeys, runningKeys, dropPlaceholders = NO_PLACEHOLDERS } = props;
+  const { days, nowMs, weekLabel, blocks, events, onPrev, onToday, onNext, onCommit, onCommitEvent, onEditEvent, onDeleteBlock, onDeleteEvent, taskDrop = null, accents = {}, zone = 'UTC', dayStartMinute = 0, panelHidden, onTogglePanel, panelToggleRef, compact = false, coarse = false, onEditTask, selectedKey = null, onSelect, filters = ALL_SHOWN, onToggleFilter, landing, entranceKey = null, pendingKeys, runningKeys, dropPlaceholders = NO_PLACEHOLDERS } = props;
   const gridCols = `${timeGutterPx(compact)}px repeat(${days.length}, minmax(0, 1fr))`;
   const dataItems = toItems(blocks, events, zone);
   const [pending, setPending] = useState<Record<string, Pending>>({});
@@ -438,6 +441,7 @@ export function WeekGrid(props: WeekGridProps) {
         {onTogglePanel && (compact ? (
           <button
             type="button"
+            ref={panelToggleRef}
             data-testid="panel-sheet-toggle"
             aria-expanded={!panelHidden}
             onClick={onTogglePanel}
@@ -558,7 +562,12 @@ export function WeekGrid(props: WeekGridProps) {
                         startMs={it.startMs} endMs={it.endMs}
                         {...geometry}
                         startLabel={it.startLabel} title={it.title} kind={it.kind} pinned={it.pinned} started={it.started}
-                        onCommit={(patch) => { hold(it.key, Date.parse(patch.startsAt), Date.parse(patch.endsAt)); onCommit(blockId, patch); }}
+                        onCommit={(patch) => {
+                          hold(it.key, Date.parse(patch.startsAt), Date.parse(patch.endsAt));
+                          // Refused before any write: nothing will land, so drop the hold now
+                          // rather than after HOLD_TIMEOUT_MS.
+                          if (onCommit(blockId, patch) === false) dropPending(it.key);
+                        }}
                         onPreview={(s, e) => hold(it.key, s, e, false)}
                         describedBy={BLOCK_HELP_ID}
                         // Decision 2026-11-30: a Started block is never unpinned, and a running one has

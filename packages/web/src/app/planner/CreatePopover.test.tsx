@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, screen, fireEvent, waitFor } from '@testing-library/react';
 import { renderWithProviders, fakeApiClient } from '../../test/fakes';
 import { CreatePopover, CREATE_BUSY_HINT } from './CreatePopover';
 import { useCreateScheduledBlockMutation } from '../../api/queries';
@@ -7,6 +7,7 @@ import { ApiError } from '../../api/client';
 import { ToastProvider } from '../shell/ToastProvider';
 import { PlannerWriteFeedback } from '../shell/PlannerWriteFeedback';
 import { SAVE_FAILED_NO_RESPONSE } from '../lib/saveError';
+import { ENDED_SLOT_TEXT } from './endedSlot';
 
 const DAY = Date.parse('2026-01-05T00:00:00.000Z'); // local midnight, TZ=UTC
 // now fixed to 8 days before DAY so that localMidnight(now)+7d < DAY → due = DAY 23:59
@@ -587,5 +588,112 @@ describe('CreatePopover busy hint is about OTHER writes only (round 3)', () => {
     await waitFor(() => expect(createScheduledBlock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByTestId('create-submit')).toBeDisabled()); // its own pending state
     expect(screen.queryByTestId('create-busy-hint')).toBeNull();
+  });
+});
+
+describe('CreatePopover on a slot that has already ended (manual tracking)', () => {
+  // NOW is 12:00 on DAY; the default slot is 09:00–09:30, over and done with.
+  const NOW_ON_DAY = DAY + 12 * 3_600_000;
+  const props = { ...baseProps, now: () => NOW_ON_DAY };
+  const existing = [{ id: 't1', userId: 'u1', title: 'Existing job', priority: 2, durationMs: 3_600_000, dueBy: '2026-01-09T17:00:00.000Z', minChunkMs: 1, maxChunkMs: 1, categoryId: null, status: 'pending', createdAt: '', updatedAt: '' }];
+  const api = (requireStartToTrack: boolean | undefined, over = {}) => fakeApiClient({
+    getSettings: vi.fn(async () => ({ requireStartToTrack, timezone: 'UTC', dayStartMinute: 0 })),
+    listTasks: vi.fn(async () => existing),
+    ...over,
+  } as never);
+
+  it('task mode, new task: says why and disables Create — no task is created, no block sent', async () => {
+    const createTask = vi.fn(async () => ({ id: 't-9', title: 'Deep work' }));
+    const createScheduledBlock = vi.fn(async () => ({ id: 'b-9' }));
+    renderWithProviders(<CreatePopover {...props} />, { api: api(true, { createTask, createScheduledBlock }) });
+    fireEvent.click(screen.getByTestId('mode-task'));
+    fireEvent.change(screen.getByTestId('create-title'), { target: { value: 'Deep work' } });
+    expect(await screen.findByTestId('ended-slot-error')).toHaveTextContent(ENDED_SLOT_TEXT);
+    expect(screen.getByTestId('create-submit')).toBeDisabled();
+    // Enter in the title field submits too: it must not slip past the disabled button.
+    fireEvent.keyDown(screen.getByTestId('create-title'), { key: 'Enter' });
+    expect(createTask).not.toHaveBeenCalled();
+    expect(createScheduledBlock).not.toHaveBeenCalled();
+  });
+
+  it('task mode, an existing task: refused the same way', async () => {
+    renderWithProviders(<CreatePopover {...props} />, { api: api(true) });
+    fireEvent.click(screen.getByTestId('mode-task'));
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Existing job' })).toBeInTheDocument());
+    fireEvent.change(screen.getByTestId('task-select'), { target: { value: 't1' } });
+    expect(await screen.findByTestId('ended-slot-error')).toBeInTheDocument();
+    expect(screen.getByTestId('create-submit')).toBeDisabled();
+  });
+
+  it('event and blocked modes are untouched: a past calendar entry is a legitimate record', async () => {
+    renderWithProviders(<CreatePopover {...props} />, { api: api(true) });
+    await waitFor(() => expect(screen.getByTestId('create-popover')).toBeInTheDocument());
+    fireEvent.change(screen.getByTestId('create-title'), { target: { value: 'Standup' } });
+    expect(screen.queryByTestId('ended-slot-error')).toBeNull();
+    expect(screen.getByTestId('create-submit')).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId('mode-blocked'));
+    expect(screen.queryByTestId('ended-slot-error')).toBeNull();
+  });
+
+  it('automatic tracking: the same past slot is allowed (it is the time log)', async () => {
+    const createScheduledBlock = vi.fn(async () => ({ id: 'b-9' }));
+    const getSettings = vi.fn(async () => ({ requireStartToTrack: false, timezone: 'UTC', dayStartMinute: 0 }));
+    renderWithProviders(<CreatePopover {...props} />, { api: api(false, { createScheduledBlock, getSettings }) });
+    await waitFor(() => expect(getSettings).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('mode-task'));
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Existing job' })).toBeInTheDocument());
+    fireEvent.change(screen.getByTestId('task-select'), { target: { value: 't1' } });
+    expect(screen.queryByTestId('ended-slot-error')).toBeNull();
+    fireEvent.click(screen.getByTestId('create-submit'));
+    await waitFor(() => expect(createScheduledBlock).toHaveBeenCalledTimes(1));
+  });
+
+  it('a slot stretched past now is allowed again (the reason is derived, not latched)', async () => {
+    // 11:30–12:00 ends exactly now (refused); one step longer, 11:30–12:15, is still to end.
+    renderWithProviders(<CreatePopover {...props} startMin={690} />, { api: api(true) });
+    fireEvent.click(screen.getByTestId('mode-task'));
+    fireEvent.change(screen.getByTestId('create-title'), { target: { value: 'Deep work' } });
+    expect(await screen.findByTestId('ended-slot-error')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'increase slot' }));
+    expect(screen.queryByTestId('ended-slot-error')).toBeNull();
+    expect(screen.getByTestId('create-submit')).not.toBeDisabled();
+  });
+
+  it('the server still refusing (400) shows its reason inline', async () => {
+    const createScheduledBlock = vi.fn(async () => { throw new ApiError(400, 'bad_request', ENDED_SLOT_TEXT); });
+    // Settings not loaded: the web lets it through, the server refuses.
+    renderWithProviders(<CreatePopover {...props} />, { api: fakeApiClient({ listTasks: vi.fn(async () => existing), createScheduledBlock } as never) });
+    fireEvent.click(screen.getByTestId('mode-task'));
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Existing job' })).toBeInTheDocument());
+    fireEvent.change(screen.getByTestId('task-select'), { target: { value: 't1' } });
+    fireEvent.click(screen.getByTestId('create-submit'));
+    await waitFor(() => expect(screen.getByTestId('create-error')).toHaveTextContent(ENDED_SLOT_TEXT));
+  });
+});
+
+describe('CreatePopover when the slot ends while it is open (manual tracking)', () => {
+  it('the reason appears on its own at the slot end, and the disabled Create button is described by it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // 11:30–12:00 with the clock at 11:50: still to end when the popover opens.
+      let clock = DAY + (11 * 60 + 50) * 60_000;
+      const getSettings = vi.fn(async () => ({ requireStartToTrack: true, timezone: 'UTC', dayStartMinute: 0 }));
+      renderWithProviders(<CreatePopover {...baseProps} startMin={690} now={() => clock} />, { api: fakeApiClient({ getSettings } as never) });
+      fireEvent.click(screen.getByTestId('mode-task'));
+      fireEvent.change(screen.getByTestId('create-title'), { target: { value: 'Deep work' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); }); // the settings land
+      expect(getSettings).toHaveBeenCalled();
+      expect(screen.queryByTestId('ended-slot-error')).toBeNull();
+      expect(screen.getByTestId('create-submit')).not.toBeDisabled();
+      clock = DAY + 12 * 3_600_000 + 1_000;
+      await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000 + 10); });
+      const reason = screen.getByTestId('ended-slot-error');
+      expect(reason).toHaveTextContent(ENDED_SLOT_TEXT);
+      const submit = screen.getByTestId('create-submit');
+      expect(submit).toBeDisabled();
+      expect(submit.getAttribute('aria-describedby')?.split(' ')).toContain(reason.id);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
