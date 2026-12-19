@@ -5,7 +5,7 @@ import { toScheduledBlockInput } from './bridge.js';
 import { computeDesiredSchedule, type ComputeHooks } from './compute.js';
 import { SettingsRequiredError } from './errors.js';
 import type { SchedulingRepositories } from './assemble.js';
-import { horizonEndMs } from './time-windows.js';
+import { horizonEndMs, planningHorizonDays } from './time-windows.js';
 import { isFrozenTaskRow, isPinnedRow } from './spent.js';
 import type { HoldPredicate } from './hold.js';
 
@@ -929,7 +929,7 @@ export async function planLocally(
   const counts = await exclusive(async () => {
     const settings = await repos.settings.getByUserId(userId);
     if (!settings) throw new SettingsRequiredError(userId);
-    const horizonEnd = horizonEndMs(now, settings.horizonDays);
+    const horizonEnd = horizonEndMs(now, planningHorizonDays(settings.horizonDays));
     const desired = await computeDesiredSchedule(repos, userId, now, settings, { onTimezoneFallback });
     // No mirror locally, so nothing to push for pinned rows either: apply reports
     // pinnedSynced/pinnedFailed as 0 on this path.

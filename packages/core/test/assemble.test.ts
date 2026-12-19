@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { DateTime } from 'luxon';
 import { assembleScheduleInput } from '../src/assemble.js';
 import { SettingsRequiredError } from '../src/errors.js';
+import { horizonEndMs, MAX_HORIZON_DAYS, planningHorizonDays } from '../src/time-windows.js';
 import { fakeRepos, makeSettings, makeTask, makeHabit, makeEvent, makeBlock, makeCategory } from './fakes.js';
 
 const utc = (iso: string) => DateTime.fromISO(iso, { zone: 'utc' }).toMillis();
@@ -289,6 +290,36 @@ describe('assembleScheduleInput horizon', () => {
       'u1', now,
     );
     expect(input.horizon).toEqual({ start: now, end: now + 3 * MS_PER_DAY });
+  });
+
+  // A row saved before the cap keeps its value; planning uses MAX_HORIZON_DAYS. Uncapped, this
+  // horizon passes year 9999 and expanding its days alone takes minutes.
+  it('plans a stored horizonDays above MAX_HORIZON_DAYS exactly as MAX_HORIZON_DAYS', async () => {
+    const now = utc('2026-01-05T12:00:00');
+    const repos = (horizonDays: number) => fakeRepos({
+      settings: makeSettings({ horizonDays }),
+      categories: [makeCategory()],
+      tasks: [makeTask({ id: 't1', dueBy: null })],
+      habits: [makeHabit({ id: 'h1', eligibleDays: [1, 2, 3, 4, 5], preferredStartMinute: 540, preferredEndMinute: 600 })],
+    });
+    const capped = await assembleScheduleInput(repos(MAX_HORIZON_DAYS), 'u1', now);
+    expect(capped.horizon).toEqual({ start: now, end: now + 90 * MS_PER_DAY });
+    for (const stored of [91, 3_000_000]) {
+      expect(await assembleScheduleInput(repos(stored), 'u1', now), String(stored)).toEqual(capped);
+    }
+  });
+});
+
+describe('planningHorizonDays', () => {
+  it('is the stored value up to MAX_HORIZON_DAYS (90), then 90', () => {
+    expect(MAX_HORIZON_DAYS).toBe(90);
+    expect([1, 14, 89, 90, 91, 3_000_000].map(planningHorizonDays)).toEqual([1, 14, 89, 90, 90, 90]);
+  });
+
+  // assemble asks horizonEndMs / expandWorkingWindows for horizonDays + 1 (the day past the
+  // horizon, for its partial last day): at the cap that is 91 and must stay 91.
+  it('is applied where the setting is read, not inside horizonEndMs', () => {
+    expect(horizonEndMs(0, MAX_HORIZON_DAYS + 1)).toBe((MAX_HORIZON_DAYS + 1) * 24 * 60 * 60 * 1000);
   });
 });
 

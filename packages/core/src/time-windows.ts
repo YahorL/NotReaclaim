@@ -5,6 +5,22 @@ import { InvalidHorizonError, InvalidTimezoneError } from './errors.js';
 export const MS_PER_DAY = 24 * 60 * 60 * 1000;
 export const QUARTER_HOUR_MS = 15 * 60 * 1000;
 
+/**
+ * The longest planning horizon, in days. Settings writes refuse a larger `horizonDays`
+ * (server schemas.ts; the web Settings form mirrors it). Planning cost grows with the
+ * horizon, and a far one passes year 9999, which the database refuses.
+ */
+export const MAX_HORIZON_DAYS = 90;
+
+/**
+ * The horizon planning uses for a stored `horizonDays`: at most MAX_HORIZON_DAYS. A row saved
+ * before the cap keeps its value (GET /settings shows it); every read that turns the setting
+ * into a range goes through here, so all of them agree on the same end.
+ */
+export function planningHorizonDays(storedHorizonDays: number): number {
+  return Math.min(storedHorizonDays, MAX_HORIZON_DAYS);
+}
+
 /** End of the planning horizon: `horizonDays` whole days after `now` (epoch ms). */
 export function horizonEndMs(now: number, horizonDays: number): number {
   return now + horizonDays * MS_PER_DAY;

@@ -20,7 +20,7 @@ import type {
 } from '@notreclaim/db';
 import { toFixedEvent, toFlexibleTask, toScheduledBlock } from '@notreclaim/db/mappers';
 import {
-  atMinuteOfDay, expandWorkDays, expandWorkingWindows, horizonEndMs, isValidTimezone, usualStartMinute, type WorkingHourEntry,
+  atMinuteOfDay, expandWorkDays, expandWorkingWindows, horizonEndMs, isValidTimezone, planningHorizonDays, usualStartMinute, type WorkingHourEntry,
 } from './time-windows.js';
 import { currentWeekStart, edgeTierEnd, expandHabit, horizonEdgeDay, withoutEdgeDay } from './habit-expansion.js';
 import { SettingsRequiredError } from './errors.js';
@@ -109,7 +109,8 @@ export async function assembleScheduleInput(
   const zoneValid = isValidTimezone(settings.timezone);
   const timezone = zoneValid ? settings.timezone : 'UTC';
 
-  const horizonDays = settings.horizonDays;
+  // A row saved before the cap plans as MAX_HORIZON_DAYS (time-windows.ts planningHorizonDays).
+  const horizonDays = planningHorizonDays(settings.horizonDays);
   const horizonStart = new Date(now);
   const horizonEnd = new Date(horizonEndMs(now, horizonDays));
 

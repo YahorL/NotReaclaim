@@ -9,7 +9,7 @@
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import * as z from 'zod';
-import { computeSpentMs, coversTaskTime, horizonEndMs } from '@notreclaim/core';
+import { computeSpentMs, coversTaskTime, horizonEndMs, planningHorizonDays } from '@notreclaim/core';
 import { NotFoundError, type ScheduledBlock, type Settings, type Task } from '@notreclaim/db';
 import { BadRequestError } from '../../errors.js';
 import { createPinnedBlock, updateBlock, type BlockPatch, type UpdateBlockResult } from '../../services/blocks.js';
@@ -86,7 +86,7 @@ async function defaultPinMs(ctx: ToolContext, task: Pick<Task, 'id' | 'durationM
   const rows = (await ctx.deps.repos.scheduledBlocks.listByUserInRange(ctx.userId, new Date(0), END_OF_TIME))
     .filter((b) => b.taskId === task.id);
   const spentMs = computeSpentMs(task.id, rows, settings.requireStartToTrack, now);
-  const horizonEnd = horizonEndMs(now, settings.horizonDays);
+  const horizonEnd = horizonEndMs(now, planningHorizonDays(settings.horizonDays));
   const coveredMs = rows
     .filter((b) => coversTaskTime(b, now, settings, horizonEnd))
     .reduce((sum, b) => sum + (b.endsAt.getTime() - b.startsAt.getTime()), 0);

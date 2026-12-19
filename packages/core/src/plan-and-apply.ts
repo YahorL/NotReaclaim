@@ -7,7 +7,7 @@ import { SettingsRequiredError } from './errors.js';
 import { computeDesiredSchedule, type ComputeHooks } from './compute.js';
 import type { SchedulingRepositories } from './assemble.js';
 import { isHeldMirrored, type HoldPredicate } from './hold.js';
-import { horizonEndMs } from './time-windows.js';
+import { horizonEndMs, planningHorizonDays } from './time-windows.js';
 
 /**
  * Online passes per replan at most: the first plan, then a re-plan around each new set of rows
@@ -103,7 +103,7 @@ function addCounts(total: ApplyCounts, next: ApplyCounts, failures: boolean): Ap
  */
 export async function planAndApply(args: PlanAndApplyArgs): Promise<PlanAndApplyResult> {
   const { repos, scheduledBlocks, userId, now, settings } = args;
-  const horizonEnd = horizonEndMs(now, settings.horizonDays);
+  const horizonEnd = horizonEndMs(now, planningHorizonDays(settings.horizonDays));
   const mode = { requireStartToTrack: settings.requireStartToTrack, requireStartSince: settings.requireStartSince };
   const heldMirrored: HoldPredicate = (row: ScheduledBlock) => isHeldMirrored(row, now, mode);
 

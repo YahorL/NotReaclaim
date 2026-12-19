@@ -6,7 +6,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { DateTime } from 'luxon';
 import * as z from 'zod';
-import { computeDesiredSchedule, horizonEndMs, isDiscardableUnstarted, isValidTimezone, SettingsRequiredError } from '@notreclaim/core';
+import { computeDesiredSchedule, horizonEndMs, isDiscardableUnstarted, isValidTimezone, planningHorizonDays, SettingsRequiredError } from '@notreclaim/core';
 import { NotFoundError, type CalendarEvent, type ScheduledBlock, type Settings } from '@notreclaim/db';
 import { BadRequestError } from '../../errors.js';
 import { withSpent } from '../../services/tasks.js';
@@ -74,7 +74,7 @@ function withinBudget<T>(items: T[]): T[] {
 /** Every stored block still to come or running (it ends after `now`) and starting before the horizon end, by start. */
 async function upcomingRows(ctx: ToolContext, settings: Settings, now: number): Promise<ScheduledBlock[]> {
   const rows = await ctx.deps.repos.scheduledBlocks.listByUserInRange(
-    ctx.userId, new Date(now), new Date(horizonEndMs(now, settings.horizonDays)),
+    ctx.userId, new Date(now), new Date(horizonEndMs(now, planningHorizonDays(settings.horizonDays))),
   );
   return [...rows].sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
 }

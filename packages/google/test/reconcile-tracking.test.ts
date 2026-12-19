@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import type { ScheduledBlock, CreateScheduledBlockInput, UpdateScheduledBlockInput, Settings, Task, CalendarEvent, NotHereSlot } from '@notreclaim/db';
-import { computeSpentMs, exactStartMs, startBlockPatch, stopBlockEndMs, stopPauseUntilMs, type SchedulingRepositories } from '@notreclaim/core';
+import { computeSpentMs, exactStartMs, MAX_HORIZON_DAYS, MS_PER_DAY, startBlockPatch, stopBlockEndMs, stopPauseUntilMs, type SchedulingRepositories } from '@notreclaim/core';
 import { reconcile } from '../src/reconcile.js';
 import type { GoogleEvent, GoogleEventWrite, ListEventsArgs, ListEventsResult } from '../src/client.js';
 import { FakeGoogleClient, fakeTokenProvider, fakeUserRepo, makeScheduledBlock, makeSettings, makeTask, makeUser } from './fakes.js';
@@ -483,5 +483,19 @@ describe('"not here" on a HELD task through Google (review 2026-11-30)', () => {
     expect(w.writes()).toEqual({ ...before, insert: before.insert + 1 });
     expect(w.store.rows().find((r) => r.id === p2!.id)).toMatchObject({ engineKey: third.engineKey, startsAt: third.startsAt, googleEventId: third.googleEventId });
     expect(w.client.times()).toEqual(['09:00–10:00', '11:00–12:00', '12:00–13:00']);
+  });
+});
+
+// A row saved before horizonDays was capped keeps its value; the Google path plans as the cap.
+describe('a stored horizonDays above the cap (saved before it)', () => {
+  it('drift lists the calendar, and planning places, only up to now + 90 days', async () => {
+    const w = world({ requireStartToTrack: false, tasks: [task(2)] });
+    w.settings.horizonDays = 3_000_000;
+    const now = at('08:00');
+    await w.poll(now);
+    const timeMaxes = w.client.listCalls.map((c) => Date.parse(c.timeMax!));
+    expect(timeMaxes.length).toBeGreaterThan(0);
+    expect(timeMaxes.every((t) => t === now + MAX_HORIZON_DAYS * MS_PER_DAY)).toBe(true);
+    expect(w.rowTimes()).toEqual(['09:00–10:00', '10:00–11:00']);
   });
 });

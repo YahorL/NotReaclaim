@@ -2,6 +2,7 @@ import type { ScheduledBlockRepository, UserRepository } from '@notreclaim/db';
 import {
   planAndApply,
   horizonEndMs,
+  planningHorizonDays,
   MirrorEventGone,
   SettingsRequiredError,
   type BlocksRepo,
@@ -259,7 +260,7 @@ async function prepare(deps: ReconcileDeps, userId: string, now: number, exclusi
     calendarId,
     accessToken,
     now,
-    horizonEndMs(now, driftSettings.horizonDays),
+    horizonEndMs(now, planningHorizonDays(driftSettings.horizonDays)),
   );
   let driftResult: Awaited<ReturnType<typeof detectDrift>>;
   try {

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { computeDesiredSchedule, exactStartMs, horizonEndMs, isStoppable, startBlockPatch, stopBlockEndMs, stopPauseFor } from '@notreclaim/core';
+import { computeDesiredSchedule, exactStartMs, horizonEndMs, isStoppable, planningHorizonDays, startBlockPatch, stopBlockEndMs, stopPauseFor } from '@notreclaim/core';
 import { NotFoundError, type ScheduledBlock, type UpdateScheduledBlockInput } from '@notreclaim/db';
 import type { AppDeps, AfterMutation } from './app.js';
 import { isMirrored, prefetchAccessToken, type PrefetchedToken } from './google-writeback.js';
@@ -261,7 +261,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       const decision = task && stopPauseFor({
         task, stopped: row, newEndMs: end, blocks, requireStartToTrack: settings?.requireStartToTrack ?? false, now,
         // Planning's horizon (no settings row: no planning, so no horizon limit).
-        horizonEndMs: settings ? horizonEndMs(now, settings.horizonDays) : Number.POSITIVE_INFINITY,
+        horizonEndMs: settings ? horizonEndMs(now, planningHorizonDays(settings.horizonDays)) : Number.POSITIVE_INFINITY,
       });
       const stopped = await deps.repos.scheduledBlocks.update(userId, row.id, { endsAt: new Date(end), pinned: true });
       if (!task || !decision) return { stopped, pausedUntil: null };
