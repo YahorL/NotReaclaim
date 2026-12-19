@@ -48,6 +48,8 @@ describe('SignIn', () => {
       ['google_already_linked', 'That Google account is already linked to another NotReclaim account.'],
       // Two sign-ins for one Google account raced and nobody held it by the time the loser looked.
       ['google_sign_in_conflict', 'That account changed while you were signing in. Please try again.'],
+      // Google sign-in links by email only to a passwordless, unlinked account (2026-12-19).
+      ['google_email_taken', 'An account with this email already exists. Sign in with your password (or the Google account it already uses), then connect Google from Settings.'],
       ['something_new', "Sign-in didn't complete. Please try again."],
     ])('shows %s in plain language as an alert', async (code, message) => {
       renderWithProviders(<SignIn />, { initialEntries: [`/signin?error=${code}`] });

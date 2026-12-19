@@ -55,7 +55,8 @@ gate, deployment) plus small hardening — not a re-architecture.
 3. **Registration gate:** `REGISTRATION_MODE = closed | invite | open` (default `closed`),
    applied to **both** Google new-account creation and email+password registration. Owner
    bootstrap is via the **admin CLI** (`create-user`, by email, password optional); the
-   first "Sign in with Google" then **links by email** to that pre-created account.
+   first "Sign in with Google" then **links by email** to that pre-created account (only a
+   passwordless one: see branch 2 below).
 4. **Email flows deferred for v1:** no SMTP. Password resets via admin CLI. Add
    self-service verification/reset later (before opening to the public).
 5. **Deploy:** Docker Compose on a Proxmox VM/LXC, exposed via **Tailscale Serve**
@@ -125,7 +126,16 @@ tokens are not indefinite.
     `googleId` + refresh token to that existing account (no new user).
   - If **not** authenticated, the callback resolves identity by:
     1. existing user with this `googleId` → **login**;
-    2. else existing user with this **email** (from Google profile) → **link + login**;
+    2. else existing user with this **email** (from Google profile) → **link + login**,
+       *(updated 2026-12-19, owner decision "only passwordless accounts")* **only when that
+       account has no password and no Google link yet** (an admin `create-user --google-only`
+       account). NotReclaim never verifies the email an account registered or changed to, so
+       linking a password account by email let anyone pre-register a victim's address with a
+       password and collect the victim's Google id and calendar token on their first Google
+       sign-in. Otherwise the sign-in is refused with `google_email_taken` ("sign in with your
+       password, then connect Google from Settings"); a sign-in never moves an existing link
+       either (only the signed-in Settings link does). The link is a compare-and-set
+       (`users.setGoogleLink`) on both conditions;
     3. else **new email** → registration via Google, **gated**: `open` creates the account
        + default Settings; `invite` creates it only if a valid invite code was carried
        through the OAuth `state` (collected on the sign-in/register page before redirect);

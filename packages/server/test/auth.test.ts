@@ -16,15 +16,73 @@ describe('auth', () => {
     expect(res.json().userId).toBe('u1');
   });
 
-  it('callback links by email to an existing password account (branch 2)', async () => {
-    const ctx = buildTestApp({
-      registrationMode: 'closed',
-      users: [{ id: 'u5', email: 'a@example.com', passwordHash: 'h', isAdmin: false, googleId: null, googleRefreshToken: null, autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0) } as never],
+  // Branch 2 (owner decision 2026-12-19, "only passwordless accounts"): NotReclaim never verifies
+  // the email an account was registered (or PATCHed) with, so a sign-in links by email only to an
+  // account with no password and no Google link yet — else anyone could pre-register a victim's
+  // address with a password and collect their Google id and calendar token on first sign-in.
+  describe('Google sign-in to an account found by email (branch 2)', () => {
+    const user = (over: Record<string, unknown>) => ({
+      id: 'u5', email: 'a@example.com', passwordHash: null, isAdmin: false, googleId: null, googleRefreshToken: null,
+      googleAuthBrokenAt: null, autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0), ...over,
     });
+    const WEB = 'http://localhost:5173';
+
+    it('refuses an account that has a password: nothing linked, no token stored, no session', async () => {
+      const ctx = buildTestApp({ webClientUrl: WEB, registrationMode: 'closed', users: [user({ passwordHash: 'h' })] as never });
+      const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
+      expect(res.statusCode).toBe(302);
+      expect(res.headers.location).toBe(`${WEB}/auth/callback#error=google_email_taken`);
+      expect(await ctx.users.findById('u5')).toMatchObject({ googleId: null, googleRefreshToken: null });
+      expect(ctx.emitted).toEqual([]);
+    });
+
+    it('answers JSON clients 409 google_email_taken, naming no user', async () => {
+      const ctx = buildTestApp({ users: [user({ passwordHash: 'h' })] as never });
+      const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({ code: 'google_email_taken' });
+      expect(res.body).not.toContain('u5');
+      expect(res.body).not.toContain('token');
+    });
+
+    it('links and signs in a passwordless account with no Google link (admin create-user --google-only)', async () => {
+      // What `admin create-user --email a@example.com --google-only` stores: no password, no Google id.
+      const ctx = buildTestApp({ registrationMode: 'closed', users: [user({})] as never });
+      const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
+      expect(res.statusCode).toBe(200);
+      expect(res.json().userId).toBe('u5');
+      expect(await ctx.users.findById('u5')).toMatchObject({ googleId: 'g-1', googleRefreshToken: 'enc' });
+      // The next sign-in finds it by its Google id (branch 1).
+      const again = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
+      expect(again.json().userId).toBe('u5');
+    });
+
+    it('refuses a passwordless account already linked to another Google account, leaving that link alone', async () => {
+      const ctx = buildTestApp({ webClientUrl: WEB, users: [user({ googleId: 'g-other', googleRefreshToken: 'enc-other' })] as never });
+      const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
+      expect(res.headers.location).toBe(`${WEB}/auth/callback#error=google_email_taken`);
+      expect(await ctx.users.findById('u5')).toMatchObject({ googleId: 'g-other', googleRefreshToken: 'enc-other' });
+    });
+
+    it('refuses when a password was set between the lookup and the link (the link is conditional)', async () => {
+      const ctx = buildTestApp({ webClientUrl: WEB, users: [user({ passwordHash: 'h' })] as never });
+      vi.spyOn(ctx.users, 'findByEmail').mockResolvedValueOnce(user({}) as never); // the stale, passwordless read
+      const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
+      expect(res.headers.location).toBe(`${WEB}/auth/callback#error=google_email_taken`);
+      expect((await ctx.users.findById('u5'))?.googleId).toBeNull();
+    });
+  });
+
+  it('branch 1 refreshes only the token, and refuses if the holder re-linked another Google account meanwhile', async () => {
+    const WEB = 'http://localhost:5173';
+    const ctx = buildTestApp({ webClientUrl: WEB });
+    // u1 held g-1 when branch 1 looked; it has since linked g-2 from Settings.
+    const stale = await ctx.users.findById('u1');
+    await ctx.users.update('u1', { googleId: 'g-2', googleRefreshToken: 'enc-g2' });
+    vi.spyOn(ctx.users, 'findByGoogleId').mockResolvedValue(stale);
     const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
-    expect(res.statusCode).toBe(200);
-    expect(res.json().userId).toBe('u5');
-    expect((await ctx.users.findById('u5'))?.googleId).toBe('g-1'); // linked
+    expect(res.headers.location).toBe(`${WEB}/auth/callback#error=google_sign_in_conflict`);
+    expect(await ctx.users.findById('u1')).toMatchObject({ googleId: 'g-2', googleRefreshToken: 'enc-g2' });
   });
 
   it('callback refuses to link or create on an UNVERIFIED google email', async () => {
@@ -133,20 +191,22 @@ describe('auth', () => {
     });
   });
 
-  // Two sign-in callbacks for the same Google account at once (two tabs, a double submit): the
-  // lookups of one can miss what the other is writing, and the unique googleId / email then
-  // refuses the write. The loser signs in whoever now holds the Google account (the winner's
-  // outcome), else asks for a retry; it never answers raw 409 JSON or leaves a half-made user.
-  describe('Google sign-in racing a concurrent callback', () => {
+  // Two sign-in callbacks for the same Google account at once — from two browsers or devices: one
+  // browser cannot race itself (one nonce cookie per browser, each state used once). The lookups
+  // of one can miss what the other is writing, and the unique googleId / email then refuses the
+  // write. The loser signs in whoever now holds the Google account (the winner's outcome), else
+  // asks for a retry; it never answers raw 409 JSON or leaves a half-made user.
+  describe('Google sign-in racing a concurrent callback from another device', () => {
     const row = (id: string, email: string, googleId: string | null) => ({
-      id, email, passwordHash: googleId ? null : 'h', isAdmin: false, googleId, googleRefreshToken: googleId ? `enc-${id}` : null,
+      id, email, passwordHash: null, isAdmin: false, googleId, googleRefreshToken: googleId ? `enc-${id}` : null,
       googleAuthBrokenAt: null, autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0),
     });
     const WEB = 'http://localhost:5173';
     const signedInAs = (location: string) => new URLSearchParams(new URL(location).hash.slice(1)).get('userId');
 
     describe('known email, Google id linked elsewhere in the meantime (branch 2)', () => {
-      // u5 owns the email; u7 got g-1 (the Google account signing in) after branch 1 looked.
+      // u5 (passwordless, unlinked) owns the email; u7 got g-1 (the Google account signing in)
+      // after branch 1 looked, so the conditional link to u5 hits the unique googleId.
       const build = () => buildTestApp({ webClientUrl: WEB, users: [row('u5', 'a@example.com', null), row('u7', 'other@example.com', 'g-1')] as never });
 
       it('signs in the user who now holds the Google account, leaving the email account unlinked', async () => {
@@ -191,6 +251,8 @@ describe('auth', () => {
         expect(signedInAs(res.headers.location as string)).toBe('u1');
         expect(create).toHaveBeenCalledTimes(1); // it did try, and the unique columns refused it
         expect(await ctx.users.findById('u2')).toBeNull();
+        // The winner may still be between its create and its defaults: the loser makes sure of them.
+        expect(await ctx.settings.getByUserId('u1')).not.toBeNull();
       });
 
       it('two callbacks really in flight together end signed in to one and the same new account', async () => {
@@ -218,7 +280,7 @@ describe('auth', () => {
 
       it('asks for a retry, creating nothing, when the email was taken by an account without this Google id', async () => {
         // A password registration for the same address landed between the lookup and the create.
-        const ctx = buildTestApp({ webClientUrl: WEB, registrationMode: 'open', users: [row('u1', 'a@example.com', null)] as never });
+        const ctx = buildTestApp({ webClientUrl: WEB, registrationMode: 'open', users: [{ ...row('u1', 'a@example.com', null), passwordHash: 'h' }] as never });
         vi.spyOn(ctx.users, 'findByEmail').mockResolvedValueOnce(null);
         const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
         expect(res.statusCode).toBe(302);

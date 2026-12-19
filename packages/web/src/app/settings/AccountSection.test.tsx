@@ -72,6 +72,9 @@ describe('AccountSection', () => {
       ['invalid_state', /expired or was started in another tab/i],
       ['google_error', /couldn't complete/i],
       ['google_already_linked', /already linked to another NotReclaim account/i],
+      // Sign-in codes that reach Settings when AuthCallback finds a stored session.
+      ['google_sign_in_conflict', /changed while Google was connecting/i],
+      ['google_email_taken', /can't take over an existing account with that email/i],
       ['something_new', /didn't complete/i],
     ])('shows %s as a dismissible alert in the Google area', async (code, text) => {
       renderWithProviders(<AccountSection />, {

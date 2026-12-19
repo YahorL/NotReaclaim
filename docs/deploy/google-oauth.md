@@ -40,5 +40,13 @@ Notes
   request carrying the name twice). The price of `Path=/` is that the cookie rides along on the
   app's other same-origin requests while it lives — at most 10 minutes, and the callback clears
   it. Over plain http (local dev) there is no such protection.
+- Signing in with Google finds the account by its Google id first. If none has it, it links by
+  the verified Google email **only to an account with no password and no Google link yet** —
+  what `admin create-user --google-only` makes, so that account's first Google sign-in links it.
+  An account that has a password is never linked by sign-in (NotReclaim does not verify the
+  emails accounts register with, so linking one would hand a stranger's Google calendar to
+  whoever registered that address): its owner signs in with the password and uses **Connect
+  Google** in Settings. The refused sign-in lands on the sign-in page with
+  `?error=google_email_taken`.
 - Going public (REGISTRATION_MODE=open, many users) requires moving the consent screen to
   **In production** and passing Google verification (incl. a CASA assessment for Calendar).

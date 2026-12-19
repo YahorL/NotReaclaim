@@ -56,7 +56,7 @@ export interface AppDeps {
     calendarEvents: Pick<CalendarEventRepository, 'listByUserInRange' | 'create' | 'setGoogleIds' | 'clearGoogleIds' | 'findById' | 'update' | 'rewriteOwnEdit' | 'delete'>;
     categories: CategoryRepository;
     subtasks: SubtaskRepository;
-    users: Pick<UserRepository, 'findById' | 'findByEmail' | 'findByGoogleId' | 'create' | 'update' | 'setGoogleAuthBroken'>;
+    users: Pick<UserRepository, 'findById' | 'findByEmail' | 'findByGoogleId' | 'create' | 'update' | 'setGoogleAuthBroken' | 'setGoogleLink'>;
     invites: Pick<InviteCodeRepository, 'tryConsume'>;
     /**
      * Always present (Settings → Connected apps works with the MCP flag off). By consumer: the MCP

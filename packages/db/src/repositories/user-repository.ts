@@ -64,6 +64,28 @@ export function createUserRepository(prisma: PrismaClient) {
       return result.count === 1;
     },
 
+    /**
+     * Compare-and-set for the Google sign-in: writes the Google id and refresh token only while the
+     * row still links `expect.googleId` (null: not linked) and, with `expect.passwordless`, has no
+     * password. Returns whether THIS call wrote, so a sign-in never moves a link or overwrites a
+     * re-link that landed after its lookup. A Google id another user holds is a ConflictError.
+     */
+    async setGoogleLink(
+      id: string,
+      link: { googleId: string; googleRefreshToken: string },
+      expect: { googleId: string | null; passwordless?: boolean },
+    ): Promise<boolean> {
+      try {
+        const result = await prisma.user.updateMany({
+          where: { id, googleId: expect.googleId, ...(expect.passwordless ? { passwordHash: null } : {}) },
+          data: link,
+        });
+        return result.count === 1;
+      } catch (error) {
+        translatePrismaError(error);
+      }
+    },
+
     update(id: string, data: UpdateUserInput): Promise<User> {
       return updateOwned(
         `User ${id} not found`,
