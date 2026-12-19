@@ -3,7 +3,7 @@ import type { Settings, Task } from '@notreclaim/db';
 import { toolContext } from '../fakes.js';
 import { createTaskTool, updateTaskTool } from '../../src/mcp/tools/tasks.js';
 import { buildOAuthTestApp, issueTokens } from './oauth-flow.js';
-import { callTool } from './mcp-client.js';
+import { callMcp, callTool } from './mcp-client.js';
 
 // The task tools call the same service as PATCH/POST /tasks, so the piece limit (checked there on
 // the merged row) binds them too; the title limit is also on the tool's own input shape.
@@ -78,5 +78,18 @@ describe('MCP task tools: the title limit', () => {
     }
     const ok = await callTool(built, accessToken, 'create_task', { title: ` ${'x'.repeat(500)} `, durationMinutes: 30 });
     expect(ok.body.result.isError).toBeUndefined();
+  });
+});
+
+describe('MCP tools/list advertises the limits', () => {
+  it('title fields have maxLength 500; minutes stay 1..10,080', async () => {
+    const built = buildOAuthTestApp({ now: () => NOW, settings: settingsRow() });
+    const { accessToken } = await issueTokens(built);
+    const tools = (await callMcp(built, accessToken, 'tools/list')).body.result.tools as Array<{ name: string; inputSchema: any }>;
+    const props = (name: string) => tools.find((t) => t.name === name)!.inputSchema.properties;
+    for (const name of ['create_task', 'update_task', 'add_subtask', 'update_subtask']) {
+      expect(props(name).title, name).toMatchObject({ type: 'string', minLength: 1, maxLength: 500 });
+    }
+    expect(props('create_task').durationMinutes).toMatchObject({ minimum: 1, maximum: 10_080 });
   });
 });
