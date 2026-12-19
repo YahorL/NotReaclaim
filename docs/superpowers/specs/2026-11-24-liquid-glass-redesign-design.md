@@ -108,7 +108,7 @@ All blocks: `rounded-event`, `px-[9px] py-1.5`, time label 11px tabular, title 1
 | Pinned habit | block, `habitId`, `pinned` | `.block-habit` + pin | pin | Yes | yes | select | "Habit · Pinned" | **Unpin** | `data-kind=habit data-pinned=true` |
 | Started task | block with `startedAt != null` | task look + 3px accent left bar + "Now" dot when running | play/clock | Yes (unchanged rules) | yes | select | "Task · In progress" | Stop (if running) / Unpin | `data-started=true` |
 
-Hover × delete stays on every block that has `onDelete` today (touch: always visible). The R9 Unpin button becomes the pin icon button (aria-label "Unpin") — still a separate `<button>`, never nested inside the block's focus target (see §5.2 structure).
+Hover × delete stays on every block that has `onDelete` today. *(Updated 2026-12-19, owner decision: a touch screen shows no × on any tile — a tap opens the detail card, whose Delete replaces it. A fine pointer keeps the hover ×.)* The R9 Unpin button becomes the pin icon button (aria-label "Unpin") — still a separate `<button>`, never nested inside the block's focus target (see §5.2 structure).
 
 ## 4. Per-screen component mapping
 
@@ -187,7 +187,7 @@ Token restyle only (glass card on `bg-page`), theme applies (pre-paint script ru
 
 **Keyboard.** Focused movable block: ↑/↓ ±15 min, ←/→ ±1 day (clamped to rendered days; at the edge, no-op + toast "Use the arrows above to see more days"), Shift+↑/↓ shorter/longer by 15 (min 15). Each key press commits immediately through the same mutation (debounced 400ms per block so key-repeat does not flood: preview moves instantly, one PATCH after the last key) and keeps focus on the block (stable key → same element). Enter/Space = select (detail card). Escape = deselect. Locked: any arrow → shake + toast. Delete key on a block with `onDelete` → same as ×.
 
-**Click vs drag.** A press that crossed the drag threshold swallows the following `click` (no selection toggle). At md+ (any pointer, incl. iPad touch): click/tap selects (detail card) — a change from today, where a coarse tap at md+ opens the TaskDrawer directly (Q6). Compact layout (below md), where the side panel is a sheet: **tap keeps today's behaviour and opens the drawer directly** (TaskDrawer for task blocks, EventDrawer for app events/blocked time; Google meetings and habit blocks show a toast "Synced from Google" / "Edit habits on the Habits page"). The detail card is an md+ feature.
+**Click vs drag.** A press that crossed the drag threshold swallows the following `click` (no selection toggle). At md+ (any pointer, incl. iPad touch): click/tap selects (detail card) — a change from today, where a coarse tap at md+ opens the TaskDrawer directly (Q6). Compact layout (below md), where the side panel is a sheet: ~~tap keeps today's behaviour and opens the drawer directly~~ *(updated 2026-12-19, owner decision)* a tap selects too, and the detail card opens as a bottom sheet (`Sheet fitContent`); its Open task / Open event close it and open the drawer, which hands focus back to the tile. Habit and Google tiles, which used to toast, open the card as well.
 
 **Locked shake + toast.** `pointerdown` or arrow on a Google meeting → `animate-shake` (450ms) via a `data-shake` key bump, plus toast. No capture, no drag.
 
@@ -325,21 +325,21 @@ Glass panels `animate-rise` (600ms, stagger 60ms via inline `animationDelay`) on
 - **CalendarBlock:**
   - The body button holds a full-height inner wrapper. A `<button>` vertically centres content taller than itself, which pushed a short tile's time label above its top edge.
   - Titles wrap by word and clip, never `overflow-wrap:anywhere` (that stacked letters in narrow lanes).
-  - Right padding is reserved only for what is always visible in the corner cluster: lock/pin, plus × on coarse pointers.
+  - Right padding is reserved only for what is always visible in the corner cluster: the lock/pin. (Until 2026-12-19 also the × on coarse pointers; a touch tile no longer shows a ×.)
   - Accessible name: "<title>, <Wed 9:00 AM – 10:00 AM>, <locked, synced from Google | movable, drag to reschedule>". **P4** should add the arrow-key wording and `aria-describedby` once keyboard moves exist.
   - Started tasks get a 3px accent bar (`started-bar`). There is no play icon or "Now" dot: the pin keeps the icon slot.
 - **Times:** `formatHm` now renders the unpadded hour ("9:00 AM", `hour: 'numeric'`, still the user's locale), matching the design and the detail/Next-up cards. Its callers are all planner surfaces: tile labels, tile accessible names, the drag/resize label and the CreatePopover slot label.
 - **Legend:** four static items (Meetings swatch, Movable dashed swatch, Locked icon, Blocked hatch). P4 turns the first two into the filter toggles.
 - **Selection (§5.4, Q6 default applied):**
   - **md+, any pointer:** a click, tap or Enter selects. Behaviour changes: an iPad tap no longer opens the TaskDrawer, and a desktop click on an app event no longer opens the EventDrawer. The card's Open buttons do both.
-  - **Below md:** a tap opens the TaskDrawer or EventDrawer. Habit and Google tiles toast "Edit habits on the Habits page" / "Synced from Google Calendar" (they have no drawer). One change: before P3, a task tile opened its drawer only on a coarse pointer, so a mouse click below md did nothing. Now any pointer below md opens it.
+  - **Below md:** *(updated 2026-12-19, owner decision)* a tap selects as at md+, and the detail card opens as a bottom sheet ("Block details"; dismissed by its ✕, the backdrop or Escape like the other sheets). Open task / Open event close it and open the drawer sheet (never two sheets at once); the drawer returns focus to the tile. Habit and Google tiles open the card too (they used to toast). A long press lifted in place still counts as a tap on a movable tile (§ Mouse threshold); the click after a refused long press on a locked Google tile selects nothing.
   - Escape deselects unless an overlay (`isOverlayOpen()`: dialog, sheet, menu, create popover) is open or the Escape was already handled.
   - Keyboard selection moves focus to the card heading. Closing the card hands focus back to the tile's body.
   - **Known:** the desktop TaskDrawer does not close on Esc (pre-existing). Esc with a drawer open deselects the card underneath.
 - **Detail card with the panel hidden** floats at the grid's bottom-right (`absolute`, `shadow-lift`) instead of taking a side column. Narrowing the grid would change `daysThatFit` and could page the selected block out of view, which clears the selection.
 - **Detail card actions follow §5.4 literally:**
-  - Stop (running) > Unpin (pinned) > Delete. A pinned tile's card has no Delete; the hover × on the tile still deletes.
-  - Google meetings get no primary or secondary action, only "Synced from Google Calendar — edit it there".
+  - Stop (running) alone; otherwise Unpin (pinned, never Started) and Delete side by side. *(Updated 2026-12-19: the card is the touch path to delete — touch tiles have no × — so a pinned tile's card gained Delete beside Unpin.)*
+  - Google meetings get no primary action and no Unpin, only "Synced from Google Calendar — edit it there" and *(updated 2026-12-19)* Delete, as their tile's × already allowed (it deletes the event, on Google too, without a confirmation).
 - **UnscheduledCard:**
   - Copy is "Couldn't schedule everything · didn't fit in your free time": entries include habits, so it does not say "tasks".
   - "+N more" switches the panel to All tasks and shows it (desktop: un-hides it; compact: opens the Tasks sheet). Without `onShowAll` it unfolds inline.
