@@ -39,6 +39,8 @@ export interface BlockDetailCardProps {
   onUnpin?: () => void;
   onStop?: () => void;
   onDelete?: () => void;
+  /** Phones: shown inside a Sheet, which brings the surface and the ✕ — the card drops its own. */
+  inSheet?: boolean;
   className?: string;
 }
 
@@ -66,7 +68,7 @@ const ACTION = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-pil
  * on a Google meeting too (its × deletes the event).
  */
 export function BlockDetailCard({
-  detail, zone, task = null, autoFocus = false, onClose, onOpenTask, onOpenEvent, onOpenHabits, onUnpin, onStop, onDelete, className = '',
+  detail, zone, task = null, autoFocus = false, onClose, onOpenTask, onOpenEvent, onOpenHabits, onUnpin, onStop, onDelete, inSheet = false, className = '',
 }: BlockDetailCardProps) {
   // A piece running without a Start (automatic tracking) is in progress too.
   const v = blockVariant({ kind: detail.kind, source: detail.source, pinned: detail.pinned, started: detail.started || detail.running });
@@ -97,7 +99,7 @@ export function BlockDetailCard({
       data-kind={detail.kind}
       data-locked={v.locked}
       aria-labelledby="block-detail-title"
-      className={`glass flex shrink-0 flex-col gap-4 rounded-panel p-5 ${className}`}
+      className={`flex shrink-0 flex-col gap-4 ${inSheet ? 'px-3 pb-3' : 'glass rounded-panel p-5'} ${className}`}
     >
       <div className="flex items-start justify-between gap-3">
         <span data-testid="detail-chip" className="chip">
@@ -105,14 +107,16 @@ export function BlockDetailCard({
           {v.icon === 'pin' && <Icons.pin size={12} />}
           {v.chip}
         </span>
-        <button
-          type="button"
-          aria-label="Close details"
-          onClick={onClose}
-          className="btn-glass flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-        >
-          <Icons.close size={16} />
-        </button>
+        {!inSheet && (
+          <button
+            type="button"
+            aria-label="Close details"
+            onClick={onClose}
+            className="btn-glass flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          >
+            <Icons.close size={16} />
+          </button>
+        )}
       </div>
 
       <div>

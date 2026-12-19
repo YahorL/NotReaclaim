@@ -758,13 +758,6 @@ describe('InteractiveBlock on a coarse pointer', () => {
     fireEvent.keyDown(screen.getByTestId('block-body'), { key: 'Delete' });
     expect(onDelete).toHaveBeenCalledTimes(1);
   });
-
-  it('keepDeleteOnTouch shows the delete button without a hover on touch', () => {
-    render(<InteractiveBlock {...coarseProps} onCommit={vi.fn()} onDelete={vi.fn()} keepDeleteOnTouch />);
-    const btn = screen.getByRole('button', { name: /delete block/i, hidden: true });
-    expect(btn).toHaveAttribute('data-always-visible', 'true');
-    expect(btn.className).not.toContain('hidden');
-  });
 });
 
 describe('InteractiveBlock scroll compensation', () => {

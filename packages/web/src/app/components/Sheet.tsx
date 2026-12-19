@@ -22,6 +22,8 @@ export interface SheetProps {
   children: ReactNode;
   /** Full-viewport variant for drawers: `h-dvh` with square top corners. Default: the 70dvh sheet. */
   fullScreen?: boolean;
+  /** As tall as its content, up to 85dvh (the planner's block detail card). Ignored with `fullScreen`. */
+  fitContent?: boolean;
   /** Scroll the sheet body. Off by default — PlannerTaskPanel owns its own inner scroll region. */
   scrollBody?: boolean;
   /** Where focus returns on close, when the element focused at open is a poor target (see useFocusTrap). */
@@ -140,13 +142,13 @@ export function useFocusTrap<T extends HTMLElement>(ref: RefObject<T>, { onEscap
  *
  * Only rendered on the compact layout — desktop surfaces keep their inline panels and wrappers.
  */
-export function Sheet({ label, onClose, children, fullScreen = false, scrollBody = false, collapsed = false, restoreTo }: SheetProps): ReactElement {
+export function Sheet({ label, onClose, children, fullScreen = false, fitContent = false, scrollBody = false, collapsed = false, restoreTo }: SheetProps): ReactElement {
   const dialogRef = useRef<HTMLDivElement>(null);
   // A collapsed sheet has focus out on the grid mid-drag, so Escape reaches dnd-kit and cancels
   // the drag instead of closing the sheet: intended.
   const onKeyDown = useFocusTrap(dialogRef, { onEscape: onClose, restoreTo });
 
-  const frameClass = fullScreen ? `${FRAME} h-dvh` : `${FRAME} h-[70dvh] rounded-t-[26px]`;
+  const frameClass = fullScreen ? `${FRAME} h-dvh` : fitContent ? `${FRAME} max-h-[85dvh] rounded-t-[26px]` : `${FRAME} h-[70dvh] rounded-t-[26px]`;
   const bodyClass = scrollBody
     ? 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-2 pb-2'
     : 'flex min-h-0 flex-1 flex-col overflow-hidden overscroll-contain px-2 pb-2';

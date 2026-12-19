@@ -169,8 +169,6 @@ export interface WeekGridProps {
   onCommit: (id: string, patch: { startsAt?: string; endsAt?: string; pinned?: boolean }) => void | false;
   /** Drag/resize commit for app-created calendar events (Google-owned events are read-only). */
   onCommitEvent?: (id: string, patch: { startsAt: string; endsAt: string }) => void;
-  /** Compact layout only: a tap on an app-created event or blocked time opens the event editor. */
-  onEditEvent?: (event: CalendarEvent) => void;
   onDeleteBlock?: (id: string) => void;
   onDeleteEvent?: (id: string) => void;
   /** Live drop target while a task card is dragged over the grid (owned by Planner's DndContext). */
@@ -186,14 +184,11 @@ export interface WeekGridProps {
   panelToggleRef?: Ref<HTMLButtonElement>;
   /** Below-md layout: narrow gutter, wrapped toolbar, Tasks sheet button, no legend. */
   compact?: boolean;
-  /** Coarse pointer: long-press-armed drag, bigger resize target, always-visible actions. */
+  /** Coarse pointer: long-press-armed drag, bigger resize target, no tile × (the detail card deletes). */
   coarse?: boolean;
-  /** Compact layout only: a tap on a task block opens that task's drawer (the detail card is an
-   *  md+ feature, spec §5.2). */
-  onEditTask?: (taskId: string) => void;
   /** The selected block (`b:<id>` / `e:<id>`), outlined. */
   selectedKey?: string | null;
-  /** md+: a click / tap / Enter on a block selects it (the Planner shows its detail card).
+  /** A click / tap / Enter on a block selects it (the Planner shows its detail card; a sheet below md).
    *  `keyboard` = the selection came from the keyboard (focus moves to the card). */
   onSelect?: (key: string, opts: { keyboard: boolean }) => void;
   /** Meetings / Movable visibility (spec §5.3). Hidden tiles stay mounted, faded out. */
@@ -293,7 +288,7 @@ function toItems(blocks: ScheduledBlock[], events: CalendarEvent[], zone: string
 }
 
 export function WeekGrid(props: WeekGridProps) {
-  const { days, nowMs, weekLabel, blocks, events, onPrev, onToday, onNext, onCommit, onCommitEvent, onEditEvent, onDeleteBlock, onDeleteEvent, taskDrop = null, accents = {}, zone = 'UTC', dayStartMinute = 0, panelHidden, onTogglePanel, panelToggleRef, compact = false, coarse = false, onEditTask, selectedKey = null, onSelect, filters = ALL_SHOWN, onToggleFilter, landing, entranceKey = null, pendingKeys, runningKeys, dropPlaceholders = NO_PLACEHOLDERS } = props;
+  const { days, nowMs, weekLabel, blocks, events, onPrev, onToday, onNext, onCommit, onCommitEvent, onDeleteBlock, onDeleteEvent, taskDrop = null, accents = {}, zone = 'UTC', dayStartMinute = 0, panelHidden, onTogglePanel, panelToggleRef, compact = false, coarse = false, selectedKey = null, onSelect, filters = ALL_SHOWN, onToggleFilter, landing, entranceKey = null, pendingKeys, runningKeys, dropPlaceholders = NO_PLACEHOLDERS } = props;
   const gridCols = `${timeGutterPx(compact)}px repeat(${days.length}, minmax(0, 1fr))`;
   const dataItems = toItems(blocks, events, zone);
   const [pending, setPending] = useState<Record<string, Pending>>({});
@@ -371,20 +366,11 @@ export function WeekGrid(props: WeekGridProps) {
   useEffect(() => () => { holdTimers.current.forEach(clearTimeout); }, []);
 
   /**
-   * A click (a press that did not drag) or Enter on a block. At md+ it selects (detail card,
-   * spec §5.4) — for mouse and touch alike. Below md the side panel is a sheet, so a tap keeps the
-   * old behaviour and opens the drawer directly; the two kinds with no drawer say why.
+   * A click (a press that did not drag) or Enter on a block selects it, and the Planner shows its
+   * detail card (spec §5.4) — inline at md+, as a bottom sheet below md (owner decision
+   * 2026-12-19: the card's Open task / Open event lead on to the drawer, its Delete replaces the ×).
    */
-  const activate = (it: Item, keyboard: boolean) => {
-    if (!compact) { onSelect?.(it.key, { keyboard }); return; }
-    if (it.blockId) {
-      if (it.taskId) onEditTask?.(it.taskId);
-      else toast.show('Edit habits on the Habits page');
-      return;
-    }
-    if (it.event?.source === 'app') onEditEvent?.(it.event);
-    else toast.show('Synced from Google Calendar', { icon: 'lock' });
-  };
+  const activate = (it: Item, keyboard: boolean) => onSelect?.(it.key, { keyboard });
   const n = days.length;
   const todayIndex = days.findIndex((d) => isToday(nowMs, d));
   const todayLine = todayIndex >= 0 ? nowLine(nowMs, days[todayIndex]!) : null;
@@ -576,9 +562,6 @@ export function WeekGrid(props: WeekGridProps) {
                         onDelete={onDeleteBlock && !runningKeys?.has(it.key) ? () => onDeleteBlock(blockId) : undefined}
                         // "Not here" (2026-12-01): × on a tile still to come plans its time elsewhere.
                         deleteLabel={it.startMs > nowMs ? 'Not here — plan this elsewhere' : 'Delete block'}
-                        // No × on touch: a tap opens the detail card (Delete). Below md a tap opens
-                        // the task drawer or a toast instead, so the × stays there (see `activate`).
-                        keepDeleteOnTouch={compact}
                         onClick={(keyboard) => activate(it, keyboard)}
                         blockKey={it.key}
                         selected={selectedKey === it.key}
@@ -646,8 +629,6 @@ export function WeekGrid(props: WeekGridProps) {
                       durationMin={(it.endMs - it.startMs) / MS_PER_MIN}
                       dayIndex={g.dayIndex}
                       coarse={coarse}
-                      // Below md a tap on a Google meeting only toasts: keep its × on touch there.
-                      keepDeleteOnTouch={compact}
                       onDelete={ev && onDeleteEvent ? () => onDeleteEvent(ev.id) : undefined}
                       deleteLabel="Delete event"
                       style={{ top: `${g.topPct}%`, height: `${g.heightPct}%`, left: blockLeftCss(g.leftPct, g.lane, g.lanes), width: blockWidthCss(g.widthPct, g.lane, g.lanes) }}

@@ -142,6 +142,14 @@ describe('BlockDetailCard', () => {
     expect(extras).toHaveTextContent('30m spent · 1h 30m left');
   });
 
+  it('inSheet (phones): no glass panel and no ✕ of its own — the sheet has both', () => {
+    renderCard({}, { inSheet: true });
+    const card = screen.getByTestId('block-detail-card');
+    expect(card.className).not.toMatch(/\bglass\b/);
+    expect(screen.queryByRole('button', { name: 'Close details' })).toBeNull();
+    expect(screen.getByTestId('detail-delete')).toBeInTheDocument();
+  });
+
   it('✕ calls onClose', () => {
     const p = renderCard({});
     fireEvent.click(screen.getByRole('button', { name: 'Close details' }));

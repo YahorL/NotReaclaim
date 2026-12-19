@@ -802,37 +802,113 @@ describe('Planner compact layout', () => {
     expect(document.activeElement).toBe(screen.getByTestId('panel-sheet-toggle'));
   });
 
-  it('a drawer opened from a tile (not the Tasks sheet) still returns focus to what was focused, not the toggle', async () => {
-    const api = makeApi({ listTasks: vi.fn(async () => [compactTask]) });
-    renderWithProviders(<Planner now={() => NOW} />, { api });
-    const tile = await waitFor(() => {
-      const t = within(screen.getByTestId('block-layer')).getAllByTestId('event-block').find((b) => b.textContent?.includes('Write spec'));
-      expect(t).toBeTruthy();
-      return t!;
-    });
-    const body = within(tile).getByTestId('block-body');
-    body.focus();
-    fireEvent.pointerDown(body, { clientX: 40, clientY: 80, pointerId: 1 });
-    fireEvent.pointerUp(body, { clientX: 40, clientY: 80, pointerId: 1 });
-    fireEvent.click(await screen.findByRole('button', { name: 'Close Edit task' }));
-    expect(screen.queryByTestId('task-drawer')).toBeNull();
-    expect(document.activeElement).toBe(body);
-  });
-
-  it('the event drawer opens as a full-screen sheet on the compact layout', async () => {
+  // Owner decision 2026-12-19: a tap on a tile opens the same detail card as md+, as a bottom
+  // sheet — its Open task / Open event hands over to the drawer, its Delete replaces the tile's ×
+  // (which no touch tile shows any more).
+  describe('a tap on a tile opens the detail card as a sheet', () => {
     const appEvent: CalendarEvent = {
       id: 'e9', userId: 'u1', title: 'Coffee',
       startsAt: '2026-01-07T15:00:00.000Z', endsAt: '2026-01-07T15:30:00.000Z',
       googleCalendarId: null, googleEventId: null, source: 'app',
     };
-    const api = makeApi({ getCalendarEvents: vi.fn(async () => [appEvent]) });
-    renderWithProviders(<Planner now={() => NOW} />, { api });
-    await waitFor(() => expect(screen.getByText('Coffee')).toBeInTheDocument());
-    const tile = screen.getAllByTestId('event-block').find((b) => b.textContent?.includes('Coffee'))!;
-    fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
-    fireEvent.pointerUp(tile, { clientX: 40, clientY: 80, pointerId: 1 });
-    const sheet = screen.getByRole('dialog', { name: 'Edit event' });
-    expect(within(sheet).getByTestId('event-drawer')).toBeInTheDocument();
+    const blockedEvent: CalendarEvent = { ...appEvent, id: 'e7', title: 'Gym', kind: 'blocked', startsAt: '2026-01-07T17:00:00.000Z', endsAt: '2026-01-07T18:00:00.000Z' };
+    const habitBlock: ScheduledBlock = { ...blocks[0]!, id: 'h1', title: 'Stretch', taskId: null, habitId: 'hab1', engineKey: 'habit:hab1:0', startsAt: '2026-01-07T19:00:00.000Z', endsAt: '2026-01-07T19:30:00.000Z' };
+    const api = (over = {}) => makeApi({
+      listTasks: vi.fn(async () => [compactTask]),
+      getSchedule: vi.fn(async () => [...blocks, habitBlock]),
+      getCalendarEvents: vi.fn(async () => [...events, appEvent, blockedEvent]),
+      ...over,
+    });
+    const tileOf = (title: string) => within(screen.getByTestId('block-layer')).getAllByTestId('event-block').find((b) => b.textContent?.includes(title));
+    const tapTile = async (title: string) => {
+      const tile = await waitFor(() => { const t = tileOf(title); expect(t).toBeTruthy(); return t!; });
+      const body = within(tile).getByTestId('block-body');
+      fireEvent.pointerDown(body, { clientX: 40, clientY: 80, pointerId: 1 });
+      fireEvent.pointerUp(body, { clientX: 40, clientY: 80, pointerId: 1 });
+      // A Google tile is static: its tap is the body's click.
+      if (tile.getAttribute('data-locked') === 'true') fireEvent.click(body, { detail: 1 });
+      return body;
+    };
+    const cardSheet = () => screen.getByRole('dialog', { name: 'Block details' });
+    const actionsOf = (sheet: HTMLElement) => ['detail-open', 'detail-unpin', 'detail-stop', 'detail-delete']
+      .filter((id) => within(sheet).queryByTestId(id) !== null);
+
+    it.each([
+      ['Write spec', 'Task · Auto-scheduled', 'Open task', ['detail-open', 'detail-delete']],
+      ['Stretch', 'Habit · Movable', 'Open habits', ['detail-open', 'detail-delete']],
+      ['Coffee', 'Event · Movable', 'Open event', ['detail-open', 'detail-delete']],
+      ['Gym', 'Blocked time', 'Open event', ['detail-open', 'detail-delete']],
+      ['Standup', 'Meeting · Locked', null, ['detail-delete']],
+    ])('%s: the sheet shows the card with its actions', async (title, chip, open, actions) => {
+      renderWithProviders(<Planner now={() => NOW} />, { api: api() });
+      await tapTile(title);
+      const sheet = cardSheet();
+      expect(sheet.className).toContain('max-h-[85dvh]');
+      expect(within(sheet).getByTestId('detail-chip')).toHaveTextContent(chip);
+      expect(within(sheet).getByRole('heading', { name: title })).toBeInTheDocument();
+      expect(actionsOf(sheet)).toEqual(actions);
+      if (open) expect(within(sheet).getByTestId('detail-open')).toHaveTextContent(open);
+      // One ✕ (the sheet's): the card drops its own inside a sheet.
+      expect(within(sheet).queryByRole('button', { name: 'Close details' })).toBeNull();
+      // The old phone taps (drawer / toasts) are gone: nothing else opened.
+      expect(screen.queryByTestId('task-drawer')).toBeNull();
+      expect(screen.queryByTestId('event-drawer')).toBeNull();
+    });
+
+    it('Open task closes the card sheet and opens the drawer as its own sheet; closing it returns focus to the tile', async () => {
+      renderWithProviders(<Planner now={() => NOW} />, { api: api() });
+      const body = await tapTile('Write spec');
+      fireEvent.click(within(cardSheet()).getByTestId('detail-open'));
+      // Never two sheets at once: two focus traps would fight.
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+      const drawerSheet = screen.getByRole('dialog', { name: 'Edit task' });
+      expect(within(drawerSheet).getByTestId('task-drawer')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Close Edit task' }));
+      expect(screen.queryByTestId('task-drawer')).toBeNull();
+      expect(document.activeElement).toBe(body);
+    });
+
+    it('Open event opens the event drawer as a full-screen sheet', async () => {
+      renderWithProviders(<Planner now={() => NOW} />, { api: api() });
+      await tapTile('Coffee');
+      fireEvent.click(within(cardSheet()).getByTestId('detail-open'));
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+      const sheet = screen.getByRole('dialog', { name: 'Edit event' });
+      expect(within(sheet).getByTestId('event-drawer')).toBeInTheDocument();
+      expect(sheet.className).toContain('h-dvh');
+    });
+
+    it('Delete in the sheet deletes the block and closes the sheet', async () => {
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      renderWithProviders(<Planner now={() => NOW} />, { api: api({ deleteScheduledBlock }) });
+      await tapTile('Stretch');
+      fireEvent.click(within(cardSheet()).getByTestId('detail-delete'));
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+      await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('h1'));
+    });
+
+    it('the sheet closes on its ✕, on the backdrop and on Escape, like the other sheets', async () => {
+      renderWithProviders(<Planner now={() => NOW} />, { api: api() });
+      await tapTile('Write spec');
+      fireEvent.click(screen.getByRole('button', { name: 'Close Block details' }));
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+      await tapTile('Write spec');
+      fireEvent.click(screen.getByTestId('sheet-backdrop'));
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+      await tapTile('Write spec');
+      fireEvent.keyDown(cardSheet(), { key: 'Escape' });
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+    });
+
+    it('on a touch screen no tile shows a ×', async () => {
+      mm?.restore();
+      mm = installMatchMedia({ '(max-width: 767.98px)': true, '(pointer: coarse)': true });
+      renderWithProviders(<Planner now={() => NOW} />, { api: api() });
+      await waitFor(() => expect(tileOf('Gym')).toBeTruthy());
+      for (const title of ['Write spec', 'Stretch', 'Coffee', 'Gym', 'Standup']) {
+        expect(within(tileOf(title)!).queryByRole('button', { name: /delete|not here/i, hidden: true })).toBeNull();
+      }
+    });
   });
 
   it('closes the task sheet on a backdrop tap', async () => {

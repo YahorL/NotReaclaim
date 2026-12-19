@@ -178,18 +178,10 @@ describe('CalendarBlock', () => {
     expect(screen.getByTestId('block-body').firstElementChild!.className).toMatch(/\bpr-6\b/);
   });
 
-  it('keepDeleteOnTouch: a coarse pointer keeps the × always visible, with room reserved for it', () => {
-    renderBlock({ kind: 'task', source: null, onDelete: vi.fn(), coarse: true, keepDeleteOnTouch: true });
-    const btn = screen.getByRole('button', { name: /delete block/i, hidden: true });
-    expect(btn).toHaveAttribute('data-always-visible', 'true');
-    expect(btn.className).not.toContain('group-hover:flex');
-    expect(screen.getByTestId('block-body').firstElementChild!.className).toMatch(/\bpr-6\b/);
-  });
-
   it('hides the delete button until hover on a fine pointer', () => {
     renderBlock({ onDelete: vi.fn() });
     const btn = screen.getByRole('button', { name: /delete block/i, hidden: true });
-    expect(btn).toHaveAttribute('data-always-visible', 'false');
+    expect(btn.className).toContain('hidden');
     expect(btn.className).toContain('group-hover:flex');
   });
 

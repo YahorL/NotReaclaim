@@ -165,6 +165,14 @@ describe('Sheet variants', () => {
     expect(sheet).toHaveAttribute('data-full-screen', 'true');
   });
 
+  it('fitContent is as tall as its content, capped at 85dvh, with rounded top corners', () => {
+    render(<Sheet label="Block details" onClose={vi.fn()} fitContent><p>body</p></Sheet>);
+    const sheet = screen.getByTestId('sheet');
+    expect(sheet.className).toContain('max-h-[85dvh]');
+    expect(sheet.className).not.toContain('h-[70dvh]');
+    expect(sheet.className).toContain('rounded-t-[26px]');
+  });
+
   it('scrolls its body only when asked to', () => {
     const { unmount } = render(<Sheet label="Tasks" onClose={vi.fn()}><p>body</p></Sheet>);
     const plain = screen.getByText('body').parentElement!;
