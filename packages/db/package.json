@@ -19,12 +19,12 @@
   },
   "dependencies": {
     "@notreclaim/scheduler": "*",
-    "@prisma/client": "^5.22.0"
+    "@prisma/client": "^6.19.3"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
     "dotenv": "^16.4.5",
-    "prisma": "^5.22.0",
+    "prisma": "^6.19.3",
     "typescript": "^5.4.0",
     "vitest": "^1.6.0"
   }
