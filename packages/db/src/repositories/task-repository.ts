@@ -7,9 +7,10 @@ type Tx = Prisma.TransactionClient;
 
 /**
  * Serialises a user's sortOrder writes (create's max + 1, a column move's clash check) for the
- * rest of the transaction, so two concurrent writes cannot pick the same value.
+ * rest of the transaction, so two concurrent writes cannot pick the same value. Exported for the
+ * repository tests (not from the package index).
  */
-async function lockSortOrders(tx: Tx, userId: string): Promise<void> {
+export async function lockSortOrders(tx: Tx, userId: string): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`Task.sortOrder:${userId}`}, 0))`;
 }
 
@@ -19,7 +20,9 @@ async function lockSortOrders(tx: Tx, userId: string): Promise<void> {
  * `timeout` (Prisma's default 5 s); and each queued transaction holds a pool connection while it
  * waits, so later ones may wait for a connection (`maxWait`, default 2 s). Each locked section is
  * a few small queries, so these bounds only matter under contention; past them the write fails
- * (P2028) rather than hang.
+ * (P2028) rather than hang. Trade-off: a waiting transaction holds its pool connection for up to
+ * 15 s, so one user's burst larger than the pool can delay other users' queries; acceptable at
+ * this app's scale (a handful of users, writes serialised per user in the server anyway).
  */
 const SORT_ORDER_TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const;
 

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { prisma } from '../../src/client.js';
 import { createUserRepository } from '../../src/repositories/user-repository.js';
-import { createTaskRepository } from '../../src/repositories/task-repository.js';
+import { createTaskRepository, lockSortOrders } from '../../src/repositories/task-repository.js';
 import { NotFoundError } from '../../src/errors.js';
 
 const users = createUserRepository(prisma);
@@ -97,23 +97,30 @@ describe('TaskRepository', () => {
   it('sortOrder writes queued behind the per-user lock for longer than Prisma\'s default 5 s transaction timeout still land', async () => {
     const user = await users.create({ email: 'so-queue@example.com' });
     const existing = await repo.create(user.id, taskInput({ title: 'existing' }));
-    // Another write holds the user's sortOrder lock for 6 s (its own transaction is given room for that).
+    // Another write holds the user's sortOrder lock (the repository's own helper) for 6 s; its own
+    // transaction is given room for that.
+    const HOLD_MS = 6_000;
     let held!: () => void;
     const lockHeld = new Promise<void>((r) => { held = r; });
     const holder = prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`Task.sortOrder:${user.id}`}, 0))`;
+      await lockSortOrders(tx, user.id);
       held();
-      await new Promise((r) => setTimeout(r, 6_000));
+      await new Promise((r) => setTimeout(r, HOLD_MS));
     }, { timeout: 20_000 });
-    await lockHeld;
+    // A holder failing before it takes the lock fails the test with its own error, not a hang.
+    await Promise.race([lockHeld, holder]);
+    const queuedAt = Date.now();
 
-    const writes = await Promise.all([
+    // The holder is awaited with the writes, so its rejection surfaces here as the cause.
+    const [, ...writes] = await Promise.all([
+      holder,
       repo.create(user.id, taskInput({ title: 'queued-1' })),
       repo.create(user.id, taskInput({ title: 'queued-2' })),
       repo.update(user.id, existing.id, { priority: 2 }),
     ]);
-    await holder;
 
+    // They really waited out the lock: past the 5 s a default-bounded transaction would allow.
+    expect(Date.now() - queuedAt).toBeGreaterThanOrEqual(HOLD_MS - 500);
     expect(writes.map((t) => t.title)).toEqual(['queued-1', 'queued-2', 'existing']);
     const values = (await repo.listByUser(user.id)).map((t) => t.sortOrder);
     expect(new Set(values).size).toBe(3);
