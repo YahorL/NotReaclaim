@@ -165,7 +165,8 @@ export interface WeekGridProps {
   onPrev: () => void;
   onToday: () => void;
   onNext: () => void;
-  onCommit: (id: string, patch: { startsAt?: string; endsAt?: string; pinned?: boolean }) => void;
+  /** Returns false when the planner refuses the change up front: the tile goes straight back. */
+  onCommit: (id: string, patch: { startsAt?: string; endsAt?: string; pinned?: boolean }) => void | false;
   /** Drag/resize commit for app-created calendar events (Google-owned events are read-only). */
   onCommitEvent?: (id: string, patch: { startsAt: string; endsAt: string }) => void;
   /** Compact layout only: a tap on an app-created event or blocked time opens the event editor. */
@@ -561,7 +562,12 @@ export function WeekGrid(props: WeekGridProps) {
                         startMs={it.startMs} endMs={it.endMs}
                         {...geometry}
                         startLabel={it.startLabel} title={it.title} kind={it.kind} pinned={it.pinned} started={it.started}
-                        onCommit={(patch) => { hold(it.key, Date.parse(patch.startsAt), Date.parse(patch.endsAt)); onCommit(blockId, patch); }}
+                        onCommit={(patch) => {
+                          hold(it.key, Date.parse(patch.startsAt), Date.parse(patch.endsAt));
+                          // Refused before any write: nothing will land, so drop the hold now
+                          // rather than after HOLD_TIMEOUT_MS.
+                          if (onCommit(blockId, patch) === false) dropPending(it.key);
+                        }}
                         onPreview={(s, e) => hold(it.key, s, e, false)}
                         describedBy={BLOCK_HELP_ID}
                         // Decision 2026-11-30: a Started block is never unpinned, and a running one has

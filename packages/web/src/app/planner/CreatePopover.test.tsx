@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, screen, fireEvent, waitFor } from '@testing-library/react';
 import { renderWithProviders, fakeApiClient } from '../../test/fakes';
 import { CreatePopover, CREATE_BUSY_HINT } from './CreatePopover';
 import { useCreateScheduledBlockMutation } from '../../api/queries';
@@ -660,13 +660,40 @@ describe('CreatePopover on a slot that has already ended (manual tracking)', () 
   });
 
   it('the server still refusing (400) shows its reason inline', async () => {
-    const createScheduledBlock = vi.fn(async () => { throw new ApiError(400, 'bad_request', 'That slot has already ended.'); });
+    const createScheduledBlock = vi.fn(async () => { throw new ApiError(400, 'bad_request', ENDED_SLOT_TEXT); });
     // Settings not loaded: the web lets it through, the server refuses.
     renderWithProviders(<CreatePopover {...props} />, { api: fakeApiClient({ listTasks: vi.fn(async () => existing), createScheduledBlock } as never) });
     fireEvent.click(screen.getByTestId('mode-task'));
     await waitFor(() => expect(screen.getByRole('option', { name: 'Existing job' })).toBeInTheDocument());
     fireEvent.change(screen.getByTestId('task-select'), { target: { value: 't1' } });
     fireEvent.click(screen.getByTestId('create-submit'));
-    await waitFor(() => expect(screen.getByTestId('create-error')).toHaveTextContent('That slot has already ended.'));
+    await waitFor(() => expect(screen.getByTestId('create-error')).toHaveTextContent(ENDED_SLOT_TEXT));
+  });
+});
+
+describe('CreatePopover when the slot ends while it is open (manual tracking)', () => {
+  it('the reason appears on its own at the slot end, and the disabled Create button is described by it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // 11:30–12:00 with the clock at 11:50: still to end when the popover opens.
+      let clock = DAY + (11 * 60 + 50) * 60_000;
+      const getSettings = vi.fn(async () => ({ requireStartToTrack: true, timezone: 'UTC', dayStartMinute: 0 }));
+      renderWithProviders(<CreatePopover {...baseProps} startMin={690} now={() => clock} />, { api: fakeApiClient({ getSettings } as never) });
+      fireEvent.click(screen.getByTestId('mode-task'));
+      fireEvent.change(screen.getByTestId('create-title'), { target: { value: 'Deep work' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); }); // the settings land
+      expect(getSettings).toHaveBeenCalled();
+      expect(screen.queryByTestId('ended-slot-error')).toBeNull();
+      expect(screen.getByTestId('create-submit')).not.toBeDisabled();
+      clock = DAY + 12 * 3_600_000 + 1_000;
+      await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000 + 10); });
+      const reason = screen.getByTestId('ended-slot-error');
+      expect(reason).toHaveTextContent(ENDED_SLOT_TEXT);
+      const submit = screen.getByTestId('create-submit');
+      expect(submit).toBeDisabled();
+      expect(submit.getAttribute('aria-describedby')?.split(' ')).toContain(reason.id);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

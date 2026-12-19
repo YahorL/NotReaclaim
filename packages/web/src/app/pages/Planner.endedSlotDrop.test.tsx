@@ -91,12 +91,12 @@ describe('Planner: a task card dropped on a slot that has already ended', () => 
   });
 
   it('the server refusing anyway (400): its reason in a toast, and the placeholder goes', async () => {
-    const createScheduledBlock = vi.fn(async () => { throw new ApiError(400, 'bad_request', 'That slot has already ended.'); });
+    const createScheduledBlock = vi.fn(async () => { throw new ApiError(400, 'bad_request', ENDED_SLOT_TEXT); });
     // Settings not loaded: the web lets it through and the server is the backstop.
     await renderPlanner(makeApi(undefined, { createScheduledBlock, getSettings: vi.fn(async () => { throw new ApiError(404, 'not_found', 'Settings not configured'); }) }));
     dropOn(0, TODAY);
     await waitFor(() => expect(createScheduledBlock).toHaveBeenCalledTimes(1));
-    expect(await screen.findByTestId('toast')).toHaveTextContent('That slot has already ended.');
+    expect(await screen.findByTestId('toast')).toHaveTextContent(ENDED_SLOT_TEXT);
     await waitFor(() => expect(screen.queryByTestId('drop-placeholder')).toBeNull());
   });
 });

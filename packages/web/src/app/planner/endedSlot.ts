@@ -12,14 +12,16 @@
  * ended before manual tracking was switched on (`requireStartSince`), but that timestamp is the
  * server's own bookkeeping and never sent to the client (server `settings-routes.ts`
  * `publicSettings`). So this refuses slightly more than the server would — such a block would
- * survive but not count as time spent while manual tracking is on, which is what the text says.
+ * survive but not count as time spent while manual tracking is on, which is what the text says
+ * (so the one wording is true for both).
  *
  * Only `requireStartToTrack === true` refuses: with automatic tracking nothing sweeps and a
  * finished block is how you log work already done; with settings still loading (or failing) the
  * server's refusal is the backstop.
  */
+// Word for word the server's refusal (services/blocks.ts ENDED_SLOT_MESSAGE), so both read alike.
 export const ENDED_SLOT_TEXT =
-  'That slot has already ended. With "Only count time after I press Start" on, time there can\'t be counted — pick a slot that ends later.';
+  'That time has already passed. With "Only count time after I press Start" on, a block there can\'t be counted. Pick a time that ends later.';
 
 export function endedSlotRefusal({ endsAtMs, nowMs, requireStartToTrack }: {
   endsAtMs: number;

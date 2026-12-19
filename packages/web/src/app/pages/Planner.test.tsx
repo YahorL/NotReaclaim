@@ -5,6 +5,10 @@ import type { ScheduledBlock, CalendarEvent, SchedulePreview, Task, Category, Ha
 import { renderWithProviders, fakeApiClient } from '../../test/fakes';
 import { Planner, REPLAN_MIN_SPIN_MS } from './Planner';
 import { ToastProvider } from '../shell/ToastProvider';
+import { PlannerWriteFeedback } from '../shell/PlannerWriteFeedback';
+import { ENDED_SLOT_TEXT } from '../planner/endedSlot';
+import { minutesToPx } from '../planner/weekModel';
+import { HOLD_TIMEOUT_MS } from '../planner/WeekGrid';
 import { ApiError } from '../../api/client';
 import { installMatchMedia, type FakeMatchMedia } from '../../test/matchMedia';
 
@@ -1032,5 +1036,58 @@ describe('Planner: pause after Stop', () => {
     fireEvent.click(await screen.findByTestId('panel-resume'));
     await waitFor(() => expect(screen.queryByTestId('panel-paused')).toBeNull());
     expect(updateTask).toHaveBeenCalledWith('t1', { pausedUntil: null });
+  });
+});
+
+describe('Planner: a tile moved to end at or before now (manual tracking)', () => {
+  beforeEach(() => { localStorage.removeItem('nr.plannerPanelHidden'); });
+  // NOW = Wed 12:00. Today's 09:00–09:30 tile dragged down an hour ends at 10:30: still in the past.
+  const pastTask: ScheduledBlock = { ...blocks[0]!, id: 'p1', title: 'Past piece', startsAt: '2026-01-07T09:00:00.000Z', endsAt: '2026-01-07T09:30:00.000Z', pinned: true, startedAt: null };
+  const tileOf = (title: string) => within(screen.getByTestId('block-layer')).getAllByTestId('event-block').find((b) => b.textContent?.includes(title))!;
+  const dragDownAnHour = (el: HTMLElement) => {
+    fireEvent.pointerDown(el, { clientX: 40, clientY: 80, pointerId: 1 });
+    fireEvent.pointerMove(el, { clientX: 40, clientY: 80 + minutesToPx(60), pointerId: 1 });
+    fireEvent.pointerUp(el, { clientX: 40, clientY: 80 + minutesToPx(60), pointerId: 1 });
+  };
+  const settingsOf = (requireStartToTrack: boolean) => vi.fn(async () => ({ requireStartToTrack, timezone: 'UTC', dayStartMinute: 0 }));
+  const render = async (row: ScheduledBlock, api: object) => {
+    const getSettings = (api as { getSettings: ReturnType<typeof vi.fn> }).getSettings;
+    renderWithProviders(<ToastProvider><PlannerWriteFeedback /><Planner now={() => NOW} /></ToastProvider>, { api: makeApi({ getSchedule: vi.fn(async () => [row]), ...api }) });
+    await waitFor(() => expect(tileOf(row.title)).toBeTruthy());
+    await waitFor(() => expect(getSettings).toHaveBeenCalled());
+    await act(async () => { await Promise.resolve(); });
+  };
+
+  it('an un-started task block: refused up front — a toast says why, nothing is sent, the tile stays put', async () => {
+    const updateScheduledBlock = vi.fn(async () => pastTask);
+    await render(pastTask, { getSettings: settingsOf(true), updateScheduledBlock });
+    const topBefore = tileOf('Past piece').style.top;
+    dragDownAnHour(tileOf('Past piece'));
+    expect(await screen.findByTestId('toast')).toHaveTextContent(ENDED_SLOT_TEXT);
+    expect(updateScheduledBlock).not.toHaveBeenCalled();
+    expect(tileOf('Past piece').style.top).toBe(topBefore);
+  });
+
+  it.each([
+    ['a Started task block', { ...pastTask, startedAt: '2026-01-07T09:00:00.000Z' }, true],
+    ['a habit block', { ...pastTask, taskId: null, habitId: 'h1', engineKey: 'habit:h1:0' }, true],
+    ['an un-started task block in automatic tracking', pastTask, false],
+  ] as const)('%s: the move is sent', async (_name, row, manual) => {
+    const updateScheduledBlock = vi.fn(async () => row);
+    await render(row as ScheduledBlock, { getSettings: settingsOf(manual), updateScheduledBlock });
+    dragDownAnHour(tileOf('Past piece'));
+    await waitFor(() => expect(updateScheduledBlock).toHaveBeenCalledWith('p1', expect.objectContaining({ endsAt: '2026-01-07T10:30:00.000Z' })));
+  });
+
+  it('a move the server still refuses (400) goes back to its place and shows the server\'s reason', async () => {
+    const updateScheduledBlock = vi.fn(async () => { throw new ApiError(400, 'bad_request', ENDED_SLOT_TEXT); });
+    // Automatic on the web (so it is sent), refused by the server anyway.
+    await render(pastTask, { getSettings: settingsOf(false), updateScheduledBlock });
+    const topBefore = tileOf('Past piece').style.top;
+    dragDownAnHour(tileOf('Past piece'));
+    await waitFor(() => expect(updateScheduledBlock).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId('toast')).toHaveTextContent(ENDED_SLOT_TEXT);
+    // At once when a render sees the optimistic write, else when the WeekGrid hold expires.
+    await waitFor(() => expect(tileOf('Past piece').style.top).toBe(topBefore), { timeout: HOLD_TIMEOUT_MS + 1500 });
   });
 });

@@ -59,6 +59,7 @@ export function CreatePopover({ dayStartMs, startMin, topPct, onClose, align = '
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const busyHintId = useId();
+  const endedSlotId = useId();
   const createTaskM = useCreateTaskMutation();
   const createEventM = useCreateCalendarEventMutation();
   // Its failures already show inline (create-error), so no toast on top.
@@ -238,14 +239,15 @@ export function CreatePopover({ dayStartMs, startMin, topPct, onClose, align = '
         <DurationStepper label="slot" size={22} valueMs={durationMs} onChange={(ms) => setDurationMs(Math.max(SLOT_MIN * MS_PER_MIN, Math.min(ms, maxDurationMs)))} />
       </div>
       <p data-testid="slot-label" className="mb-3 text-[13px] tabular-nums text-fg-2">{formatHm(startMs, zone)} – {formatHm(endMs, zone)}</p>
-      {endedSlot && <p data-testid="ended-slot-error" role="alert" className="mb-2 text-[11px] text-danger">{endedSlot}</p>}
+      {endedSlot && <p id={endedSlotId} data-testid="ended-slot-error" role="alert" className="mb-2 text-[11px] text-danger">{endedSlot}</p>}
       {saveError && <p data-testid="create-error" className="mb-2 text-[11px] text-danger">{saveErrorText(saveError)}</p>}
       {busyElsewhere && <p id={busyHintId} data-testid="create-busy-hint" className="mb-2 text-[11px] text-fg-2">{CREATE_BUSY_HINT}</p>}
       <button
         type="button"
         data-testid="create-submit"
         disabled={!canSubmit}
-        aria-describedby={busyElsewhere ? busyHintId : undefined}
+        // The disabled button names why: the busy hint, the ended-slot reason, or both.
+        aria-describedby={[busyElsewhere && busyHintId, endedSlot && endedSlotId].filter(Boolean).join(' ') || undefined}
         onClick={submit}
         className="btn-accent h-10 w-full rounded-pill text-[14px] font-semibold"
       >

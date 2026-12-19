@@ -2,7 +2,7 @@ import { useMemo, useState, useEffect, useRef, type RefObject } from 'react';
 import { useNavigate } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { DndContext, DragOverlay, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from '@dnd-kit/core';
-import type { CalendarEvent, ScheduledBlock, Task } from '../../api/types';
+import type { CalendarEvent, ScheduledBlock, Task, UpdateScheduledBlockInput } from '../../api/types';
 import { ApiError } from '../../api/client';
 import { queryKeys, useScheduleQuery, useCalendarEventsQuery, useSchedulePreviewQuery, useReplanMutation, useUpdateScheduledBlockMutation, useDeleteScheduledBlockMutation, useDeleteCalendarEventMutation, useUpdateCalendarEventMutation, useCreateScheduledBlockMutation, useTasksQuery, useHabitsQuery, useCategoriesQuery, useUpdateTaskMutation, useDeleteTaskMutation, useSettingsQuery, usePendingPlannerWrites, useUndoNotHereMutation, useResumeTaskMutation } from '../../api/queries';
 import { useToast } from '../shell/ToastProvider';
@@ -408,6 +408,22 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
     resumingId: resumeTask.isPending ? resumeTask.variables ?? null : null,
   };
 
+  // A tile drag, resize or keyboard move. Manual tracking refuses up front a move that leaves an
+  // un-started task block ending at or before now (the server would too, 400): the GET sweep would
+  // discard it. Started blocks, habit blocks and automatic tracking are not affected. `false` sends
+  // the tile straight back (WeekGrid).
+  const commitBlock = (id: string, patch: UpdateScheduledBlockInput): false | void => {
+    const b = labeledBlocks.find((x) => x.id === id);
+    if (b && b.taskId != null && b.startedAt == null && patch.endsAt) {
+      const refused = endedSlotRefusal({ endsAtMs: Date.parse(patch.endsAt), nowMs: now(), requireStartToTrack: settingsQ.data?.requireStartToTrack });
+      if (refused) {
+        toast.show(refused, { icon: 'warning', durationMs: WARNING_TOAST_MS });
+        return false;
+      }
+    }
+    updateBlock.mutate({ id, patch });
+  };
+
   // Decision 2026-11-30: deleting a PAST task block removes it from the record (its time is planned
   // again), so it asks first; a block still to come is deleted at once (a running one has no ×).
   const [removeBlockId, setRemoveBlockId] = useState<string | null>(null);
@@ -540,7 +556,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
           onToday={() => setViewStartMs(dayAnchor(now(), zone, dayStartMinute))}
           zone={zone}
           dayStartMinute={dayStartMinute}
-          onCommit={(id, patch) => updateBlock.mutate({ id, patch })}
+          onCommit={commitBlock}
           onDeleteBlock={(id) => { requestDeleteBlock(id); }}
           onCommitEvent={(id, patch) => updateEvent.mutate({ id, ...patch })}
           onEditEvent={openEventDrawer}

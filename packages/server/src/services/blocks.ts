@@ -26,10 +26,11 @@ export const STARTED_UNPIN_MESSAGE =
  * Why a task block is refused on a slot that has already ended while "Only count time after I
  * press Start" is on (400, like the other refusals). Answered only when the manual-mode sweep in
  * GET /schedule (manual-sweep.ts) would delete the row on the next load — before this, the write
- * answered 201/200 and the block silently vanished.
+ * answered 201/200 and the block silently vanished. The web says the same words (planner
+ * endedSlot.ts ENDED_SLOT_TEXT) when it refuses such a slot before sending it.
  */
 export const ENDED_SLOT_MESSAGE =
-  'That slot has already ended. With "Only count time after I press Start" on, a block you never started there would be discarded. Pick a slot that ends later.';
+  'That time has already passed. With "Only count time after I press Start" on, a block there can\'t be counted. Pick a time that ends later.';
 
 /**
  * Refuses a task block write that would leave a row the manual-mode sweep discards: core's own
