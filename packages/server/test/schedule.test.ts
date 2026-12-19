@@ -5,6 +5,7 @@ import { computeDesiredSchedule, computeSpentMs, planLocally } from '@notreclaim
 import { makeReplan } from '../src/replan-router.js';
 import { withBlockEndWake } from '../src/block-end-wake.js';
 import { ENDED_START_MESSAGE } from '../src/schedule-routes.js';
+import { ENDED_SLOT_MESSAGE } from '../src/services/blocks.js';
 import { buildTestApp, tokenFor } from './fakes.js';
 
 function block(over: Partial<ScheduledBlock> = {}): ScheduledBlock {
@@ -282,6 +283,121 @@ describe('POST /schedule', () => {
     const token = await tokenFor(app);
     const res = await app.inject({ method: 'POST', url: '/schedule', headers: { authorization: `Bearer ${token}` }, payload: { ...body, endsAt: '2026-01-06T08:00:00.000Z' } });
     expect(res.statusCode).toBe(400);
+  });
+
+  // Manual tracking sweeps un-started task blocks that have ended (GET /schedule, manual-sweep.ts):
+  // a block created on such a slot used to answer 201 and vanish on the next load.
+  describe('a slot that has already ended, in manual tracking: refused when the sweep would discard it', () => {
+    // FIXED_NOW is 2026-01-05T00:00Z: this slot is over.
+    const ended = { taskId: 'task-1', startsAt: '2026-01-04T09:00:00.000Z', endsAt: '2026-01-04T10:00:00.000Z' };
+    const post = async (s: Settings | null, payload: object) => {
+      const t = buildTestApp({ tasks: [seedTask as never], settings: s });
+      const token = await tokenFor(t.app);
+      const res = await t.app.inject({ method: 'POST', url: '/schedule', headers: { authorization: `Bearer ${token}` }, payload });
+      return { res, ...t };
+    };
+
+    it('manual tracking, slot ended → 400 with the reason; nothing written, no replan', async () => {
+      const { res, reconcileCalls, scheduledBlocks } = await post(settings({ requireStartToTrack: true }), ended);
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ code: 'bad_request', message: ENDED_SLOT_MESSAGE });
+      expect(await scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15))).toHaveLength(0);
+      expect(reconcileCalls).toHaveLength(0);
+    });
+
+    it('manual tracking, slot ending exactly now → 400 (the sweep takes endsAt <= now)', async () => {
+      const { res } = await post(settings({ requireStartToTrack: true }), { ...ended, startsAt: '2026-01-04T23:00:00.000Z', endsAt: '2026-01-05T00:00:00.000Z' });
+      expect(res.statusCode).toBe(400);
+    });
+
+    it('manual tracking, slot ended before manual tracking was switched on → 201 (the sweep keeps that history)', async () => {
+      const { res } = await post(settings({ requireStartToTrack: true, requireStartSince: new Date('2026-01-04T12:00:00.000Z') }), ended);
+      expect(res.statusCode).toBe(201);
+    });
+
+    it('manual tracking, slot still running → 201 (it has not ended)', async () => {
+      const { res } = await post(settings({ requireStartToTrack: true }), { ...ended, startsAt: '2026-01-04T23:30:00.000Z', endsAt: '2026-01-05T00:30:00.000Z' });
+      expect(res.statusCode).toBe(201);
+    });
+
+    it('manual tracking, future slot → 201', async () => {
+      const { res } = await post(settings({ requireStartToTrack: true }), body);
+      expect(res.statusCode).toBe(201);
+    });
+
+    it('automatic tracking, slot ended → 201 (there a finished block is the time log)', async () => {
+      const { res } = await post(settings(), ended);
+      expect(res.statusCode).toBe(201);
+    });
+
+    it('no settings row, slot ended → 201 (nothing sweeps without manual tracking)', async () => {
+      const { res } = await post(null, ended);
+      expect(res.statusCode).toBe(201);
+    });
+
+    it('an unknown task is still a 404 first', async () => {
+      const { res } = await post(settings({ requireStartToTrack: true }), { ...ended, taskId: 'nope' });
+      expect(res.statusCode).toBe(404);
+    });
+  });
+});
+
+// The same sweep makes a move onto an ended slot vanish: PATCH that drags or resizes an un-started
+// task block to end at or before now is refused in manual tracking, like POST /schedule.
+describe('PATCH /schedule/:id to a slot that has already ended, in manual tracking', () => {
+  // FIXED_NOW is 2026-01-05T00:00Z.
+  const toEnded = { startsAt: '2026-01-04T09:00:00.000Z', endsAt: '2026-01-04T10:00:00.000Z' };
+  const patch = async (b: ScheduledBlock[], s: Settings | null, payload: object, id = 'b1') => {
+    const t = buildTestApp({ blocks: b, settings: s });
+    const token = await tokenFor(t.app);
+    const res = await t.app.inject({ method: 'PATCH', url: `/schedule/${id}`, headers: { authorization: `Bearer ${token}` }, payload });
+    return { res, ...t };
+  };
+
+  it('an un-started task block moved to end in the past → 400 with the reason, the row unchanged, no replan', async () => {
+    const { res, scheduledBlocks, reconcileCalls } = await patch([block({ pinned: true })], settings({ requireStartToTrack: true }), { ...toEnded, pinned: true });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ code: 'bad_request', message: ENDED_SLOT_MESSAGE });
+    expect((await scheduledBlocks.findById('u1', 'b1'))?.endsAt.toISOString()).toBe('2026-01-05T09:30:00.000Z');
+    expect(reconcileCalls).toHaveLength(0);
+  });
+
+  it('a resize alone (endsAt only) to end at now → 400', async () => {
+    const { res } = await patch(
+      [block({ startsAt: new Date('2026-01-04T23:00:00.000Z'), endsAt: new Date('2026-01-05T01:00:00.000Z') })],
+      settings({ requireStartToTrack: true }), { endsAt: '2026-01-05T00:00:00.000Z' },
+    );
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('a Started block moved into the past → 200 (Started time is kept)', async () => {
+    const { res } = await patch([block({ pinned: true, startedAt: new Date('2026-01-05T09:00:00.000Z') })], settings({ requireStartToTrack: true }), toEnded);
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('a habit block moved into the past → 200 (the sweep only takes task blocks)', async () => {
+    const { res } = await patch([block({ taskId: null, habitId: 'h1', engineKey: 'habit:h1:0' })], settings({ requireStartToTrack: true }), toEnded);
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('moved to a slot that ended before manual tracking was switched on → 200 (the sweep keeps it)', async () => {
+    const { res } = await patch([block()], settings({ requireStartToTrack: true, requireStartSince: new Date('2026-01-04T12:00:00.000Z') }), toEnded);
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('automatic tracking → 200', async () => {
+    const { res } = await patch([block()], settings(), toEnded);
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('a patch without endsAt (pin) on a block that has ended → 200: it does not move the block', async () => {
+    const { res } = await patch([block({ startsAt: new Date('2026-01-04T09:00:00.000Z'), endsAt: new Date('2026-01-04T10:00:00.000Z') })], settings({ requireStartToTrack: true }), { pinned: true });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('an unknown block → 404', async () => {
+    const { res } = await patch([block()], settings({ requireStartToTrack: true }), toEnded, 'nope');
+    expect(res.statusCode).toBe(404);
   });
 });
 

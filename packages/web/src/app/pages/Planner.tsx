@@ -20,6 +20,7 @@ import { makeAnnouncements, POINTER_ONLY_DRAG_INSTRUCTIONS } from '../dnd/announ
 import { useLivePointerY } from '../dnd/useLivePointerY';
 import { dayDropFromOver, dayIndexFromDroppableId, draggedTaskId, panelTaskDraggableId, scheduleDropResult, type DayDropTarget } from '../planner/scheduleDrop';
 import { shouldCollapseSheet } from '../planner/dragSheet';
+import { endedSlotRefusal } from '../planner/endedSlot';
 import { Sheet } from '../components/Sheet';
 import { DrawerHost, DESKTOP_DRAWER_SLOT } from '../components/DrawerHost';
 import { WeekGrid } from '../planner/WeekGrid';
@@ -178,8 +179,16 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       tasks,
     });
     endDrag();
+    if (!drop) return;
+    // Manual tracking refuses a slot that has already ended up front (the server would too, 400):
+    // say why rather than send a block that cannot be kept.
+    const refused = endedSlotRefusal({ endsAtMs: Date.parse(drop.endsAt), nowMs: now(), requireStartToTrack: settingsQ.data?.requireStartToTrack });
+    if (refused) {
+      toast.show(refused, { icon: 'warning', durationMs: WARNING_TOAST_MS });
+      return;
+    }
     // `drop.title` (captured by scheduleDropResult) rides along for the placeholder.
-    if (drop) createBlock.mutate(drop);
+    createBlock.mutate(drop);
   };
 
   // Without this a screen reader hears the raw draggable id ("panel-task:cm4x8…") and dnd-kit's
