@@ -151,7 +151,7 @@ describe('SkippedSlots', () => {
   });
 
   it('a 404 (already undone — from the toast, another tab — or passed) counts as done: no warning, the list is refetched', async () => {
-    const getNotHere = vi.fn<[], Promise<SkippedSlot[]>>().mockResolvedValueOnce([writeSpec, walk]).mockResolvedValue([walk]);
+    const getNotHere = vi.fn<() => Promise<SkippedSlot[]>>().mockResolvedValueOnce([writeSpec, walk]).mockResolvedValue([walk]);
     const undoNotHere = vi.fn(async () => { throw new ApiError(404, 'not_found', 'NotHereSlot b1 not found'); });
     setup({ getNotHere, undoNotHere });
     const list = await open();
@@ -212,7 +212,7 @@ describe('SkippedSlots', () => {
   });
 
   it('live: a schedule event (data.changed or schedule.updated) refreshes the list', async () => {
-    const getNotHere = vi.fn<[], Promise<SkippedSlot[]>>()
+    const getNotHere = vi.fn<() => Promise<SkippedSlot[]>>()
       .mockResolvedValueOnce([writeSpec])
       .mockResolvedValueOnce([writeSpec, walk])
       .mockResolvedValueOnce([]);

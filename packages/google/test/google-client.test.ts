@@ -11,7 +11,7 @@ const write = {
   endDateTime: '2026-01-05T15:00:00.000Z',
 };
 
-let fetchMock: Mock<Parameters<typeof fetch>, Promise<Response>>;
+let fetchMock: Mock<(...args: Parameters<typeof fetch>) => Promise<Response>>;
 const realFetch = globalThis.fetch;
 
 function lastCall() {
@@ -20,7 +20,7 @@ function lastCall() {
 }
 
 beforeEach(() => {
-  fetchMock = vi.fn<Parameters<typeof fetch>, Promise<Response>>(async () => new Response('{}', { status: 200 }));
+  fetchMock = vi.fn<(...args: Parameters<typeof fetch>) => Promise<Response>>(async () => new Response('{}', { status: 200 }));
   globalThis.fetch = fetchMock as unknown as typeof fetch;
 });
 afterEach(() => {
