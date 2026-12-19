@@ -11,7 +11,7 @@ const START = Date.parse('2026-01-05T09:00:00.000Z');
 const END = Date.parse('2026-01-05T10:00:00.000Z');
 const PX_PER_60MIN = minutesToPx(60); // one hour row (HOUR_ROW_PX)
 
-function renderBlock(onCommitOrOver: Parameters<typeof InteractiveBlock>[0]['onCommit'] | Partial<Parameters<typeof InteractiveBlock>[0]> = vi.fn()) {
+function renderBlock(onCommitOrOver: Parameters<typeof InteractiveBlock>[0]['onCommit'] | Partial<Parameters<typeof InteractiveBlock>[0]> = vi.fn<Parameters<typeof InteractiveBlock>[0]['onCommit']>()) {
   const defaults = {
     dayStartMs: DAY, dayIndex: 0, startMs: START, endMs: END,
     topPct: 10, heightPct: 5, startLabel: '09:00', title: 'Write spec', kind: 'task' as const, pinned: false,

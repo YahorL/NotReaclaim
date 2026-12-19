@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, type Mock } from 'vitest';
 import { render, screen, fireEvent, act, createEvent, within } from '@testing-library/react';
 import type { CalendarEvent } from '../../api/types';
 import { ToastProvider } from '../shell/ToastProvider';
@@ -17,7 +17,7 @@ const meeting = (over: Partial<CalendarEvent> = {}): CalendarEvent => ({
   googleCalendarId: 'primary', googleEventId: 'g1', source: 'google', ...over,
 });
 
-function renderGrid(over: { onCommitEvent?: ReturnType<typeof vi.fn>; onSelect?: ReturnType<typeof vi.fn> } = {}) {
+function renderGrid(over: { onCommitEvent?: Mock<(...args: any[]) => any>; onSelect?: Mock<(...args: any[]) => any> } = {}) {
   return render(
     <ToastProvider>
       <WeekGrid

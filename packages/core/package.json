@@ -19,6 +19,6 @@
     "@types/luxon": "^3.4.2",
     "@types/node": "^22.20.7",
     "typescript": "^5.4.0",
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.12"
   }
 }

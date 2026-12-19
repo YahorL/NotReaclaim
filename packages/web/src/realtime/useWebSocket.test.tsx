@@ -124,7 +124,7 @@ describe('useWebSocket', () => {
 
   it('uses a stable default socket factory (no reconnect on re-render)', () => {
     const qc = new QueryClient();
-    const ctor = vi.fn(() => ({ addEventListener() {}, close() {} }));
+    const ctor = vi.fn(function () { return { addEventListener() {}, close() {} }; });
     vi.stubGlobal('WebSocket', ctor);
     try {
       const { rerender } = renderHook(() => useWebSocket({ token: 'jwt' }), { wrapper: wrapper(qc) });
