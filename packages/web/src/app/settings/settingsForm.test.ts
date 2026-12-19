@@ -55,6 +55,9 @@ describe('settingsForm', () => {
     expect(MAX_HORIZON_DAYS).toBe(90);
     expect(validateSettingsForm(validState({ horizonDays: 90 })).errors.horizonDays).toBeUndefined();
     expect(validateSettingsForm(validState({ horizonDays: 91 })).errors.horizonDays).toBe('Horizon can be at most 90 days');
+    // A value the server already holds (stored before the cap) is not held to it while unedited.
+    expect(validateSettingsForm(validState({ horizonDays: 400 }), 400).errors.horizonDays).toBeUndefined();
+    expect(validateSettingsForm(validState({ horizonDays: 401 }), 400).errors.horizonDays).toBe('Horizon can be at most 90 days');
     expect(validateSettingsForm(validState({ defaultMinChunkMs: 8_000_000 })).errors.defaultMaxChunkMs).toBeTruthy();
     const badDay = validState();
     badDay.days = badDay.days.map((d) => (d.weekday === 1 ? { ...d, end: '08:00' } : d));

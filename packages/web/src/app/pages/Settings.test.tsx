@@ -55,8 +55,9 @@ describe('Settings page', () => {
     // buffer change saved there meanwhile.
     expect(input).not.toHaveProperty('meetingBufferMs');
     expect(input).not.toHaveProperty('taskBufferMs');
+    // The horizon is sent only when edited (a value stored before the 90-day cap must not block the save).
     expect(Object.keys(input).sort()).toEqual(
-      ['dayStartMinute', 'defaultMaxChunkMs', 'defaultMinChunkMs', 'fillShortGaps', 'horizonDays', 'requireStartToTrack', 'timezone', 'workingHours'],
+      ['dayStartMinute', 'defaultMaxChunkMs', 'defaultMinChunkMs', 'fillShortGaps', 'requireStartToTrack', 'timezone', 'workingHours'],
     );
     expect(putSettings).not.toHaveBeenCalled();
   });
@@ -85,22 +86,40 @@ describe('Settings page', () => {
     expect(screen.queryByTestId('form-error')).not.toBeInTheDocument();
   });
 
-  // Unlike a stored buffer, the horizon is a field on this page and its PATCH always sends it: a
-  // value saved before the 90-day cap is shown with the reason at once, and lowering it saves.
-  it('a stored horizon above 90 days (from before the cap) is shown with the limit before any edit; lowering it saves', async () => {
-    const patchSettings = vi.fn(async () => settings({ horizonDays: 90, timezone: 'America/New_York' }));
+  // A horizon stored before the 90-day cap stays visible with a hint and is left out of the PATCH
+  // while unedited, so the other settings still save; only an edit is held to the cap.
+  it('a stored horizon above 90 days (from before the cap): other settings still save, without the horizon', async () => {
+    const patchSettings = vi.fn(async () => settings({ horizonDays: 400, timezone: 'America/New_York' }));
     const api = fakeApiClient({ getSettings: async () => settings({ horizonDays: 400 }), patchSettings } as never);
     renderWithProviders(<SettingsPage />, { api });
     await waitFor(() => expect(screen.getByTestId('settings-form')).toBeInTheDocument());
     expect((screen.getByTestId('horizon') as HTMLInputElement).value).toBe('400');
-    expect(screen.getByTestId('err-horizonDays')).toHaveTextContent('Horizon can be at most 90 days');
-    expect(screen.getByTestId('save')).toBeDisabled();
-    fireEvent.change(screen.getByTestId('horizon'), { target: { value: '90' } });
+    expect(screen.getByTestId('horizon-capped-hint')).toHaveTextContent('Planning uses the first 90 days. Lower this to save a new horizon.');
+    expect(screen.queryByTestId('err-horizonDays')).not.toBeInTheDocument();
     fireEvent.change(screen.getByTestId('timezone'), { target: { value: 'America/New_York' } });
+    expect(screen.getByTestId('save')).toBeEnabled();
     fireEvent.click(screen.getByTestId('save'));
     await waitFor(() => expect(patchSettings).toHaveBeenCalledTimes(1));
-    expect((patchSettings.mock.calls[0] as unknown[])[0]).toMatchObject({ horizonDays: 90, timezone: 'America/New_York' });
+    const sent = (patchSettings.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+    expect(sent).toMatchObject({ timezone: 'America/New_York' });
+    expect(sent).not.toHaveProperty('horizonDays');
     await waitFor(() => expect(screen.getByTestId('saved')).toBeInTheDocument());
+  });
+
+  it('a stored horizon above 90 days: editing it to 91 is refused before any request; 90 is sent', async () => {
+    const patchSettings = vi.fn(async () => settings({ horizonDays: 90 }));
+    const api = fakeApiClient({ getSettings: async () => settings({ horizonDays: 400 }), patchSettings } as never);
+    renderWithProviders(<SettingsPage />, { api });
+    await waitFor(() => expect(screen.getByTestId('settings-form')).toBeInTheDocument());
+    fireEvent.change(screen.getByTestId('horizon'), { target: { value: '91' } });
+    expect(screen.getByTestId('err-horizonDays')).toHaveTextContent('Horizon can be at most 90 days');
+    expect(screen.queryByTestId('horizon-capped-hint')).not.toBeInTheDocument();
+    expect(screen.getByTestId('save')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('horizon'), { target: { value: '90' } });
+    expect(screen.getByTestId('save')).toBeEnabled();
+    fireEvent.click(screen.getByTestId('save'));
+    await waitFor(() => expect(patchSettings).toHaveBeenCalledTimes(1));
+    expect((patchSettings.mock.calls[0] as unknown[])[0]).toMatchObject({ horizonDays: 90 });
   });
 
   it('first-time setup (no settings yet, so nothing to PATCH) creates them with a PUT whose buffers are the defaults', async () => {

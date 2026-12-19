@@ -61,8 +61,9 @@ export interface SettingsFormErrors {
 
 /**
  * The longest planning horizon, in days: the server refuses more (MAX_HORIZON_DAYS in
- * packages/core/src/time-windows.ts, which the web cannot import). A row saved before the cap
- * shows its stored value with this error, so Save asks for a value the server accepts.
+ * packages/core/src/time-windows.ts, which the web cannot import; a server test keeps the two
+ * equal). A row saved before the cap keeps its value: the Settings form shows it with a hint,
+ * leaves it out of its save while it is unchanged, and refuses it only once edited.
  */
 export const MAX_HORIZON_DAYS = 90;
 
@@ -90,11 +91,16 @@ export function validateBufferMinutesText(text: string): string | undefined {
   return undefined;
 }
 
-export function validateSettingsForm(s: SettingsFormState): { ok: boolean; errors: SettingsFormErrors } {
+/**
+ * `savedHorizonDays`: the horizon the server holds. While the form still shows it, it is not
+ * held to MAX_HORIZON_DAYS — it is not sent (SettingsForm), so a value stored before the cap
+ * does not block saving the other settings.
+ */
+export function validateSettingsForm(s: SettingsFormState, savedHorizonDays?: number): { ok: boolean; errors: SettingsFormErrors } {
   const errors: SettingsFormErrors = {};
   if (!s.timezone.trim()) errors.timezone = 'Timezone is required';
   if (!Number.isInteger(s.horizonDays) || s.horizonDays <= 0) errors.horizonDays = 'Horizon must be a positive whole number of days';
-  else if (s.horizonDays > MAX_HORIZON_DAYS) errors.horizonDays = `Horizon can be at most ${MAX_HORIZON_DAYS} days`;
+  else if (s.horizonDays > MAX_HORIZON_DAYS && s.horizonDays !== savedHorizonDays) errors.horizonDays = `Horizon can be at most ${MAX_HORIZON_DAYS} days`;
   if (!(s.defaultMinChunkMs > 0)) errors.defaultMinChunkMs = 'Min chunk must be positive';
   if (!(s.defaultMaxChunkMs > 0)) errors.defaultMaxChunkMs = 'Max chunk must be positive';
   else if (s.defaultMinChunkMs > s.defaultMaxChunkMs) errors.defaultMaxChunkMs = 'Max chunk must be ≥ min chunk';

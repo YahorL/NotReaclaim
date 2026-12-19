@@ -26,7 +26,8 @@ describe('SettingsForm', () => {
     fireEvent.click(screen.getByTestId('save'));
     const input = onSave.mock.calls[0]![0] as SettingsInput;
     expect(input.timezone).toBe('UTC');
-    expect(input.horizonDays).toBe(14);
+    // Unchanged from what the server holds: left out, like the buffers (a horizon stored before the cap).
+    expect(input).not.toHaveProperty('horizonDays');
     expect(input.workingHours).toHaveLength(5);
     expect(input.workingHours[0]).toEqual({ weekday: 1, startMinute: 540, endMinute: 1020 });
   });
@@ -66,6 +67,13 @@ describe('SettingsForm', () => {
     expect(screen.queryByTestId('err-horizonDays')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('save'));
     expect((onSave.mock.calls[0]![0] as SettingsInput).horizonDays).toBe(90);
+  });
+
+  it('first-time setup (no row yet) sends the horizon even when unchanged', () => {
+    const onSave = vi.fn();
+    render(<SettingsForm initial={initial()} onSave={onSave} timezones={['UTC']} firstTime />);
+    fireEvent.click(screen.getByTestId('save'));
+    expect((onSave.mock.calls[0]![0] as SettingsInput).horizonDays).toBe(14);
   });
 
   it('reflects a timezone change in the saved input', () => {

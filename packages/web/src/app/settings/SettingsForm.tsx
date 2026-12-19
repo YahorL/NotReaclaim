@@ -38,16 +38,23 @@ export interface SettingsFormProps {
 
 export function SettingsForm({ initial, onSave, saving = false, error = null, justSaved = false, timezones, firstTime = false }: SettingsFormProps) {
   const [form, setForm] = useState<SettingsFormState>(() => initial);
-  const { ok, errors } = validateSettingsForm(form);
   // What the server holds: the loaded settings, then whatever a save confirmed (normalised through
   // the payload, so equivalent forms compare equal). Like Buffers: "Saved" shows only while the
   // form still matches it — a mutation that succeeded earlier says nothing about later edits.
   const [baseline, setBaseline] = useState(() => JSON.stringify(toSettingsInput(initial)));
+  const savedHorizonDays = (JSON.parse(baseline) as SettingsInput).horizonDays;
+  const { ok, errors } = validateSettingsForm(form, savedHorizonDays);
+  // A horizon stored before the 90-day cap, still unedited: planning uses 90 (server/core cap).
+  const horizonCapped = savedHorizonDays !== undefined && savedHorizonDays > MAX_HORIZON_DAYS && form.horizonDays === savedHorizonDays;
   const dirty = JSON.stringify(toSettingsInput(form)) !== baseline;
   const [rowExists, setRowExists] = useState(!firstTime);
   const commit = (input: SettingsInput) => {
     const snap = JSON.stringify(input);
-    onSave(input, () => { setBaseline(snap); setRowExists(true); });
+    // An unchanged horizon is left out of the PATCH (like the buffers): a value stored before the
+    // cap would be refused, and the server keeps it anyway. A first save (PUT) sends everything.
+    const { horizonDays, ...rest } = input;
+    const sent = rowExists && horizonDays === savedHorizonDays ? rest : input;
+    onSave(sent, () => { setBaseline(snap); setRowExists(true); });
   };
   // Off → on (against what the server holds, not the form's first state) asks first.
   const [confirmOn, setConfirmOn] = useState<SettingsInput | null>(null);
@@ -141,7 +148,7 @@ export function SettingsForm({ initial, onSave, saving = false, error = null, ju
                   data-testid="horizon"
                   aria-label="Planning horizon (days)"
                   aria-invalid={errors.horizonDays ? true : undefined}
-                  aria-describedby={errors.horizonDays ? 'err-horizonDays' : undefined}
+                  aria-describedby={errors.horizonDays ? 'err-horizonDays' : horizonCapped ? 'horizon-capped-hint' : undefined}
                   min={1}
                   max={MAX_HORIZON_DAYS}
                   step={1}
@@ -152,6 +159,11 @@ export function SettingsForm({ initial, onSave, saving = false, error = null, ju
                 <span className="text-[15px] text-fg-2">days ahead</span>
               </div>
               {errors.horizonDays && <p id="err-horizonDays" data-testid="err-horizonDays" className={errCls}>{errors.horizonDays}</p>}
+              {horizonCapped && (
+                <p id="horizon-capped-hint" data-testid="horizon-capped-hint" className="text-[13px] leading-relaxed text-fg-2">
+                  Planning uses the first {MAX_HORIZON_DAYS} days. Lower this to save a new horizon.
+                </p>
+              )}
             </FieldBox>
           </div>
           <div className="flex min-w-0">
