@@ -53,7 +53,7 @@ function setup(opts: TestAppOptions = {}) {
     const held = probe.withUserLock('u1', () => gate);
     return { open, held };
   };
-  const allBlocks = () => scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+  const allBlocks = () => scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
   return { ...built, ctx: serviceContext(built), probe, calls, holdLock, row: (id: string) => rawBlock('u1', id), allBlocks };
 }
 

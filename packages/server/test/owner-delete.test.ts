@@ -99,7 +99,7 @@ function harness(opts: TestAppOptions & { onDelete?: (googleEventId: string) => 
     await flush(60);
     return res;
   };
-  const rowIds = async () => (await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15))).map((b) => b.id);
+  const rowIds = async () => (await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'))).map((b) => b.id);
   return { ...ctx, trace, send, sendRaw, rowIds, lockSections: () => lockSections };
 }
 
@@ -438,7 +438,7 @@ describe('DELETE /tasks/:id while a Google replan is running', () => {
       exclusive: (fn) => ctx.withUserLock('u1', fn),
     }, 'u1', ctx.FIXED_NOW);
     const send = async (url: string) => ctx.app.inject({ method: 'DELETE', url, headers: { authorization: `Bearer ${await tokenFor(ctx.app)}` } });
-    const rows = () => readRows('u1', new Date(0), new Date(8.64e15));
+    const rows = () => readRows('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
     return { ctx, calendar, client, replan, send, rows, listGate, insertGate, rowReadGate, inserts: () => inserts };
   }
 

@@ -454,7 +454,7 @@ describe('PATCH /tasks/:id taking a task out of the plan while one of its pieces
     const ctx = buildTestApp({ tasks: [taskRow('t1'), taskRow('t2')], blocks: blocks(), settings: settingsRow(requireStartToTrack), now: () => NOW });
     const token = await tokenFor(ctx.app);
     const res = await ctx.app.inject({ method: 'PATCH', url: '/tasks/t1', headers: { authorization: `Bearer ${token}` }, payload });
-    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
     const byId = (id: string) => rows.find((r) => r.id === id)!;
     return { res, byId, ctx };
   }

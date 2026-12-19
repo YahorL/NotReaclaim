@@ -192,7 +192,7 @@ describe('schedule routes', () => {
         now: () => clock, timers,
       });
       ctx = buildTestApp({ blocks, settings: settings(), replan, now: () => clock });
-      const rows = () => ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+      const rows = () => ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
       return { ctx, replan, wake, replanned, pending, rows, setClock: (hm: string) => { clock = at(hm).getTime(); } };
     }
 
@@ -475,7 +475,7 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
     };
     await planLocally(repos, ctx.scheduledBlocks, 'u1', iso('09:30').getTime());
     await planLocally(repos, ctx.scheduledBlocks, 'u1', iso('10:05').getTime());
-    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
     // Was 120 (the frozen 09:00–10:00 kept whole next to the Started 09:30–10:30).
     expect(computeSpentMs('t1', rows, false, iso('12:00').getTime())).toBe(90 * 60_000);
   });
@@ -507,7 +507,7 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
     expect(await row('a')).toMatchObject({ endsAt: iso('09:30') });
     // Nothing overlaps the Started block (09:30–10:30). (a and c overlapping 09:10–09:30 is the
     // user's own doing: c was dragged over the running a before Start.)
-    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
     const started = rows.find((b) => b.id === 'p1')!;
     expect(started).toMatchObject({ startsAt: iso('09:30'), endsAt: iso('10:30') });
     for (const x of rows.filter((b) => b.id !== 'p1')) {
@@ -581,7 +581,7 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
 
   describe('Start at the exact minute: a hand-placed running block that begins at or after the snapped start is cut, not left whole', () => {
     async function trackedAfter(ctx: Awaited<ReturnType<typeof start>>['ctx'], taskIds: string[], at: string) {
-      const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+      const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
       return taskIds.reduce((sum, t) => sum + computeSpentMs(t, rows, false, iso(at).getTime()), 0) / 60_000;
     }
     // The reviewer's T4f2: hand-placed H 09:15–10:15 running, Start on Y (planned 11:00) at 09:17.
@@ -644,7 +644,7 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
       expect(await row('h')).toMatchObject({ endsAt: iso('09:17') });
       expect(await row('h2')).toMatchObject({ startsAt: iso('09:16'), endsAt: iso('09:17') });
       // Nothing overlaps Y.
-      const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+      const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
       for (const x of rows.filter((b) => b.id !== 'y')) expect(x.endsAt.getTime() <= iso('09:17').getTime(), x.id).toBe(true);
     });
 
@@ -755,7 +755,7 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
       ],
     });
     expect(res.json()).toMatchObject({ startsAt: '2026-01-05T12:20:00.000Z', endsAt: '2026-01-05T13:20:00.000Z' }); // was 12:15–13:15
-    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
     // 11:20 → 13:20 is 120 minutes of wall time; 120 minutes tracked (it was 125).
     expect(computeSpentMs('t1', rows, false, iso('14:00').getTime())).toBe(120 * 60_000);
   });
@@ -780,7 +780,7 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
       ],
     });
     expect(res.json()).toMatchObject({ startsAt: '2026-01-05T10:05:00.000Z', endsAt: '2026-01-05T11:05:00.000Z' });
-    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
     expect(computeSpentMs('t1', rows, false, iso('12:00').getTime())).toBe(120 * 60_000); // 09:05 → 11:05 (was 125 over 120)
   });
 
@@ -856,7 +856,7 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
         return res.json();
       };
       const row = (id: string) => ctx.scheduledBlocks.findById('u1', id);
-      const rows = () => ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+      const rows = () => ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
       const tracked = async (taskIds: string[], at: string) => {
         const all = await rows();
         return taskIds.reduce((sum, t) => sum + computeSpentMs(t, all, false, iso(at).getTime()), 0) / 60_000;
@@ -1150,7 +1150,7 @@ describe('POST /schedule/:id/stop', () => {
       tasks: { listByUser: async () => [task] }, habits: { listByUser: async () => [] }, categories: { listByUser: async () => [] },
     };
     await planLocally(repos, ctx.scheduledBlocks, 'u1', now);
-    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
     expect(rows.find((r) => r.id === 'b1')).toMatchObject({ startsAt: new Date('2026-01-05T09:00:00.000Z'), endsAt: new Date('2026-01-05T09:30:00.000Z') });
     expect(computeSpentMs('t1', rows, false, now)).toBe(1_800_000); // the stopped half hour counts
     // …and only the other half hour is planned again, after it.
@@ -1407,7 +1407,7 @@ describe('unpinning a hand-placed block (the unpin zombie)', () => {
     });
     ctx = buildTestApp({ settings, tasks: [task], replan });
     const auth = { authorization: `Bearer ${await tokenFor(ctx.app)}` };
-    const all = () => ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+    const all = () => ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
 
     const placed = await ctx.app.inject({ method: 'POST', url: '/schedule', headers: auth, payload: { taskId: 't1', startsAt: '2026-01-05T13:00:00.000Z', endsAt: '2026-01-05T13:30:00.000Z' } });
     expect(placed.statusCode).toBe(201);
@@ -1476,7 +1476,7 @@ describe('POST /schedule/replan with a row that fails to save', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ created: 1, createFailed: 1 });
     expect(ctx.emitted).toContainEqual({ type: 'schedule.updated', userId: 'u1', counts: expect.objectContaining({ created: 1, createFailed: 1 }) });
-    expect((await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15))).map((b) => b.taskId)).toEqual(['t2']);
+    expect((await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'))).map((b) => b.taskId)).toEqual(['t2']);
     // Error objects stay in the log: neither the reply nor the realtime event carries them.
     expect(res.body).not.toContain('Foreign key');
     expect(JSON.stringify(ctx.emitted)).not.toContain('Foreign key');

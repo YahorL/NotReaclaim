@@ -45,7 +45,7 @@ async function session(opts: { blocks: ScheduledBlock[]; tasks: Task[]; manual?:
     return ctx.app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, ...(payload ? { payload } : {}) });
   };
   const pausedUntil = async (taskId: string) => (await ctx.tasks.findById('u1', taskId))?.pausedUntil ?? null;
-  const rows = () => ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+  const rows = () => ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
   return { ctx, send, pausedUntil, rows };
 }
 

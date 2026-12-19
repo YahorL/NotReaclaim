@@ -42,7 +42,7 @@ function harness(opts: TestAppOptions) {
   const seenAtRecord: string[][] = [];
   let h!: ReturnType<typeof buildTestApp>;
   const pending = fakePendingDeleteRepo({
-    onEnqueue: async () => { seenAtRecord.push((await h.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15))).map((b) => b.id)); },
+    onEnqueue: async () => { seenAtRecord.push((await h.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'))).map((b) => b.id)); },
   });
   h = buildTestApp({
     settings: settings(), tasks: [task()], users: [user()], accessToken: 'access-1', pendingDeletes: pending,
@@ -54,7 +54,7 @@ function harness(opts: TestAppOptions) {
     await flush();
     return res;
   };
-  const rowIds = async () => (await h.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15))).map((b) => b.id);
+  const rowIds = async () => (await h.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'))).map((b) => b.id);
   return { h, send, rowIds, calls: () => calls, seenAtRecord };
 }
 

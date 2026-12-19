@@ -133,7 +133,7 @@ function world() {
     accessToken: 'access-1', deleteEvent: google.client.deleteEvent,
     replan: (userId, now) => wrapped().replan(userId, now),
   });
-  const rows = () => ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+  const rows = () => ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
   return { t, google, ctx, replan: (now: number) => wrapped().replan('u1', now), rows, replanCalls };
 }
 

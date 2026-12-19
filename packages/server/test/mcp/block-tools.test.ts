@@ -48,7 +48,7 @@ const GONE = (id: string) => `Block ${id} not found — a replan may have moved 
 function app(opts: TestAppOptions = {}) {
   const built = buildTestApp({ now: () => NOW, settings: settingsRow(), tasks: [taskRow('t1')], ...opts });
   const blocks = built.deps.repos.scheduledBlocks;
-  const allBlocks = () => blocks.listByUserInRange('u1', new Date(0), new Date(8.64e15));
+  const allBlocks = () => blocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'));
   return { ...built, ctx: toolContext(built), blocks, allBlocks };
 }
 
