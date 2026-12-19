@@ -29,6 +29,20 @@ export interface DrawerHostProps {
  * becomes a full-screen Sheet, which brings the backdrop, the ✕, Escape, the focus trap and the
  * modal z-tier with it. The drawer element itself is built once by the caller and handed to
  * whichever shell renders it — never duplicated per branch.
+ *
+ * KNOWN PROPERTY, deliberately not fixed: the two branches are different element types at the
+ * same tree position, so flipping `compact` (rotating a phone across the 768px breakpoint with a
+ * drawer open) unmounts the drawer and mounts a fresh one. The drawers (task, event, habit) seed
+ * their fields once at mount, so unsaved edits are lost.
+ *
+ * Every fix costs more than the bug. Keeping the child at a stable tree position means one
+ * wrapper whose chrome toggles, which requires splitting Sheet into backdrop/header/body pieces
+ * and re-wiring its focus trap, `aria-modal`, Escape handling and click-through guard around a
+ * body it no longer owns — a real risk of regressing the modal behaviour on every phone, to
+ * rescue a form across a rotation. A portal into a per-branch host does not help either: React
+ * re-creates a portal whose container changes. Lifting the drawer state into every caller is
+ * invasive and buys the same narrow case. So: the desktop tree stays as it is, the compact tree
+ * keeps the real Sheet, and a rotation mid-edit re-seeds the form.
  */
 export function DrawerHost({ compact, label, onClose, desktopClass, hostRef, restoreTo, children }: DrawerHostProps): ReactElement {
   if (compact) {
