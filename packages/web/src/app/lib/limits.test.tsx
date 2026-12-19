@@ -7,7 +7,7 @@ import { SettingsForm } from '../settings/SettingsForm';
 import type { SettingsFormState } from '../settings/settingsForm';
 import { validateSettingsForm } from '../settings/settingsForm';
 import { validateHabitForm, toFormState as habitFormState } from '../habits/habitForm';
-import { defaultNewTaskForm, toFormState as taskFormState, validateNewTaskForm, validateTaskForm } from '../tasks/taskForm';
+import { chunkSeed, defaultNewTaskForm, toFormState as taskFormState, validateNewTaskForm, validateTaskForm } from '../tasks/taskForm';
 import { DurationStepper } from '../components/DurationStepper';
 import { renderWithProviders, fakeApiClient } from '../../test/fakes';
 import { MAX_TITLE_LENGTH, exceedsMaxPieces, titleLimitError } from './limits';
@@ -65,7 +65,8 @@ describe('limits helpers', () => {
     expect(screen.getByRole('button', { name: 'increase d' })).toBeEnabled();
     rerender(<DurationStepper label="d" valueMs={8 * DAY} maxMs={7 * DAY} onChange={onChange} />);
     fireEvent.click(screen.getByRole('button', { name: 'decrease d' }));
-    expect(onChange).toHaveBeenCalledWith(8 * DAY - 15 * MIN);
+    // From above the limit, one press lands on it (a stored 8 days is not 96 presses away).
+    expect(onChange).toHaveBeenCalledWith(7 * DAY);
   });
 });
 
@@ -82,6 +83,19 @@ describe('task forms', () => {
     expect(validateNewTaskForm({ ...big, split: false }, 'UTC').ok).toBe(true);
     expect(validateNewTaskForm({ ...base, maxChunkMs: 7 * DAY + 15 * MIN }, 'UTC').errors.maxChunkMs).toBe('Max chunk can be at most 7 days');
     expect(validateNewTaskForm({ ...base, title: 'x'.repeat(501) }, 'UTC').errors.title).toBe('Title must be at most 500 characters');
+  });
+
+  it('new task: settings defaults stored past 7 days seed as 7 days; unsplit ignores chunk sizes', () => {
+    expect(chunkSeed({ defaultMinChunkMs: 30 * MIN, defaultMaxChunkMs: 30 * DAY })).toEqual({ minChunkMs: 30 * MIN, maxChunkMs: 7 * DAY });
+    const base = { ...defaultNewTaskForm(Date.parse('2026-01-05T10:00:00Z'), 'UTC'), title: 'T' };
+    // Split off: the hidden chunk sizes never block Create.
+    expect(validateNewTaskForm({ ...base, split: false, maxChunkMs: 30 * DAY }, 'UTC').ok).toBe(true);
+  });
+
+  it('titles are counted in code points, as the server counts them', () => {
+    const emoji = '\u{1F600}'.repeat(300); // 300 code points, 600 UTF-16 units
+    expect(validateNewTaskForm({ ...defaultNewTaskForm(0, 'UTC'), title: emoji }, 'UTC').errors.title).toBeUndefined();
+    expect(titleLimitError('\u{1F600}'.repeat(501))).toBe('Title must be at most 500 characters');
   });
 
   it('edit form: a stored value past a limit is fine while unchanged, refused once edited', () => {
@@ -104,7 +118,7 @@ describe('task forms', () => {
     const onSave = renderTask(legacy);
     expect(screen.getByTestId('hint-title')).toHaveTextContent('Longer than 500 characters');
     expect(screen.getByTestId('hint-durationMs')).toHaveTextContent('Longer than 7 days');
-    expect(screen.getByTestId('hint-minChunkMs')).toHaveTextContent('Planned in at most 200 pieces (min chunk 1h 12m)');
+    expect(screen.getByTestId('hint-minChunkMs')).toHaveTextContent('Planned in at most 200 pieces. Raise the min chunk to at least 1h 12m');
     expect(screen.getByTestId('hint-maxChunkMs')).toHaveTextContent('Longer than 7 days');
     fireEvent.change(screen.getByTestId('schedule-after'), { target: { value: '2026-02-01T09:00' } });
     fireEvent.click(screen.getByTestId('save'));

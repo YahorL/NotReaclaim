@@ -1,7 +1,7 @@
 import type { CreateTaskInput, Task, UpdateTaskInput } from '../../api/types';
 import { isoToZonedInput, zonedDayAtInput, zonedInputToIso } from '../lib/datetimeLocal';
 import { formatDurationShort } from '../lib/duration';
-import { MAX_CHUNK_MS, MAX_TASK_DURATION_MS, MAX_TASK_PIECES, MAX_TITLE_LENGTH, TITLE_TOO_LONG, exceedsMaxPieces } from '../lib/limits';
+import { MAX_CHUNK_MS, MAX_TASK_DURATION_MS, MAX_TASK_PIECES, MAX_TITLE_LENGTH, TITLE_TOO_LONG, exceedsMaxPieces, titleLength } from '../lib/limits';
 
 /**
  * The fields shared by the task edit drawer and the new-task modal. The date fields are wall-clock
@@ -57,16 +57,16 @@ function validateFields(
   const errors: TaskFormErrors = {};
   const edited = (k: keyof StoredTaskSizes) => stored === undefined || s[k] !== stored[k];
   if (!s.title.trim()) errors.title = 'Title is required';
-  else if (s.title.trim().length > MAX_TITLE_LENGTH && edited('title')) errors.title = TITLE_TOO_LONG;
+  else if (titleLength(s.title) > MAX_TITLE_LENGTH && edited('title')) errors.title = TITLE_TOO_LONG;
   if (!(s.durationMs > 0)) errors.durationMs = 'Duration must be positive';
   else if (s.durationMs > MAX_TASK_DURATION_MS && edited('durationMs')) errors.durationMs = 'Duration can be at most 7 days';
   if (!(s.minChunkMs > 0)) errors.minChunkMs = 'Min chunk must be positive';
-  else if (s.minChunkMs > MAX_CHUNK_MS && edited('minChunkMs')) errors.minChunkMs = 'Min chunk can be at most 7 days';
+  else if (checkChunkOrder && s.minChunkMs > MAX_CHUNK_MS && edited('minChunkMs')) errors.minChunkMs = 'Min chunk can be at most 7 days';
   else if (checkChunkOrder && s.durationMs > 0 && exceedsMaxPieces(s.durationMs, s.minChunkMs) && (edited('durationMs') || edited('minChunkMs'))) {
     errors.minChunkMs = `Min chunk must be at least ${minChunkForPiecesLabel(s.durationMs)} for this duration (at most ${MAX_TASK_PIECES} pieces)`;
   }
   if (!(s.maxChunkMs > 0)) errors.maxChunkMs = 'Max chunk must be positive';
-  else if (s.maxChunkMs > MAX_CHUNK_MS && edited('maxChunkMs')) errors.maxChunkMs = 'Max chunk can be at most 7 days';
+  else if (checkChunkOrder && s.maxChunkMs > MAX_CHUNK_MS && edited('maxChunkMs')) errors.maxChunkMs = 'Max chunk can be at most 7 days';
   else if (checkChunkOrder && s.minChunkMs > s.maxChunkMs) errors.maxChunkMs = 'Max chunk must be ≥ min chunk';
   if (dateFieldToIso(s.dueByLocal, zone) === undefined) errors.dueByLocal = 'Enter a valid due date or leave it empty';
   if (dateFieldToIso(s.notBeforeLocal, zone) === undefined) errors.notBeforeLocal = 'Enter a valid date or leave it empty';
@@ -138,7 +138,7 @@ export interface StoredOverLimit {
 export function storedOverLimit(s: TaskFormState, stored: StoredTaskSizes): StoredOverLimit {
   const same = (k: keyof StoredTaskSizes) => s[k] === stored[k];
   return {
-    title: same('title') && stored.title.trim().length > MAX_TITLE_LENGTH,
+    title: same('title') && titleLength(stored.title) > MAX_TITLE_LENGTH,
     durationMs: same('durationMs') && stored.durationMs > MAX_TASK_DURATION_MS,
     minChunkMs: same('minChunkMs') && stored.minChunkMs > MAX_CHUNK_MS,
     maxChunkMs: same('maxChunkMs') && stored.maxChunkMs > MAX_CHUNK_MS,
@@ -240,11 +240,14 @@ export function defaultDueLocal(now: number, zone: string, notBeforeMs?: number)
 type ChunkFields = Pick<TaskFormState, 'minChunkMs' | 'maxChunkMs'>;
 type ChunkDefaults = { defaultMinChunkMs: number; defaultMaxChunkMs: number };
 
-/** The chunk sizes a new task starts with: the user's settings defaults, else a built-in 30 / 120 min. */
+/**
+ * The chunk sizes a new task starts with: the user's settings defaults, else a built-in 30 / 120 min.
+ * A default stored above MAX_CHUNK_MS (before the limit) seeds as the limit, which the server takes.
+ */
 export function chunkSeed(settings?: ChunkDefaults | null): ChunkFields {
   return {
-    minChunkMs: settings?.defaultMinChunkMs ?? 30 * 60_000,
-    maxChunkMs: settings?.defaultMaxChunkMs ?? 120 * 60_000,
+    minChunkMs: Math.min(settings?.defaultMinChunkMs ?? 30 * 60_000, MAX_CHUNK_MS),
+    maxChunkMs: Math.min(settings?.defaultMaxChunkMs ?? 120 * 60_000, MAX_CHUNK_MS),
   };
 }
 

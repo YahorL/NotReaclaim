@@ -40,10 +40,18 @@ export const TITLE_TOO_LONG = `Title must be at most ${MAX_TITLE_LENGTH} charact
 export const TITLE_STORED_TOO_LONG = `Longer than ${MAX_TITLE_LENGTH} characters. Shorten it to save a new title.`;
 
 /**
+ * A title's length as the server counts it: code points, after trimming (zod 4's string max). The
+ * inputs' `maxLength` counts UTF-16 units, so it is stricter for emoji, never looser.
+ */
+export function titleLength(title: string): number {
+  return [...title.trim()].length;
+}
+
+/**
  * The error for a title as typed, against the one stored: a stored title over the limit is fine
  * while unchanged (the form leaves it out of its save), an edited one must fit.
  */
 export function titleLimitError(title: string, storedTitle?: string): string | undefined {
-  if (title.trim().length <= MAX_TITLE_LENGTH) return undefined;
+  if (titleLength(title) <= MAX_TITLE_LENGTH) return undefined;
   return title === storedTitle ? undefined : TITLE_TOO_LONG;
 }

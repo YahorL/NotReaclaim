@@ -1,7 +1,7 @@
 import type { Habit, HabitStatus, CreateHabitInput, UpdateHabitInput } from '../../api/types';
 import { minutesToHHMM, hhmmToMinutes } from '../lib/duration';
 import {
-  MAX_HABIT_CHUNK_MS, MAX_HABIT_PER_PERIOD, MAX_HABIT_PRIORITY, MAX_TITLE_LENGTH, MIN_HABIT_CHUNK_MS, MIN_HABIT_PRIORITY, TITLE_TOO_LONG,
+  MAX_HABIT_CHUNK_MS, MAX_HABIT_PER_PERIOD, MAX_HABIT_PRIORITY, MAX_TITLE_LENGTH, MIN_HABIT_CHUNK_MS, MIN_HABIT_PRIORITY, TITLE_TOO_LONG, titleLength,
 } from '../lib/limits';
 
 export interface HabitFormState {
@@ -58,7 +58,7 @@ export interface StoredHabitOverLimit {
 
 export function storedHabitOverLimit(s: HabitFormState, stored: StoredHabitLimits): StoredHabitOverLimit {
   return {
-    title: s.title === stored.title && stored.title.trim().length > MAX_TITLE_LENGTH,
+    title: s.title === stored.title && titleLength(stored.title) > MAX_TITLE_LENGTH,
     chunkMs: s.chunkMs === stored.chunkMs && (stored.chunkMs < MIN_HABIT_CHUNK_MS || stored.chunkMs > MAX_HABIT_CHUNK_MS),
     perPeriod: s.perPeriod === stored.perPeriod && stored.perPeriod > MAX_HABIT_PER_PERIOD,
     priority: s.priority === stored.priority && !(stored.priority >= MIN_HABIT_PRIORITY && stored.priority <= MAX_HABIT_PRIORITY),
@@ -74,7 +74,7 @@ export function validateHabitForm(s: HabitFormState, stored?: StoredHabitLimits)
   const errors: HabitFormErrors = {};
   const over = stored ? storedHabitOverLimit(s, stored) : undefined;
   if (!s.title.trim()) errors.title = 'Title is required';
-  else if (s.title.trim().length > MAX_TITLE_LENGTH && !over?.title) errors.title = TITLE_TOO_LONG;
+  else if (titleLength(s.title) > MAX_TITLE_LENGTH && !over?.title) errors.title = TITLE_TOO_LONG;
   if (!(s.chunkMs > 0)) errors.chunkMs = 'Chunk must be positive';
   else if (!over?.chunkMs && s.chunkMs < MIN_HABIT_CHUNK_MS) errors.chunkMs = 'Chunk must be at least 5 minutes';
   else if (!over?.chunkMs && s.chunkMs > MAX_HABIT_CHUNK_MS) errors.chunkMs = 'Chunk can be at most 24 hours';

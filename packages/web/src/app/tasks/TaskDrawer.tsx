@@ -196,7 +196,7 @@ export function TaskDrawer({ task, zone, onSave, onCancel, saving = false, error
         <FormField
           label="Min chunk" error={errors.minChunkMs} errorTestId="err-minChunkMs" hintTestId="hint-minChunkMs"
           hint={over.pieces
-            ? `Planned in at most ${MAX_TASK_PIECES} pieces (min chunk ${minChunkForPiecesLabel(form.durationMs)}). Raise it or shorten the task to save new sizes.`
+            ? `Planned in at most ${MAX_TASK_PIECES} pieces. Raise the min chunk to at least ${minChunkForPiecesLabel(form.durationMs)} or shorten the task to save new sizes.`
             : over.minChunkMs ? 'Longer than 7 days. Lower it to save a new size.' : undefined}
         >
           <DurationStepper label="min" size={22} maxMs={MAX_CHUNK_MS} valueMs={form.minChunkMs} onChange={(ms) => setChunk('minChunkMs', ms)} />
