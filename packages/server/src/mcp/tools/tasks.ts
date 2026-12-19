@@ -8,7 +8,7 @@
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import * as z from 'zod';
-import { MAX_TASK_DURATION_MS, MAX_TITLE_LENGTH } from '@notreclaim/core';
+import { MAX_CHUNK_MS, MAX_TASK_DURATION_MS, MAX_TASK_PIECES, MAX_TITLE_LENGTH } from '@notreclaim/core';
 import { NotFoundError, type Settings, type Subtask } from '@notreclaim/db';
 import { BadRequestError } from '../../errors.js';
 import { createSubtaskSchema, createTaskSchema, updateSubtaskSchema, updateTaskSchema } from '../../schemas.js';
@@ -161,8 +161,9 @@ export async function createTaskTool(ctx: ToolContext, input: CreateTaskInput): 
   const chunks = input.split === false
     ? { minChunkMs: durationMs, maxChunkMs: durationMs }
     : {
-      minChunkMs: input.minChunkMinutes !== undefined ? minutesToMs(input.minChunkMinutes) : settings.defaultMinChunkMs,
-      maxChunkMs: input.maxChunkMinutes !== undefined ? minutesToMs(input.maxChunkMinutes) : settings.defaultMaxChunkMs,
+      // A default stored above MAX_CHUNK_MS (before the limit) is used as the limit, as the web seeds it.
+      minChunkMs: input.minChunkMinutes !== undefined ? minutesToMs(input.minChunkMinutes) : Math.min(settings.defaultMinChunkMs, MAX_CHUNK_MS),
+      maxChunkMs: input.maxChunkMinutes !== undefined ? minutesToMs(input.maxChunkMinutes) : Math.min(settings.defaultMaxChunkMs, MAX_CHUNK_MS),
     };
   const body = createTaskSchema.parse({
     title: input.title,
@@ -296,6 +297,8 @@ export function registerTaskTools(server: McpServer, ctx: ToolContext): void {
       'priority defaults to low. No dueBy means no deadline; a date-only dueBy is 23:59 that day, a date-only notBefore 00:00. ' +
       "category is a category name or id. split (default true) lets NotReclaim cut the task into chunks of the user's default sizes " +
       '(or minChunkMinutes–maxChunkMinutes); split: false schedules it in one piece. ' +
+      `A split task is cut into at most ${MAX_TASK_PIECES} pieces: durationMinutes divided by the smallest chunk ` +
+      "(minChunkMinutes, else the user's default) must be at most " + `${MAX_TASK_PIECES}. ` +
       `${TIME_NOTE} ${PLACEMENT_NOTE}`,
     inputSchema: {
       title: title.describe('What the task is'),
@@ -316,6 +319,7 @@ export function registerTaskTools(server: McpServer, ctx: ToolContext): void {
     description:
       'Change any of a task\'s fields; only the fields given change, and null clears dueBy, notBefore or category. ' +
       'A new duration on a task scheduled in one piece keeps it in one piece unless a chunk size is also given. ' +
+      `A new duration or minChunkMinutes must keep the duration divided by the smallest chunk at most ${MAX_TASK_PIECES}. ` +
       'status: pending (active), backlog (parked, not scheduled) or completed. ' +
       `${TIME_NOTE} ${PLACEMENT_NOTE}`,
     inputSchema: {

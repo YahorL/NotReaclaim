@@ -65,6 +65,14 @@ describe('MCP task tools: the piece limit', () => {
   });
 });
 
+describe('MCP create_task with settings defaults stored past the chunk limit', () => {
+  it('uses the limit (7 days) for a 30-day default max instead of refusing the call', async () => {
+    const built = buildOAuthTestApp({ now: () => NOW, settings: settingsRow({ defaultMaxChunkMs: 30 * 24 * HOUR }) });
+    const made = await createTaskTool(toolContext(built), { title: 'T', durationMinutes: 120 });
+    expect(await built.deps.repos.tasks.findById('u1', made.task.id)).toMatchObject({ minChunkMs: 25 * MIN, maxChunkMs: 7 * 24 * HOUR });
+  });
+});
+
 describe('MCP task tools: the title limit', () => {
   it('create_task, update_task and add_subtask take at most 500 characters (after trimming)', async () => {
     const built = buildOAuthTestApp({ now: () => NOW, settings: settingsRow(), tasks: [taskRow()] });
