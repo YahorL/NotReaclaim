@@ -92,6 +92,9 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
    * A blind update under the lock, except an unpin of a hand-placed task block that was never
    * Started and has not begun: that row is removed with its Google event, answered 200
    * `{ id, removed: true }`, and the replan re-places its time (services/blocks.ts, updateBlock).
+   * In manual tracking a move or resize that leaves an un-started task block ending at or before
+   * now is refused (400, ENDED_SLOT_MESSAGE): the GET sweep above would discard it. POST refuses
+   * such a slot the same way.
    */
   app.patch('/schedule/:id', guard, async (request) => {
     const { id } = idParamSchema.parse(request.params);

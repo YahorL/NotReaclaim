@@ -152,8 +152,9 @@ support article 11175166):
 7. **The block routes are loose.**
    - `PATCH /schedule/:id` is a blind `update` under the lock: it accepts habit blocks, and
      checks start < end only when both are sent.
-   - `POST /schedule` checks neither task status nor past times; the ledger has an open
-     "past-slot block creation silently vanishes" bug.
+   - `POST /schedule` does not check task status. Past times: the "past-slot block creation
+     silently vanishes" bug is fixed (2026-12-18). In manual tracking, `POST` and `PATCH` refuse
+     a slot the GET sweep would discard (400, services/blocks.ts `refuseSweptSlot`).
    - → MCP tools validate more strictly, from a fresh read inside the locked section.
 8. **The per-user lock (new with the chain).** `AppDeps.withUserLock` (`user-lock.ts`; design in
    `2026-11-25-lost-edits-per-user-lock-design.md`) is an in-process FIFO mutex, **not
