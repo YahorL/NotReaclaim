@@ -50,6 +50,24 @@ describe('SettingsForm', () => {
     expect(screen.getByTestId('err-day-1')).toBeInTheDocument();
   });
 
+  it('the horizon input is capped at 90 days (the server\'s cap); 91 shows why and blocks Save before any request', () => {
+    const onSave = vi.fn();
+    render(<SettingsForm initial={initial()} onSave={onSave} timezones={['UTC']} />);
+    const horizon = screen.getByTestId('horizon');
+    expect(horizon).toHaveAttribute('max', '90');
+    expect(horizon).toHaveAttribute('min', '1');
+    fireEvent.change(horizon, { target: { value: '91' } });
+    expect(screen.getByTestId('err-horizonDays')).toHaveTextContent('Horizon can be at most 90 days');
+    expect(horizon).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByTestId('save')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('save'));
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.change(horizon, { target: { value: '90' } });
+    expect(screen.queryByTestId('err-horizonDays')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('save'));
+    expect((onSave.mock.calls[0]![0] as SettingsInput).horizonDays).toBe(90);
+  });
+
   it('reflects a timezone change in the saved input', () => {
     const onSave = vi.fn();
     render(<SettingsForm initial={initial()} onSave={onSave} timezones={['UTC', 'America/New_York']} />);

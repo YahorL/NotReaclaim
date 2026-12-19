@@ -85,6 +85,24 @@ describe('Settings page', () => {
     expect(screen.queryByTestId('form-error')).not.toBeInTheDocument();
   });
 
+  // Unlike a stored buffer, the horizon is a field on this page and its PATCH always sends it: a
+  // value saved before the 90-day cap is shown with the reason at once, and lowering it saves.
+  it('a stored horizon above 90 days (from before the cap) is shown with the limit before any edit; lowering it saves', async () => {
+    const patchSettings = vi.fn(async () => settings({ horizonDays: 90, timezone: 'America/New_York' }));
+    const api = fakeApiClient({ getSettings: async () => settings({ horizonDays: 400 }), patchSettings } as never);
+    renderWithProviders(<SettingsPage />, { api });
+    await waitFor(() => expect(screen.getByTestId('settings-form')).toBeInTheDocument());
+    expect((screen.getByTestId('horizon') as HTMLInputElement).value).toBe('400');
+    expect(screen.getByTestId('err-horizonDays')).toHaveTextContent('Horizon can be at most 90 days');
+    expect(screen.getByTestId('save')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('horizon'), { target: { value: '90' } });
+    fireEvent.change(screen.getByTestId('timezone'), { target: { value: 'America/New_York' } });
+    fireEvent.click(screen.getByTestId('save'));
+    await waitFor(() => expect(patchSettings).toHaveBeenCalledTimes(1));
+    expect((patchSettings.mock.calls[0] as unknown[])[0]).toMatchObject({ horizonDays: 90, timezone: 'America/New_York' });
+    await waitFor(() => expect(screen.getByTestId('saved')).toBeInTheDocument());
+  });
+
   it('first-time setup (no settings yet, so nothing to PATCH) creates them with a PUT whose buffers are the defaults', async () => {
     const patchSettings = vi.fn(async () => settings());
     const putSettings = vi.fn(async () => settings());

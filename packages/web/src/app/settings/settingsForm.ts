@@ -59,6 +59,13 @@ export interface SettingsFormErrors {
   days?: Partial<Record<number, string>>;
 }
 
+/**
+ * The longest planning horizon, in days: the server refuses more (MAX_HORIZON_DAYS in
+ * packages/core/src/time-windows.ts, which the web cannot import). A row saved before the cap
+ * shows its stored value with this error, so Save asks for a value the server accepts.
+ */
+export const MAX_HORIZON_DAYS = 90;
+
 /** Buffers are 0..24 h — the server's bound too. */
 export const MAX_BUFFER_MINUTES = 24 * 60;
 const BUFFER_NOT_WHOLE = 'Buffer must be a whole number of minutes (≥ 0)';
@@ -87,6 +94,7 @@ export function validateSettingsForm(s: SettingsFormState): { ok: boolean; error
   const errors: SettingsFormErrors = {};
   if (!s.timezone.trim()) errors.timezone = 'Timezone is required';
   if (!Number.isInteger(s.horizonDays) || s.horizonDays <= 0) errors.horizonDays = 'Horizon must be a positive whole number of days';
+  else if (s.horizonDays > MAX_HORIZON_DAYS) errors.horizonDays = `Horizon can be at most ${MAX_HORIZON_DAYS} days`;
   if (!(s.defaultMinChunkMs > 0)) errors.defaultMinChunkMs = 'Min chunk must be positive';
   if (!(s.defaultMaxChunkMs > 0)) errors.defaultMaxChunkMs = 'Max chunk must be positive';
   else if (s.defaultMinChunkMs > s.defaultMaxChunkMs) errors.defaultMaxChunkMs = 'Max chunk must be ≥ min chunk';

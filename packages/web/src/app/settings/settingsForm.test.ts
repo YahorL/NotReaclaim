@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { Settings } from '../../api/types';
 import {
   toFormState, defaultFormState, validateSettingsForm, toSettingsInput, browserTimezone, type SettingsFormState,
-  validateBufferMs, validateBufferMinutesText,
+  validateBufferMs, validateBufferMinutesText, MAX_HORIZON_DAYS,
 } from './settingsForm';
 
 const settings = (over: Partial<Settings> = {}): Settings => ({
@@ -51,6 +51,10 @@ describe('settingsForm', () => {
     expect(validateSettingsForm(validState({ timezone: ' ' })).errors.timezone).toBeTruthy();
     expect(validateSettingsForm(validState({ horizonDays: 0 })).errors.horizonDays).toBeTruthy();
     expect(validateSettingsForm(validState({ horizonDays: 1.5 })).errors.horizonDays).toBeTruthy();
+    // The server's cap (core MAX_HORIZON_DAYS): 90 is fine, 91 is refused with the limit named.
+    expect(MAX_HORIZON_DAYS).toBe(90);
+    expect(validateSettingsForm(validState({ horizonDays: 90 })).errors.horizonDays).toBeUndefined();
+    expect(validateSettingsForm(validState({ horizonDays: 91 })).errors.horizonDays).toBe('Horizon can be at most 90 days');
     expect(validateSettingsForm(validState({ defaultMinChunkMs: 8_000_000 })).errors.defaultMaxChunkMs).toBeTruthy();
     const badDay = validState();
     badDay.days = badDay.days.map((d) => (d.weekday === 1 ? { ...d, end: '08:00' } : d));

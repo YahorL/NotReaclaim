@@ -8,7 +8,7 @@ import { FIELD_ERROR } from '../components/formStyles';
 import { CAPS_LABEL, CHECKBOX, INPUT } from '../forms/controls';
 import { minutesToHHMM, hhmmToMinutes } from '../lib/duration';
 import {
-  type SettingsFormState, validateSettingsForm, toSettingsInput, supportedTimezones,
+  type SettingsFormState, MAX_HORIZON_DAYS, validateSettingsForm, toSettingsInput, supportedTimezones,
 } from './settingsForm';
 import { type DayState, daysToWindows, patchDay, weeklyHoursLabel, weeklyHoursTotal } from './weeklyHours';
 import { WeeklyHoursEditor } from './WeeklyHoursEditor';
@@ -140,13 +140,18 @@ export function SettingsForm({ initial, onSave, saving = false, error = null, ju
                   type="number"
                   data-testid="horizon"
                   aria-label="Planning horizon (days)"
+                  aria-invalid={errors.horizonDays ? true : undefined}
+                  aria-describedby={errors.horizonDays ? 'err-horizonDays' : undefined}
+                  min={1}
+                  max={MAX_HORIZON_DAYS}
+                  step={1}
                   className={`${CTL} w-[124px] text-[26px] font-light`}
                   value={form.horizonDays}
                   onChange={(e) => setForm((f) => ({ ...f, horizonDays: Number(e.target.value) }))}
                 />
                 <span className="text-[15px] text-fg-2">days ahead</span>
               </div>
-              {errors.horizonDays && <p data-testid="err-horizonDays" className={errCls}>{errors.horizonDays}</p>}
+              {errors.horizonDays && <p id="err-horizonDays" data-testid="err-horizonDays" className={errCls}>{errors.horizonDays}</p>}
             </FieldBox>
           </div>
           <div className="flex min-w-0">
