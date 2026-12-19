@@ -39,6 +39,9 @@ const task: Task = {
   status: 'pending', completedAt: null, createdAt: new Date(0), updatedAt: new Date(0),
 } as Task;
 
+// Only placeable past day 90: Monday 13 Apr 2026 (day 98) is a working day inside a 120-day horizon.
+const lateTask: Task = { ...task, id: 't2', title: 'Late', notBefore: at(98) } as Task;
+
 describe(`horizonDays is capped at ${MAX_HORIZON_DAYS} days`, () => {
   it('is 90 in core', () => {
     expect(MAX_HORIZON_DAYS).toBe(90);
@@ -82,10 +85,13 @@ describe(`horizonDays is capped at ${MAX_HORIZON_DAYS} days`, () => {
 });
 
 // A row saved before the cap is not rewritten: GET /settings shows it, planning and every
-// horizon-bound read use the cap. The fake repositories refuse dates past year 9999 like the
-// real database, so without the clamp these reads were 500s.
+// horizon-bound read use the cap. LEGACY only where nothing plans: the fake repositories refuse
+// dates past year 9999 like the real database, so without the clamp those reads were 500s.
+// Planning tests use OVER (just past the day-98 fixture): planning millions of days is
+// synchronous, so a regressed clamp would hang them instead of failing an assertion.
 describe('a stored horizonDays above the cap (saved before it)', () => {
   const LEGACY = 3_000_000;
+  const OVER = 120;
 
   it('GET /settings shows the stored value, unchanged', async () => {
     const { app } = buildTestApp({ settings: stored(LEGACY) });
@@ -111,35 +117,38 @@ describe('a stored horizonDays above the cap (saved before it)', () => {
     expect((res.json() as CalendarEvent[]).map((e) => e.id)).toEqual(['in']);
   });
 
-  it('GET /schedule/preview plans exactly as a stored 90 does', async () => {
+  it('GET /schedule/preview plans exactly as a stored 90 does (nothing past day 90)', async () => {
     const preview = async (horizonDays: number) => {
-      const { app } = buildTestApp({ settings: stored(horizonDays), tasks: [task] });
+      const { app } = buildTestApp({ settings: stored(horizonDays), tasks: [task, lateTask] });
       const auth = { authorization: `Bearer ${await tokenFor(app)}` };
       return app.inject({ method: 'GET', url: '/schedule/preview', headers: auth });
     };
-    const legacy = await preview(LEGACY);
-    expect(legacy.statusCode).toBe(200);
-    expect(legacy.json()).toEqual((await preview(90)).json());
-    expect(legacy.json().blocks.length).toBeGreaterThan(0);
+    const over = await preview(OVER);
+    expect(over.statusCode).toBe(200);
+    expect(over.json()).toEqual((await preview(90)).json());
+    const blocks = over.json().blocks as Array<{ sourceId: string }>;
+    expect(blocks.length).toBeGreaterThan(0);
+    expect(blocks.some((b) => b.sourceId === 't2')).toBe(false);
   });
 
-  it('POST /schedule/replan (a real local replan) answers 200 and places within the 90-day horizon', async () => {
+  it('POST /schedule/replan (a real local replan) answers 200 and places nothing past day 90', async () => {
     let ctx!: ReturnType<typeof buildTestApp>;
     const replan = makeReplan({
       reconcile: async () => { throw new Error('not connected'); },
       planLocally: (userId, now) => planLocally({
-        settings: ctx.settings, calendarEvents: ctx.calendarEvents, tasks: { listByUser: async () => [task] },
+        settings: ctx.settings, calendarEvents: ctx.calendarEvents, tasks: { listByUser: async () => [task, lateTask] },
         habits: { listByUser: async () => [] }, scheduledBlocks: ctx.scheduledBlocks, categories: { listByUser: async () => [] },
       }, ctx.scheduledBlocks, userId, now),
       isConnected: async () => false,
     });
-    ctx = buildTestApp({ settings: stored(LEGACY), replan });
+    ctx = buildTestApp({ settings: stored(OVER), replan });
     const auth = { authorization: `Bearer ${await tokenFor(ctx.app)}` };
     const res = await ctx.app.inject({ method: 'POST', url: '/schedule/replan', headers: auth });
     expect(res.statusCode).toBe(200);
-    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), at(MAX_HORIZON_DAYS));
+    const rows = await ctx.scheduledBlocks.listByUserInRange('u1', new Date(0), at(1000));
     expect(rows.length).toBeGreaterThan(0);
-    expect((await ctx.app.inject({ method: 'GET', url: '/settings', headers: auth })).json().horizonDays).toBe(LEGACY);
+    expect(rows.filter((r) => r.startsAt.getTime() >= at(MAX_HORIZON_DAYS).getTime())).toEqual([]);
+    expect((await ctx.app.inject({ method: 'GET', url: '/settings', headers: auth })).json().horizonDays).toBe(OVER);
   });
 
   it('saving another field with PATCH works, and the stored horizon is kept', async () => {

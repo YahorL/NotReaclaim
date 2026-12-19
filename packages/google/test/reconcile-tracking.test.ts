@@ -490,7 +490,9 @@ describe('"not here" on a HELD task through Google (review 2026-11-30)', () => {
 describe('a stored horizonDays above the cap (saved before it)', () => {
   it('drift lists the calendar, and planning places, only up to now + 90 days', async () => {
     const w = world({ requireStartToTrack: false, tasks: [task(2)] });
-    w.settings.horizonDays = 3_000_000;
+    // Just past the cap: a regressed clamp then fails the timeMax check instead of planning
+    // millions of days synchronously (a hang vitest's timeout cannot interrupt).
+    w.settings.horizonDays = MAX_HORIZON_DAYS + 1;
     const now = at('08:00');
     await w.poll(now);
     const timeMaxes = w.client.listCalls.map((c) => Date.parse(c.timeMax!));

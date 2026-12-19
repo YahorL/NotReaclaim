@@ -292,8 +292,8 @@ describe('assembleScheduleInput horizon', () => {
     expect(input.horizon).toEqual({ start: now, end: now + 3 * MS_PER_DAY });
   });
 
-  // A row saved before the cap keeps its value; planning uses MAX_HORIZON_DAYS. Uncapped, this
-  // horizon passes year 9999 and expanding its days alone takes minutes.
+  // A row saved before the cap keeps its value; planning uses MAX_HORIZON_DAYS. Values just past
+  // the cap: a regressed clamp then fails the equality instead of expanding millions of days.
   it('plans a stored horizonDays above MAX_HORIZON_DAYS exactly as MAX_HORIZON_DAYS', async () => {
     const now = utc('2026-01-05T12:00:00');
     const repos = (horizonDays: number) => fakeRepos({
@@ -304,7 +304,7 @@ describe('assembleScheduleInput horizon', () => {
     });
     const capped = await assembleScheduleInput(repos(MAX_HORIZON_DAYS), 'u1', now);
     expect(capped.horizon).toEqual({ start: now, end: now + 90 * MS_PER_DAY });
-    for (const stored of [91, 3_000_000]) {
+    for (const stored of [91, 120]) {
       expect(await assembleScheduleInput(repos(stored), 'u1', now), String(stored)).toEqual(capped);
     }
   });
