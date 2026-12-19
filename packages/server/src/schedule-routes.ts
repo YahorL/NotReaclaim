@@ -14,6 +14,12 @@ import { BadRequestError } from './errors.js';
 import type { ServiceContext } from './services/context.js';
 import { announceBlockWrite as emitBlockWrite, createPinnedBlock, updateBlock } from './services/blocks.js';
 
+/**
+ * Upper bound for "every row": the last instant Prisma passes to the database (it refuses a year past
+ * 9999 — `new Date(8.64e15)` made every Stop a 500). Pinned by packages/db/test/repositories/date-range.test.ts.
+ */
+const END_OF_TIME = new Date('9999-12-31T23:59:59.999Z');
+
 /** A Started block still running or ahead (the web's "running Started block" rule). */
 const isRunningStarted = (row: ScheduledBlock, now: number) => row.startedAt != null && row.endsAt.getTime() > now;
 
@@ -248,7 +254,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       // ahead (the repository has no per-task read).
       // The block's task always exists (cascade); a missing one only means nothing to pause.
       const task = await deps.repos.tasks.findById(userId, row.taskId);
-      const blocks = await deps.repos.scheduledBlocks.listByUserInRange(userId, new Date(0), new Date(8.64e15));
+      const blocks = await deps.repos.scheduledBlocks.listByUserInRange(userId, new Date(0), END_OF_TIME);
       const decision = task && stopPauseFor({
         task, stopped: row, newEndMs: end, blocks, requireStartToTrack: settings?.requireStartToTrack ?? false, now,
         // Planning's horizon (no settings row: no planning, so no horizon limit).
