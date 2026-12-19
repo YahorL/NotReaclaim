@@ -11,6 +11,7 @@ import { useCompactWidth } from '../lib/useMediaQuery';
 import { saveErrorText } from '../lib/saveError';
 import { defaultQuickAddInput } from '../habits/habitForm';
 import { habitSummary } from '../habits/habitSummary';
+import { MAX_TITLE_LENGTH } from '../lib/limits';
 
 export function Habits() {
   const habitsQ = useHabitsQuery();
@@ -44,7 +45,7 @@ export function Habits() {
             <Stat value={String(summary.paused)} label="paused" />
           </section>
         )}
-        <QuickAdd placeholder="Add a habit…" label="New habit name" onAdd={(title) => createM.mutate(defaultQuickAddInput(title))} />
+        <QuickAdd placeholder="Add a habit…" label="New habit name" maxLength={MAX_TITLE_LENGTH} onAdd={(title) => createM.mutate(defaultQuickAddInput(title))} />
         {habitsQ.isLoading && <div className="text-sm text-fg-2">Loading habits…</div>}
         {habitsQ.isError && (
           <div className="flex items-center gap-3 text-sm">

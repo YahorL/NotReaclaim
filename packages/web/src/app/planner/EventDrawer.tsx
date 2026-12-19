@@ -7,6 +7,7 @@ import { FIELD_CONTROL, FULL_ROW } from '../components/formStyles';
 import { useUpdateCalendarEventMutation, useDeleteCalendarEventMutation } from '../../api/queries';
 import { isoToZonedInput, zonedInputToIso } from '../lib/datetimeLocal';
 import { useZoneChange } from '../settings/useTimezone';
+import { MAX_TITLE_LENGTH, titleLimitError } from '../lib/limits';
 
 export interface EventDrawerProps {
   event: CalendarEvent;
@@ -41,8 +42,9 @@ export function EventDrawer({ event, onClose, zone, compact = false }: EventDraw
   const startIso = zonedInputToIso(startLocal, zone);
   const endIso = zonedInputToIso(endLocal, zone);
   const rangeOk = startIso !== null && endIso !== null && Date.parse(endIso) > Date.parse(startIso);
-  const titleOk = title.trim().length > 0;
-  const ok = rangeOk && titleOk;
+  // A title stored before the limit is fine while unchanged: Save sends only changed fields.
+  const titleError = title.trim().length === 0 ? 'Title is required' : titleLimitError(title, event.title);
+  const ok = rangeOk && titleError === undefined;
   const pending = updateM.isPending || deleteM.isPending;
 
   // Saving/deleting closes the drawer synchronously rather than on the mutation's success:
@@ -93,8 +95,8 @@ export function EventDrawer({ event, onClose, zone, compact = false }: EventDraw
       )}
     >
       <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-        <FormField className={FULL_ROW} label="Title" error={titleOk ? undefined : 'Title is required'} errorTestId="err-title">
-          <input data-testid="event-title" className={FIELD_CONTROL} value={title} onChange={(e) => setTitle(e.target.value)} />
+        <FormField className={FULL_ROW} label="Title" error={titleError} errorTestId="err-title">
+          <input data-testid="event-title" className={FIELD_CONTROL} maxLength={MAX_TITLE_LENGTH} value={title} onChange={(e) => setTitle(e.target.value)} />
         </FormField>
 
         {/* Row: Starts | Ends (the date lives in each datetime, so an event may cross midnight) */}

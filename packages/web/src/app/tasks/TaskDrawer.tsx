@@ -11,7 +11,11 @@ import { PrimaryButton, SecondaryButton } from '../components/Buttons';
 import { FIELD_CONTROL, FIELD_ERROR, FULL_ROW } from '../components/formStyles';
 import { useFormState } from '../components/useFormState';
 import { formatDurationShort } from '../lib/duration';
-import { type DateSeed, type TaskFormState, toFormState, toDateSeed, validateTaskForm, toUpdateInput, reseedDateFields, isUnsplit, withDuration } from './taskForm';
+import {
+  type DateSeed, type TaskFormState, toFormState, toDateSeed, validateTaskForm, toUpdateInput, reseedDateFields, isUnsplit, withDuration,
+  minChunkForPiecesLabel, storedOverLimit, withoutUnchangedOverLimit,
+} from './taskForm';
+import { MAX_CHUNK_MS, MAX_TASK_DURATION_MS, MAX_TASK_PIECES, MAX_TITLE_LENGTH, TITLE_STORED_TOO_LONG } from '../lib/limits';
 import { useZoneChange } from '../settings/useTimezone';
 import { useCategoriesQuery, useCreateSubtaskMutation, useUpdateSubtaskMutation, useDeleteSubtaskMutation, useResumeTaskMutation } from '../../api/queries';
 import { useRerenderAt } from '../lib/useRerenderAt';
@@ -91,7 +95,10 @@ export function TaskDrawer({ task, zone, onSave, onCancel, saving = false, error
     seedRef.current = nextSeed;
     setForm((f) => reseedDateFields(f, prevSeed, nextSeed));
   });
-  const { ok, errors } = validateTaskForm(form, zone);
+  // The sizes and title as loaded: values held past a limit are kept (and not sent) until edited.
+  const [stored] = useState(() => ({ title: task.title, durationMs: task.durationMs, minChunkMs: task.minChunkMs, maxChunkMs: task.maxChunkMs }));
+  const { ok, errors } = validateTaskForm(form, zone, stored);
+  const over = storedOverLimit(form, stored);
   const categoriesQ = useCategoriesQuery();
   const categories = categoriesQ.data ?? [];
   const createSubtaskM = useCreateSubtaskMutation();
@@ -127,7 +134,7 @@ export function TaskDrawer({ task, zone, onSave, onCancel, saving = false, error
       error={error}
       actions={(
         <>
-          <PrimaryButton data-testid="save" disabled={!ok || saving} onClick={() => { if (ok) onSave(toUpdateInput(form, zone, seedRef.current!)); }}>Save</PrimaryButton>
+          <PrimaryButton data-testid="save" disabled={!ok || saving} onClick={() => { if (ok) onSave(withoutUnchangedOverLimit(toUpdateInput(form, zone, seedRef.current!), form, stored)); }}>Save</PrimaryButton>
           <SecondaryButton onClick={onCancel}>Cancel</SecondaryButton>
         </>
       )}
@@ -157,13 +164,13 @@ export function TaskDrawer({ task, zone, onSave, onCancel, saving = false, error
       </div>
 
       <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-        <FormField className={FULL_ROW} label="Title" error={errors.title} errorTestId="err-title">
-          <input className={FIELD_CONTROL} value={form.title} onChange={(e) => set('title', e.target.value)} />
+        <FormField className={FULL_ROW} label="Title" error={errors.title} errorTestId="err-title" hint={over.title ? TITLE_STORED_TOO_LONG : undefined} hintTestId="hint-title">
+          <input className={FIELD_CONTROL} maxLength={MAX_TITLE_LENGTH} value={form.title} onChange={(e) => set('title', e.target.value)} />
         </FormField>
 
         {/* Row: Duration | Hours */}
-        <FormField label="Duration" error={errors.durationMs} errorTestId="err-durationMs">
-          <DurationStepper label="duration" size={22} valueMs={form.durationMs} onChange={(ms) => setForm((f) => withDuration(f, ms, chunksFollow))} />
+        <FormField label="Duration" error={errors.durationMs} errorTestId="err-durationMs" hint={over.durationMs ? 'Longer than 7 days. Shorten it to save a new duration.' : undefined} hintTestId="hint-durationMs">
+          <DurationStepper label="duration" size={22} maxMs={MAX_TASK_DURATION_MS} valueMs={form.durationMs} onChange={(ms) => setForm((f) => withDuration(f, ms, chunksFollow))} />
         </FormField>
         <FormField label="Hours">
           <select data-testid="category-select" className={`${FIELD_CONTROL} appearance-none`} value={form.categoryId ?? ''} onChange={(e) => set('categoryId', e.target.value || null)}>
@@ -186,11 +193,16 @@ export function TaskDrawer({ task, zone, onSave, onCancel, saving = false, error
         </FormField>
 
         {/* Row: Min chunk | Max chunk (chunk sizes together) */}
-        <FormField label="Min chunk" error={errors.minChunkMs} errorTestId="err-minChunkMs">
-          <DurationStepper label="min" size={22} valueMs={form.minChunkMs} onChange={(ms) => setChunk('minChunkMs', ms)} />
+        <FormField
+          label="Min chunk" error={errors.minChunkMs} errorTestId="err-minChunkMs" hintTestId="hint-minChunkMs"
+          hint={over.pieces
+            ? `Planned in at most ${MAX_TASK_PIECES} pieces (min chunk ${minChunkForPiecesLabel(form.durationMs)}). Raise it or shorten the task to save new sizes.`
+            : over.minChunkMs ? 'Longer than 7 days. Lower it to save a new size.' : undefined}
+        >
+          <DurationStepper label="min" size={22} maxMs={MAX_CHUNK_MS} valueMs={form.minChunkMs} onChange={(ms) => setChunk('minChunkMs', ms)} />
         </FormField>
-        <FormField label="Max chunk" error={errors.maxChunkMs} errorTestId="err-maxChunkMs">
-          <DurationStepper label="max" size={22} valueMs={form.maxChunkMs} onChange={(ms) => setChunk('maxChunkMs', ms)} />
+        <FormField label="Max chunk" error={errors.maxChunkMs} errorTestId="err-maxChunkMs" hint={over.maxChunkMs ? 'Longer than 7 days. Lower it to save a new size.' : undefined} hintTestId="hint-maxChunkMs">
+          <DurationStepper label="max" size={22} maxMs={MAX_CHUNK_MS} valueMs={form.maxChunkMs} onChange={(ms) => setChunk('maxChunkMs', ms)} />
         </FormField>
       </div>
 
@@ -213,6 +225,7 @@ export function TaskDrawer({ task, zone, onSave, onCancel, saving = false, error
         <div className="flex gap-1.5">
           <input
             data-testid="subtask-input"
+            maxLength={MAX_TITLE_LENGTH}
             value={newSubtask}
             onChange={(e) => setNewSubtask(e.target.value)}
             placeholder="Add subtask…"

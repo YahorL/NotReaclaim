@@ -25,9 +25,12 @@ const BTN = 'btn-glass focus-ring grid shrink-0 place-items-center rounded-full 
 const BTN_DEFAULT = `${BTN} h-[34px] w-[34px]`;
 const BTN_COMPACT = `${BTN} h-[30px] w-[30px]`;
 
-/** Human duration + round glass −/+ buttons stepping ±15 min (floor 15 min). `size` scales the icons. */
-export function DurationStepper({ valueMs, onChange, disabled = false, label, size = DEFAULT_SIZE }: {
-  valueMs: number; onChange: (ms: number) => void; disabled?: boolean; label: string; size?: number;
+/**
+ * Human duration + round glass −/+ buttons stepping ±15 min (floor 15 min). `size` scales the icons.
+ * `maxMs`: + is disabled once a step would pass it (a value already above it can still step down).
+ */
+export function DurationStepper({ valueMs, onChange, disabled = false, label, size = DEFAULT_SIZE, maxMs }: {
+  valueMs: number; onChange: (ms: number) => void; disabled?: boolean; label: string; size?: number; maxMs?: number;
 }) {
   const compact = size < DEFAULT_SIZE;
   const btn = compact ? BTN_COMPACT : BTN_DEFAULT;
@@ -39,7 +42,7 @@ export function DurationStepper({ valueMs, onChange, disabled = false, label, si
         <button type="button" aria-label={`decrease ${label}`} disabled={disabled} onClick={() => onChange(Math.max(STEP, valueMs - STEP))} className={btn}>
           <Icons.minus size={icon} className="[stroke-width:2.2]" />
         </button>
-        <button type="button" aria-label={`increase ${label}`} disabled={disabled} onClick={() => onChange(valueMs + STEP)} className={btn}>
+        <button type="button" aria-label={`increase ${label}`} disabled={disabled || (maxMs !== undefined && valueMs + STEP > maxMs)} onClick={() => onChange(valueMs + STEP)} className={btn}>
           <Icons.plus size={icon} className="[stroke-width:2.2]" />
         </button>
       </div>

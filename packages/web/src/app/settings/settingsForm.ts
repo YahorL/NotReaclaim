@@ -1,6 +1,7 @@
 import type { Settings, SettingsInput } from '../../api/types';
 import { hhmmToMinutes } from '../lib/duration';
 import { type DayState, WEEKDAYS, windowsToDays, daysToWindows } from './weeklyHours';
+import { MAX_CHUNK_MS, MIN_DEFAULT_CHUNK_MS } from '../lib/limits';
 
 export interface SettingsFormState {
   timezone: string;
@@ -91,18 +92,31 @@ export function validateBufferMinutesText(text: string): string | undefined {
   return undefined;
 }
 
+/** The default chunk sizes the server holds (SettingsForm's saved baseline). */
+export interface SavedChunkDefaults { defaultMinChunkMs?: number; defaultMaxChunkMs?: number }
+
+/** A default min chunk outside 5 min–7 days, or a default max over 7 days (both: the server's limits). */
+export function defaultChunkOverLimit(key: 'defaultMinChunkMs' | 'defaultMaxChunkMs', ms: number): boolean {
+  return ms > MAX_CHUNK_MS || (key === 'defaultMinChunkMs' && ms < MIN_DEFAULT_CHUNK_MS);
+}
+
 /**
  * `savedHorizonDays`: the horizon the server holds. While the form still shows it, it is not
  * held to MAX_HORIZON_DAYS — it is not sent (SettingsForm), so a value stored before the cap
- * does not block saving the other settings.
+ * does not block saving the other settings. `savedChunks`: the same for the two default chunks.
  */
-export function validateSettingsForm(s: SettingsFormState, savedHorizonDays?: number): { ok: boolean; errors: SettingsFormErrors } {
+export function validateSettingsForm(
+  s: SettingsFormState, savedHorizonDays?: number, savedChunks: SavedChunkDefaults = {},
+): { ok: boolean; errors: SettingsFormErrors } {
   const errors: SettingsFormErrors = {};
   if (!s.timezone.trim()) errors.timezone = 'Timezone is required';
   if (!Number.isInteger(s.horizonDays) || s.horizonDays <= 0) errors.horizonDays = 'Horizon must be a positive whole number of days';
   else if (s.horizonDays > MAX_HORIZON_DAYS && s.horizonDays !== savedHorizonDays) errors.horizonDays = `Horizon can be at most ${MAX_HORIZON_DAYS} days`;
   if (!(s.defaultMinChunkMs > 0)) errors.defaultMinChunkMs = 'Min chunk must be positive';
+  else if (s.defaultMinChunkMs !== savedChunks.defaultMinChunkMs && s.defaultMinChunkMs < MIN_DEFAULT_CHUNK_MS) errors.defaultMinChunkMs = 'Min chunk must be at least 5 minutes';
+  else if (s.defaultMinChunkMs !== savedChunks.defaultMinChunkMs && s.defaultMinChunkMs > MAX_CHUNK_MS) errors.defaultMinChunkMs = 'Min chunk can be at most 7 days';
   if (!(s.defaultMaxChunkMs > 0)) errors.defaultMaxChunkMs = 'Max chunk must be positive';
+  else if (s.defaultMaxChunkMs !== savedChunks.defaultMaxChunkMs && s.defaultMaxChunkMs > MAX_CHUNK_MS) errors.defaultMaxChunkMs = 'Max chunk can be at most 7 days';
   else if (s.defaultMinChunkMs > s.defaultMaxChunkMs) errors.defaultMaxChunkMs = 'Max chunk must be ≥ min chunk';
 
   const meetingBufferError = validateBufferMs(s.meetingBufferMs);

@@ -8,8 +8,9 @@ import { FIELD_ERROR } from '../components/formStyles';
 import { CAPS_LABEL, CHECKBOX, INPUT } from '../forms/controls';
 import { minutesToHHMM, hhmmToMinutes } from '../lib/duration';
 import {
-  type SettingsFormState, MAX_HORIZON_DAYS, validateSettingsForm, toSettingsInput, supportedTimezones,
+  type SettingsFormState, MAX_HORIZON_DAYS, validateSettingsForm, toSettingsInput, supportedTimezones, defaultChunkOverLimit,
 } from './settingsForm';
+import { MAX_CHUNK_MS } from '../lib/limits';
 import { type DayState, daysToWindows, patchDay, weeklyHoursLabel, weeklyHoursTotal } from './weeklyHours';
 import { WeeklyHoursEditor } from './WeeklyHoursEditor';
 
@@ -42,19 +43,27 @@ export function SettingsForm({ initial, onSave, saving = false, error = null, ju
   // the payload, so equivalent forms compare equal). Like Buffers: "Saved" shows only while the
   // form still matches it — a mutation that succeeded earlier says nothing about later edits.
   const [baseline, setBaseline] = useState(() => JSON.stringify(toSettingsInput(initial)));
-  const savedHorizonDays = (JSON.parse(baseline) as SettingsInput).horizonDays;
-  const { ok, errors } = validateSettingsForm(form, savedHorizonDays);
+  const saved = JSON.parse(baseline) as SettingsInput;
+  const savedHorizonDays = saved.horizonDays;
+  const { ok, errors } = validateSettingsForm(form, savedHorizonDays, saved);
   // A horizon stored before the 90-day cap, still unedited: planning uses 90 (server/core cap).
   const horizonCapped = savedHorizonDays !== undefined && savedHorizonDays > MAX_HORIZON_DAYS && form.horizonDays === savedHorizonDays;
   const dirty = JSON.stringify(toSettingsInput(form)) !== baseline;
   const [rowExists, setRowExists] = useState(!firstTime);
+  // A default chunk stored outside the server's limits, still unedited: kept, and not sent.
+  const chunkKept = (key: 'defaultMinChunkMs' | 'defaultMaxChunkMs') =>
+    rowExists && form[key] === saved[key] && defaultChunkOverLimit(key, saved[key]);
   const commit = (input: SettingsInput) => {
     const snap = JSON.stringify(input);
     // An unchanged horizon is left out of the PATCH (like the buffers): a value stored before the
     // cap would be refused, and the server keeps it anyway. A first save (PUT) sends everything.
+    // So is a default chunk stored outside its limits (5 min–7 days) and still unedited.
     const { horizonDays, ...rest } = input;
-    const sent = rowExists && horizonDays === savedHorizonDays ? rest : input;
-    onSave(sent, () => { setBaseline(snap); setRowExists(true); });
+    const sent: Partial<SettingsInput> = rowExists && horizonDays === savedHorizonDays ? rest : { ...input };
+    if (chunkKept('defaultMinChunkMs')) delete sent.defaultMinChunkMs;
+    if (chunkKept('defaultMaxChunkMs')) delete sent.defaultMaxChunkMs;
+    // Only ever partial when the row exists, i.e. on the PATCH path (useSaveSettingsMutation).
+    onSave(sent as SettingsInput, () => { setBaseline(snap); setRowExists(true); });
   };
   // Off → on (against what the server holds, not the form's first state) asks first.
   const [confirmOn, setConfirmOn] = useState<SettingsInput | null>(null);
@@ -169,20 +178,24 @@ export function SettingsForm({ initial, onSave, saving = false, error = null, ju
           <div className="flex min-w-0">
             <FieldBox label="Min chunk">
               <DurationStepper
+                maxMs={MAX_CHUNK_MS}
                 valueMs={form.defaultMinChunkMs}
                 onChange={(ms) => setForm((f) => ({ ...f, defaultMinChunkMs: ms }))}
                 label="min"
               />
+              {chunkKept('defaultMinChunkMs') && <p data-testid="hint-defaultMinChunkMs" className="text-[13px] leading-relaxed text-fg-2">Outside 5 min–7 days. Change it to save a new default.</p>}
               {errors.defaultMinChunkMs && <p data-testid="err-defaultMinChunkMs" className={errCls}>{errors.defaultMinChunkMs}</p>}
             </FieldBox>
           </div>
           <div className="flex min-w-0">
             <FieldBox label="Max chunk">
               <DurationStepper
+                maxMs={MAX_CHUNK_MS}
                 valueMs={form.defaultMaxChunkMs}
                 onChange={(ms) => setForm((f) => ({ ...f, defaultMaxChunkMs: ms }))}
                 label="max"
               />
+              {chunkKept('defaultMaxChunkMs') && <p data-testid="hint-defaultMaxChunkMs" className="text-[13px] leading-relaxed text-fg-2">Longer than 7 days. Change it to save a new default.</p>}
               {errors.defaultMaxChunkMs && <p data-testid="err-defaultMaxChunkMs" className={errCls}>{errors.defaultMaxChunkMs}</p>}
             </FieldBox>
           </div>
