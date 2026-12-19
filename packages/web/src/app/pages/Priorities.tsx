@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { Task } from '../../api/types';
 import { ApiError } from '../../api/client';
 import { useTasksQuery, useSchedulePreviewQuery, useUpdateTaskMutation, useMoveTaskMutation, useDeleteTaskMutation, useUpdateSubtaskMutation } from '../../api/queries';
@@ -11,7 +11,7 @@ import { Toolbar } from '../priorities/Toolbar';
 import { Board, type BoardColumn } from '../priorities/Board';
 import { type BoardColumnKey, BUCKETS, isActiveTask, priorityToBucket, nextBlockMsForTask, sortBucket, sortCompleted } from '../priorities/priorityBucket';
 import { taskMovePatch } from '../priorities/boardDnd';
-import { boardPaneClass } from '../priorities/boardPane';
+import { boardPaneClass, holdScrollAcrossSnap } from '../priorities/boardPane';
 
 export function Priorities({ now = () => Date.now() }: { now?: () => number }) {
   const tasksQ = useTasksQuery();
@@ -33,6 +33,13 @@ export function Priorities({ now = () => Date.now() }: { now?: () => number }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   // Snapping fights dnd-kit's edge auto-scroll, so the pane un-snaps while a card is in the air.
   const [dragging, setDragging] = useState(false);
+  // The pane is owned here (not by Board) because it is the element the snap classes are on, and
+  // re-engaging snapping needs its scroll offset held across the flip — see holdScrollAcrossSnap.
+  const paneRef = useRef<HTMLDivElement>(null);
+  const onDragActiveChange = (active: boolean) => {
+    if (active) { setDragging(true); return; }
+    holdScrollAcrossSnap(paneRef.current, () => setDragging(false), (write) => requestAnimationFrame(write));
+  };
   const nowMs = now();
 
   const tasksById = useMemo(() => new Map((tasksQ.data ?? []).map((t) => [t.id, t])), [tasksQ.data]);
@@ -95,7 +102,7 @@ export function Priorities({ now = () => Date.now() }: { now?: () => number }) {
         hideCompleted={hideCompleted} setHideCompleted={setHideCompleted}
         colsVisible={colsVisible} setColsVisible={setColsVisible}
       />
-      <div className={boardPaneClass(dragging)}>
+      <div ref={paneRef} className={boardPaneClass(dragging)}>
         {tasksQ.isLoading && <p role="status" className="px-1 py-2 text-[14px] text-fg-2">Loading tasks…</p>}
         {tasksQ.isError && (
           <div role="alert" className="glass flex flex-wrap items-center gap-3 rounded-panel px-4 py-3 text-[14px]">
@@ -108,7 +115,7 @@ export function Priorities({ now = () => Date.now() }: { now?: () => number }) {
             columns={columns} now={nowMs} zone={zone} nextMsFor={nextMsFor}
             onMove={onMove} onComplete={onComplete} onEdit={(t) => setEditingId(t.id)} onDelete={onDelete}
             onToggleSubtask={onToggleSubtask} onReorderSubtask={onReorderSubtask}
-            onDragActiveChange={setDragging}
+            onDragActiveChange={onDragActiveChange}
             filtered={query.trim() !== ''}
           />
         )}

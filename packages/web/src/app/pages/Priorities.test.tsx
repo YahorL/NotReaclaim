@@ -489,6 +489,24 @@ describe('Priorities page states', () => {
     await releaseDrag();
     expect(pane.classList.contains('snap-mandatory')).toBe(true);
   });
+
+  it('re-snapping after a drop keeps the column the drag ended on (the offset is written back after the flip)', async () => {
+    renderWithProviders(<Priorities now={() => NOW} />, { api: makeApi() });
+    await waitFor(() => expect(screen.getByText('Low thing')).toBeInTheDocument());
+    const pane = screen.getByTestId('board').closest('.overflow-auto') as HTMLElement;
+    // jsdom does not scroll: record the writes instead.
+    let left = 0;
+    const writes: number[] = [];
+    Object.defineProperty(pane, 'scrollLeft', { configurable: true, get: () => left, set: (v: number) => { left = v; writes.push(v); } });
+    const card = screen.getByText('Low thing').closest('[data-testid="task-row"]') as HTMLElement;
+    fireEvent.mouseDown(card, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.mouseMove(document, { clientX: 40, clientY: 40 });
+    await waitFor(() => expect(pane.classList.contains('snap-none')).toBe(true));
+    left = 1240; // the edge auto-scroll carried the pane two columns along
+    await releaseDrag();
+    expect(pane.classList.contains('snap-mandatory')).toBe(true);
+    await waitFor(() => expect(writes).toEqual([1240]));
+  });
 });
 
 describe('Priorities compact layout', () => {

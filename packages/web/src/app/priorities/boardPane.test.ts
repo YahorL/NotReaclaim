@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { boardPaneClass } from './boardPane';
+import { describe, it, expect, vi } from 'vitest';
+import { boardPaneClass, holdScrollAcrossSnap } from './boardPane';
 
 describe('boardPaneClass', () => {
   it('snaps the pane to the columns while idle', () => {
@@ -26,5 +26,30 @@ describe('boardPaneClass', () => {
       expect(cls).toContain('overscroll-contain');
       expect(cls).toContain('md:overscroll-auto');
     }
+  });
+});
+
+describe('holdScrollAcrossSnap', () => {
+  it('reads the offset before the flip and writes it back after', () => {
+    const pane = { scrollLeft: 1240 };
+    const order: string[] = [];
+    const deferred: Array<() => void> = [];
+    holdScrollAcrossSnap(
+      pane,
+      () => { order.push('flip'); pane.scrollLeft = 0; }, // the browser's re-snap, simulated
+      (fn) => { order.push('scheduled'); deferred.push(fn); },
+    );
+    expect(order).toEqual(['flip', 'scheduled']);
+    expect(pane.scrollLeft).toBe(0);
+    deferred.forEach((fn) => fn());
+    expect(pane.scrollLeft).toBe(1240);
+  });
+
+  it('still flips when there is no pane to hold, and schedules nothing', () => {
+    const flip = vi.fn();
+    const schedule = vi.fn();
+    holdScrollAcrossSnap(null, flip, schedule);
+    expect(flip).toHaveBeenCalledTimes(1);
+    expect(schedule).not.toHaveBeenCalled();
   });
 });
