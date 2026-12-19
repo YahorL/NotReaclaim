@@ -133,6 +133,117 @@ describe('auth', () => {
     });
   });
 
+  // Two sign-in callbacks for the same Google account at once (two tabs, a double submit): the
+  // lookups of one can miss what the other is writing, and the unique googleId / email then
+  // refuses the write. The loser signs in whoever now holds the Google account (the winner's
+  // outcome), else asks for a retry; it never answers raw 409 JSON or leaves a half-made user.
+  describe('Google sign-in racing a concurrent callback', () => {
+    const row = (id: string, email: string, googleId: string | null) => ({
+      id, email, passwordHash: googleId ? null : 'h', isAdmin: false, googleId, googleRefreshToken: googleId ? `enc-${id}` : null,
+      googleAuthBrokenAt: null, autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0),
+    });
+    const WEB = 'http://localhost:5173';
+    const signedInAs = (location: string) => new URLSearchParams(new URL(location).hash.slice(1)).get('userId');
+
+    describe('known email, Google id linked elsewhere in the meantime (branch 2)', () => {
+      // u5 owns the email; u7 got g-1 (the Google account signing in) after branch 1 looked.
+      const build = () => buildTestApp({ webClientUrl: WEB, users: [row('u5', 'a@example.com', null), row('u7', 'other@example.com', 'g-1')] as never });
+
+      it('signs in the user who now holds the Google account, leaving the email account unlinked', async () => {
+        const ctx = build();
+        vi.spyOn(ctx.users, 'findByGoogleId').mockResolvedValueOnce(null); // branch 1 missed it
+        const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
+        expect(res.statusCode).toBe(302);
+        expect(signedInAs(res.headers.location as string)).toBe('u7');
+        expect((await ctx.users.findById('u5'))?.googleId).toBeNull();
+        expect((await ctx.users.findById('u7'))?.googleRefreshToken).toBe('enc'); // this grant, as branch 1 stores it
+      });
+
+      it('asks for a retry, naming no one, when nobody holds it any more by the time it looks again', async () => {
+        const ctx = build();
+        vi.spyOn(ctx.users, 'findByGoogleId').mockResolvedValue(null);
+        const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
+        expect(res.statusCode).toBe(302);
+        expect(res.headers.location).toBe(`${WEB}/auth/callback#error=google_sign_in_conflict`);
+        expect((await ctx.users.findById('u5'))?.googleId).toBeNull();
+      });
+
+      it('answers JSON clients 409 google_sign_in_conflict without naming the holder', async () => {
+        const ctx = buildTestApp({ users: [row('u5', 'a@example.com', null), row('u7', 'other@example.com', 'g-1')] as never });
+        vi.spyOn(ctx.users, 'findByGoogleId').mockResolvedValue(null);
+        const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
+        expect(res.statusCode).toBe(409);
+        expect(res.json()).toMatchObject({ code: 'google_sign_in_conflict' });
+        expect(res.body).not.toContain('u7');
+        expect(res.body).not.toContain('other@example.com');
+      });
+    });
+
+    describe('new account created by the concurrent callback first (branch 3)', () => {
+      it('signs in the account the other callback created, creating no second user', async () => {
+        // The winner already made u1 (a@example.com, g-1); this callback's lookups ran before that.
+        const ctx = buildTestApp({ webClientUrl: WEB, registrationMode: 'open', users: [row('u1', 'a@example.com', 'g-1')] as never });
+        vi.spyOn(ctx.users, 'findByGoogleId').mockResolvedValueOnce(null);
+        vi.spyOn(ctx.users, 'findByEmail').mockResolvedValueOnce(null);
+        const create = vi.spyOn(ctx.users, 'create');
+        const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
+        expect(res.statusCode).toBe(302);
+        expect(signedInAs(res.headers.location as string)).toBe('u1');
+        expect(create).toHaveBeenCalledTimes(1); // it did try, and the unique columns refused it
+        expect(await ctx.users.findById('u2')).toBeNull();
+      });
+
+      it('two callbacks really in flight together end signed in to one and the same new account', async () => {
+        let open!: () => void;
+        const barrier = new Promise<void>((r) => { open = r; });
+        let arrived = 0;
+        const ctx = buildTestApp({
+          webClientUrl: WEB, registrationMode: 'open', users: [],
+          exchangeGate: async () => { if (++arrived === 2) open(); await barrier; },
+        });
+        const create = vi.spyOn(ctx.users, 'create');
+        const first = await startGoogleFlow(ctx.app);
+        const second = await startGoogleFlow(ctx.app);
+        const [a, b] = await Promise.all([googleCallback(ctx.app, first, 'abc'), googleCallback(ctx.app, second, 'def')]);
+        expect(create).toHaveBeenCalledTimes(2); // both got past the lookups: the race really ran
+        expect([a.statusCode, b.statusCode]).toEqual([302, 302]);
+        const ids = [signedInAs(a.headers.location as string), signedInAs(b.headers.location as string)];
+        expect(ids[0]).toBe(ids[1]);
+        const user = await ctx.users.findByEmail('a@example.com');
+        expect(user?.id).toBe(ids[0]);
+        expect(user?.googleId).toBe('g-1');
+        expect(await ctx.users.findById('u2')).toBeNull(); // one user, not one each
+        expect(await ctx.settings.getByUserId(user!.id)).not.toBeNull();
+      });
+
+      it('asks for a retry, creating nothing, when the email was taken by an account without this Google id', async () => {
+        // A password registration for the same address landed between the lookup and the create.
+        const ctx = buildTestApp({ webClientUrl: WEB, registrationMode: 'open', users: [row('u1', 'a@example.com', null)] as never });
+        vi.spyOn(ctx.users, 'findByEmail').mockResolvedValueOnce(null);
+        const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
+        expect(res.statusCode).toBe(302);
+        expect(res.headers.location).toBe(`${WEB}/auth/callback#error=google_sign_in_conflict`);
+        expect(await ctx.users.findById('u2')).toBeNull();
+        expect((await ctx.users.findById('u1'))?.googleId).toBeNull();
+      });
+
+      it('in invite mode, the callback whose shared invite was already spent signs in the account the other created', async () => {
+        const ctx = buildTestApp({ webClientUrl: WEB, registrationMode: 'invite', validInvites: [], users: [row('u1', 'a@example.com', 'g-1')] as never });
+        vi.spyOn(ctx.users, 'findByGoogleId').mockResolvedValueOnce(null);
+        vi.spyOn(ctx.users, 'findByEmail').mockResolvedValueOnce(null);
+        const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app, { invite: 'SPENT' }));
+        expect(res.statusCode).toBe(302);
+        expect(signedInAs(res.headers.location as string)).toBe('u1');
+      });
+
+      it('in invite mode, a spent invite with no account behind the Google id is still refused', async () => {
+        const ctx = buildTestApp({ webClientUrl: WEB, registrationMode: 'invite', validInvites: [], users: [] });
+        const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app, { invite: 'SPENT' }));
+        expect(res.headers.location).toBe(`${WEB}/auth/callback#error=invalid_invite`);
+      });
+    });
+  });
+
   it('linking the Google account the signed-in user already has stays a success', async () => {
     const ctx = buildTestApp(); // default seed: u1 holds g-1, which the fake Google answers
     const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app, { token: await tokenFor(ctx.app, 'u1') }));

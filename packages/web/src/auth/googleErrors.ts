@@ -14,6 +14,8 @@ const SIGN_IN_ERRORS: Record<string, string> = {
   email_unverified: "Your Google email address isn't verified, so it can't be used to sign in.",
   // A refused link lands here instead of Settings when AuthCallback finds no stored session.
   google_already_linked: ALREADY_LINKED,
+  // A sign-in that raced another one for the same Google account and found no one holding it after.
+  google_sign_in_conflict: 'That account changed while you were signing in. Please try again.',
 };
 
 /** The codes a link (`/auth/google/link`) can end with. */

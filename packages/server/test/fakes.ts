@@ -350,7 +350,12 @@ export function fakeUserRepo(seed: User[] = []) {
     async findById(id: string) { return byId.get(id) ?? null; },
     async findByEmail(email: string) { return [...byId.values()].find((u) => u.email === email) ?? null; },
     async findByGoogleId(googleId: string) { return [...byId.values()].find((u) => u.googleId === googleId) ?? null; },
-    async create(data: Partial<User>) { const u = make(data); byId.set(u.id, u); return u; },
+    async create(data: Partial<User>) {
+      // email and googleId are @unique: the repository turns Prisma's P2002 into a ConflictError.
+      const taken = [...byId.values()].some((o) => o.email === data.email || (data.googleId != null && o.googleId === data.googleId));
+      if (taken) throw new ConflictError('Unique constraint violation');
+      const u = make(data); byId.set(u.id, u); return u;
+    },
     // Copy-on-write like Prisma: a row already handed out must NOT change under its holder,
     // or stale-snapshot races become invisible in tests.
     async update(id: string, data: Partial<User>) {

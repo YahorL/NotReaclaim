@@ -32,11 +32,13 @@ const GOOGLE_REFUSAL_MESSAGES = {
 } as const;
 type GoogleRefusal = keyof typeof GOOGLE_REFUSAL_MESSAGES;
 /**
- * 409 for a link to a Google account another user already holds (googleId is unique). Names
- * neither that user nor its email.
+ * 409s, naming neither the other user nor its email: a link to a Google account another user
+ * already holds (googleId is unique), and a sign-in whose write the unique googleId / email
+ * refused when no one holds the Google account by the time it looks again (a retry resolves it).
  */
 const LINK_REFUSAL_MESSAGES = {
   google_already_linked: 'That Google account is already linked to another NotReclaim account',
+  google_sign_in_conflict: 'That account changed while the sign-in ran. Try again.',
 } as const;
 type LinkRefusal = keyof typeof LINK_REFUSAL_MESSAGES;
 const CALLBACK_MESSAGES = { ...DENIAL_MESSAGES, ...GOOGLE_REFUSAL_MESSAGES, ...LINK_REFUSAL_MESSAGES };
@@ -211,15 +213,42 @@ function registerGoogleSignIn(app: FastifyInstance, deps: AppDeps, inviteAccepte
       // Branch 1: known google account → login.
       const byGoogle = await deps.repos.users.findByGoogleId(googleUserId);
       if (byGoogle) { await link(byGoogle.id); return finish(byGoogle.id); }
+      /**
+       * A sign-in that raced another callback for this Google account (two tabs, a double submit):
+       * its lookups missed what the other wrote, and the unique googleId / email refused its own
+       * write, or the shared invite was already spent. Whoever holds the Google account now is who
+       * branch 1 would sign in, so sign them in; with no one holding it, refuse with `fallback`.
+       */
+      const signInRaceWinner = async (fallback: Denial | LinkRefusal, status: number) => {
+        const holder = await deps.repos.users.findByGoogleId(googleUserId);
+        if (!holder) return deny(fallback, status);
+        await link(holder.id);
+        return finish(holder.id);
+      };
       // Beyond here we link/create from the asserted email — only trust a Google-verified one.
       if (!emailVerified) return deny('email_unverified');
-      // Branch 2: known email → link.
+      // Branch 2: known email → link. The write is one update, so a refused one changes nothing.
       const byEmail = await deps.repos.users.findByEmail(email);
-      if (byEmail) { await link(byEmail.id); return finish(byEmail.id); }
+      if (byEmail) {
+        try {
+          await link(byEmail.id);
+        } catch (err) {
+          if (err instanceof ConflictError) return signInRaceWinner('google_sign_in_conflict', 409);
+          throw err;
+        }
+        return finish(byEmail.id);
+      }
       // Branch 3: new email → gated registration.
       if (deps.config.registrationMode === 'closed') return deny('registration_closed');
-      if (!(await inviteAccepted(state.inviteCode, email))) return deny('invalid_invite');
-      const created = await deps.repos.users.create({ email });
+      if (!(await inviteAccepted(state.inviteCode, email))) return signInRaceWinner('invalid_invite', 403);
+      // Created already holding the Google id, so a refused create leaves no user without it.
+      let created;
+      try {
+        created = await deps.repos.users.create({ email, googleId: googleUserId });
+      } catch (err) {
+        if (err instanceof ConflictError) return signInRaceWinner('google_sign_in_conflict', 409);
+        throw err;
+      }
       await link(created.id);
       await ensureUserDefaults(deps.repos.settings, created.id);
       return finish(created.id);
