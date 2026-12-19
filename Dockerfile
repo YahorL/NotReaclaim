@@ -50,6 +50,9 @@ ENV NODE_ENV=production
 # The API binds to loopback unless HOST is set; in the container it must listen on all its
 # interfaces so Caddy can reach server:3000 over the compose network (3000 is never published).
 ENV HOST=0.0.0.0
+# The entrypoint's `prisma migrate deploy` (Prisma 6) otherwise calls checkpoint.prisma.io at
+# every start and, on a restart, prints an "Update available" box to stderr.
+ENV CHECKPOINT_DISABLE=1
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/packages ./packages
