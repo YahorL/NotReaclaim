@@ -37,9 +37,10 @@ export function WeeklyHoursEditor({ days, onChange, errors = {}, idPrefix = 'day
         const cov = coverage(day.start, day.end);
         return (
           <div key={wd} data-testid={`${idPrefix}-${wd}-row`} data-enabled={day.enabled} className={row}>
-            {/* The label makes the whole day name a toggle target; `coarse:py-2` opens the row pitch
-                so adjacent days are not mis-hit on touch. */}
-            <label className={`flex cursor-pointer items-center gap-2 text-[14px] coarse:py-2 sm:gap-2.5 ${day.enabled ? 'text-fg' : 'text-fg-2'}`}>
+            {/* The label (the whole day cell: box, name and the space around them) is the toggle
+                target. On touch it is at least 44px tall, so a day is easy to hit and its neighbours
+                are not; a mouse keeps the compact row. The box keeps the global focus ring. */}
+            <label className={`flex cursor-pointer items-center gap-2 text-[14px] coarse:min-h-11 sm:gap-2.5 ${day.enabled ? 'text-fg' : 'text-fg-2'}`}>
               <input
                 type="checkbox"
                 data-testid={`${idPrefix}-${wd}-toggle`}

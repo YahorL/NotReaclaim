@@ -307,7 +307,8 @@ describe('SettingsForm', () => {
     const toggle = screen.getByTestId('day-1-toggle');
     expect(toggle.className).toContain('coarse:h-6');
     expect(toggle.className).toContain('coarse:w-6');
-    expect(toggle.parentElement!.className).toContain('coarse:py-2');
+    // Its label (box + day name) is the tap target, at least 44px tall on touch.
+    expect(toggle.closest('label')!.className).toContain('coarse:min-h-11');
   });
 
   it('shows the weekly working-hours total and follows edits', () => {
