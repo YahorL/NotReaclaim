@@ -36,7 +36,7 @@ import { GoogleAuthError, GoogleGrantRevokedError } from '../src/errors.js';
 const CLIENT_ID = 'cid.apps.example';
 const REDIRECT = 'https://app.example/auth/google/callback';
 
-type Reply = { status: number; body: string; contentType?: string } | 'hang';
+type Reply = { status: number; body: string; contentType?: string } | 'hang' | 'reset';
 interface Seen { method: string; path: string; contentType?: string; form: Record<string, string> }
 
 let replies: Record<string, Reply> = {};
@@ -70,7 +70,10 @@ beforeAll(async () => {
       seen.push({ method: req.method ?? '', path, contentType: req.headers['content-type'], form: Object.fromEntries(new URLSearchParams(raw)) });
       const reply = replies[path] ?? (path === '/oauth2/v1/certs' ? json(200, { k1: publicPem }) : json(404, { error: 'not_found' }));
       if (reply === 'hang') return; // never answers
-      res.writeHead(reply.status, reply.contentType ? { 'content-type': reply.contentType } : {});
+      if (reply === 'reset') return req.socket.destroy();
+      // One request per connection, so no idle keep-alive socket left by an earlier answer can
+      // swallow a later attempt and skew the attempt counts below.
+      res.writeHead(reply.status, { connection: 'close', ...(reply.contentType ? { 'content-type': reply.contentType } : {}) });
       res.end(reply.body);
     });
   });
@@ -126,12 +129,22 @@ describe('token refresh through the real google-auth-library', () => {
     expect(err).not.toBeInstanceOf(GoogleGrantRevokedError);
   });
 
+  // The attempt counts below are the library's own retry policy (1 + 3 retries for a 5xx/429,
+  // 1 + 2 "noResponseRetries" for no answer at all), pinned so a change to it is noticed.
   it('a 5xx outage is not taken for a revocation (the library retries it first)', async () => {
     replies['/token'] = json(503, { error: 'backend_error' });
     const err = await client().refreshAccessToken('rt-1').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(GoogleAuthError);
     expect(err).not.toBeInstanceOf(GoogleGrantRevokedError);
-    expect(seen.length).toBeGreaterThan(1);
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(Array(4).fill('POST /token'));
+  });
+
+  it('a reset connection is not taken for a revocation (the library retries it first)', async () => {
+    replies['/token'] = 'reset';
+    const err = await client().refreshAccessToken('rt-1').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GoogleAuthError);
+    expect(err).not.toBeInstanceOf(GoogleGrantRevokedError);
+    expect(seen).toHaveLength(3);
   });
 
   it('a refused connection is not taken for a revocation', async () => {
@@ -156,9 +169,11 @@ describe('token refresh through the real google-auth-library', () => {
     const err = await client(150).refreshAccessToken('rt-1').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(GoogleAuthError);
     expect(err).not.toBeInstanceOf(GoogleGrantRevokedError);
-    expect(seen.length).toBeGreaterThanOrEqual(1);
-    // Each attempt is aborted at the timeout; the library retries a timed-out attempt (noResponseRetries).
-    expect(Date.now() - started).toBeLessThan(150 * 3 + 2_000);
+    // Each attempt is aborted at the timeout, and the library retries a timed-out attempt twice.
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(Array(3).fill('POST /token'));
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(150 * 3);
+    expect(elapsed).toBeLessThan(150 * 3 + 2_000);
   });
 });
 
@@ -177,13 +192,13 @@ describe('code exchange and id_token verification through the real google-auth-l
   });
 
   it.each([
-    ['another audience', { aud: 'someone-else' }],
-    ['another issuer', { iss: 'https://evil.example' }],
-    ['an expired token', { iat: Math.floor(Date.now() / 1000) - 7200, exp: Math.floor(Date.now() / 1000) - 3600 }],
-  ])('refuses an id_token with %s', async (_label, claims) => {
+    ['another audience', { aud: 'someone-else' }, /^Wrong recipient, payload audience != requiredAudience/],
+    ['another issuer', { iss: 'https://evil.example' }, /^Invalid issuer/],
+    ['an expired token', { iat: Math.floor(Date.now() / 1000) - 7200, exp: Math.floor(Date.now() / 1000) - 3600 }, /^Token used too late/],
+  ])('refuses an id_token with %s', async (_label, claims, reason) => {
     replies['/token'] = tokens(claims);
-    await expect(client().exchangeCode('the-code', REDIRECT)).rejects.toThrow();
-    await expect(client().exchangeIdentityCode('the-code', REDIRECT)).rejects.toThrow();
+    await expect(client().exchangeCode('the-code', REDIRECT)).rejects.toThrow(reason);
+    await expect(client().exchangeIdentityCode('the-code', REDIRECT)).rejects.toThrow(reason);
   });
 
   it('refuses an id_token signed by another key', async () => {
@@ -191,22 +206,28 @@ describe('code exchange and id_token verification through the real google-auth-l
     const otherKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
     const data = forged.split('.').slice(0, 2).join('.');
     replies['/token'] = json(200, { access_token: 'a', refresh_token: 'r', id_token: `${data}.${sign('sha256', Buffer.from(data), otherKey).toString('base64url')}` });
-    await expect(client().exchangeCode('the-code', REDIRECT)).rejects.toThrow(/signature/i);
+    await expect(client().exchangeCode('the-code', REDIRECT)).rejects.toThrow(/^Invalid token signature/);
   });
 
   it('a hung certificate endpoint is cut off by the request timeout', async () => {
     replies['/token'] = tokens();
     replies['/oauth2/v1/certs'] = 'hang';
     const started = Date.now();
-    await expect(client(150).exchangeIdentityCode('the-code', REDIRECT)).rejects.toThrow(/certificates/);
-    expect(Date.now() - started).toBeLessThan(150 * 4 + 2_000);
+    await expect(client(150).exchangeIdentityCode('the-code', REDIRECT)).rejects.toThrow(/^Failed to retrieve verification certificates: .*timeout/);
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(['POST /token', ...Array(3).fill('GET /oauth2/v1/certs')]);
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(150 * 3);
+    expect(elapsed).toBeLessThan(150 * 3 + 2_000);
   });
 
   it('a hung token endpoint during the exchange is cut off by the request timeout', async () => {
     replies['/token'] = 'hang';
     const started = Date.now();
     await expect(client(150).exchangeCode('the-code', REDIRECT)).rejects.toThrow(/timeout/i);
-    expect(Date.now() - started).toBeLessThan(150 * 3 + 2_000);
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(Array(3).fill('POST /token'));
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(150 * 3);
+    expect(elapsed).toBeLessThan(150 * 3 + 2_000);
   });
 });
 

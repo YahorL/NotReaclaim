@@ -14,13 +14,17 @@ const SCOPES = ['openid', 'email', 'https://www.googleapis.com/auth/calendar'];
 /** The public MCP sign-in only learns who the owner is: never calendar access. */
 const IDENTITY_SCOPES = ['openid', 'email'];
 const CALENDAR_API = 'https://www.googleapis.com/calendar/v3';
-/** Every Google request (Calendar and OAuth) is cut off after this long. */
+/**
+ * Every attempt at a Google request is cut off after this long. A Calendar request makes one
+ * attempt; an OAuth request (google-auth-library) retries a timed-out attempt twice, so a hung
+ * token or certificate endpoint takes about three times this (see createGoogleClient).
+ */
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
 export interface GoogleClientConfig {
   clientId: string;
   clientSecret: string;
-  /** Per-request timeout; defaults to 15 s. Injectable so tests need not wait for it. */
+  /** Per-attempt timeout; defaults to 15 s. Injectable so tests need not wait for it. */
   requestTimeoutMs?: number;
 }
 
@@ -196,8 +200,11 @@ async function writeEvent(
 export function createGoogleClient(config: GoogleClientConfig): GoogleClient {
   const timeoutMs = config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   // The OAuth calls (refresh, code exchange, id-token certs) go through google-auth-library's
-  // own transport, which honours `timeout`; a timed-out refresh surfaces as a plain (transient)
-  // GoogleAuthError — it has no invalid_grant response, so it is never taken for a revocation.
+  // own transport (gaxios), which applies `timeout` to each ATTEMPT and retries: a timed-out or
+  // unanswered attempt twice more, a 429/5xx three times more, with backoff. So a hung token or
+  // certificate endpoint fails after about 3 × timeoutMs (≈ 45 s at the default), not timeoutMs.
+  // A timed-out refresh surfaces as a plain (transient) GoogleAuthError — it has no invalid_grant
+  // response, so it is never taken for a revocation.
   const oauth = (redirectUri?: string) =>
     new OAuth2Client({
       clientId: config.clientId,
