@@ -19,12 +19,15 @@ COPY packages/db/package.json         packages/db/package.json
 COPY packages/server/package.json     packages/server/package.json
 COPY packages/web/package.json        packages/web/package.json
 RUN npm ci
+# The root package.json overrides Prisma's config-loader deps; if the lockfile ever stops honouring
+# that (invalid/missing package), fail the image build here rather than the container start.
+RUN npm ls --all > /dev/null
 
 # Copy the rest of the source.
 COPY . .
 
 # Generate the Prisma client (both the db tsc build and runtime migrate need it).
-RUN npm run prisma:generate -w @notreclaim/db
+RUN CHECKPOINT_DISABLE=1 npm run prisma:generate -w @notreclaim/db
 
 # Build identity, baked into the SPA bundle so the deployed app can show which
 # commit it runs (Vite inlines VITE_* into import.meta.env at build time).
