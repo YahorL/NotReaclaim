@@ -531,8 +531,11 @@ export function scheduleHabit(
       }
 
       if (res.placements.length === 0) {
-        missed++;
-        continue;
+        // A miss changes nothing above (free time, day budget, deferred slots, ids), so every
+        // later attempt in this period would miss the same way: count them all and move on. A
+        // perPeriod far above the days left otherwise made one futile attempt per extra occurrence.
+        missed += target - k;
+        break;
       }
 
       const p = res.placements[0]!;
