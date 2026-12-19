@@ -1,3 +1,6 @@
+/** Shared by both maps: a refused link can end on either page. */
+const ALREADY_LINKED = 'That Google account is already linked to another NotReclaim account.';
+
 /**
  * Plain-language text for the codes `/auth/google/callback` sends back (via AuthCallback): on the
  * sign-in page when nobody is signed in, in Settings when a signed-in user's Google link failed.
@@ -9,6 +12,8 @@ const SIGN_IN_ERRORS: Record<string, string> = {
   registration_closed: "There's no account for that Google address, and sign-ups are closed.",
   invalid_invite: "There's no account for that Google address yet. Creating one needs a valid invite.",
   email_unverified: "Your Google email address isn't verified, so it can't be used to sign in.",
+  // A refused link lands here instead of Settings when AuthCallback finds no stored session.
+  google_already_linked: ALREADY_LINKED,
 };
 
 /** The codes a link (`/auth/google/link`) can end with. */
@@ -16,6 +21,7 @@ const LINK_ERRORS: Record<string, string> = {
   invalid_state: 'That Google connection expired or was started in another tab. Please try again.',
   access_denied: 'Connecting Google was cancelled.',
   google_error: "Google couldn't complete the connection. Please try again.",
+  google_already_linked: ALREADY_LINKED,
 };
 
 function messageFor(map: Record<string, string>, code: string | null, fallback: string): string | null {

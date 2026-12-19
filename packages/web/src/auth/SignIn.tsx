@@ -6,7 +6,6 @@ import { ApiError } from '../api/client';
 import { AuthCard, AuthField, AUTH_LINK } from './AuthCard';
 import { googleSignInErrorMessage } from './googleErrors';
 
-
 export function SignIn() {
   const api = useApi();
   const { setAuth } = useAuth();

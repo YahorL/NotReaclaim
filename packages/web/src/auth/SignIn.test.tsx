@@ -44,6 +44,8 @@ describe('SignIn', () => {
       ['registration_closed', "There's no account for that Google address, and sign-ups are closed."],
       ['invalid_invite', "There's no account for that Google address yet. Creating one needs a valid invite."],
       ['email_unverified', "Your Google email address isn't verified, so it can't be used to sign in."],
+      // A link whose session token was gone by the time AuthCallback ran lands here, not in Settings.
+      ['google_already_linked', 'That Google account is already linked to another NotReclaim account.'],
       ['something_new', "Sign-in didn't complete. Please try again."],
     ])('shows %s in plain language as an alert', async (code, message) => {
       renderWithProviders(<SignIn />, { initialEntries: [`/signin?error=${code}`] });

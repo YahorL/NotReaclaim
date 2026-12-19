@@ -1,28 +1,44 @@
 import type { Prisma, PrismaClient, Task, TaskStatus } from '@prisma/client';
 import { deleteOwned, updateOwned } from './owned.js';
 import { NotFoundError, translatePrismaError } from '../errors.js';
+import { bucketPriority, priorityBucket } from '../priority.js';
 
 type Tx = Prisma.TransactionClient;
 
 /**
  * Serialises a user's sortOrder writes (create's max + 1, a column move's clash check) for the
- * rest of the transaction, so two concurrent writes cannot pick the same value.
+ * rest of the transaction, so two concurrent writes cannot pick the same value. Exported for the
+ * repository tests (not from the package index).
  */
-async function lockSortOrders(tx: Tx, userId: string): Promise<void> {
+export async function lockSortOrders(tx: Tx, userId: string): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`Task.sortOrder:${userId}`}, 0))`;
 }
 
 /**
+ * Options for every transaction that takes lockSortOrders. The lock is waited for INSIDE the
+ * transaction, so a write queued behind a burst of the same user's writes spends that wait from
+ * `timeout` (Prisma's default 5 s); and each queued transaction holds a pool connection while it
+ * waits, so later ones may wait for a connection (`maxWait`, default 2 s). Each locked section is
+ * a few small queries, so these bounds only matter under contention; past them the write fails
+ * (P2028) rather than hang. Trade-off: a waiting transaction holds its pool connection for up to
+ * 15 s, so one user's burst larger than the pool can delay other users' queries; acceptable at
+ * this app's scale (a handful of users, writes serialised per user in the server anyway).
+ */
+const SORT_ORDER_TX_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const;
+
+/**
  * The Priorities board column a task sits in, as a filter: pending/scheduled tasks by priority
- * bucket (≤1 Critical, 2 High, 3 Medium, ≥4 Low — web priorityBucket.ts, MCP board.ts) and Backlog.
+ * bucket (priority.ts: the first and last buckets are open-ended) and Backlog.
  * null for completed and archived tasks: Completed is ordered by completedAt, archived is hidden,
  * so their sortOrder orders nothing.
  */
 function boardColumn(priority: number, status: TaskStatus): Prisma.TaskWhereInput | null {
   if (status === 'backlog') return { status: 'backlog' };
   if (status !== 'pending' && status !== 'scheduled') return null;
-  const bucket = priority <= 1 ? { lte: 1 } : priority >= 4 ? { gte: 4 } : { equals: priority };
-  return { status: { in: ['pending', 'scheduled'] }, priority: bucket };
+  const bucket = priorityBucket(priority);
+  const value = bucketPriority(bucket);
+  const filter = bucket === 'critical' ? { lte: value } : bucket === 'low' ? { gte: value } : { equals: value };
+  return { status: { in: ['pending', 'scheduled'] }, priority: filter };
 }
 
 /**
@@ -116,7 +132,7 @@ export function createTaskRepository(prisma: PrismaClient) {
           sortOrder = await freeSortOrder(tx, userId, null, boardColumn(data.priority, 'pending')!, sortOrder);
         }
         return tx.task.create({ data: { userId, ...data, sortOrder } });
-      });
+      }, SORT_ORDER_TX_OPTIONS);
     },
 
     findById(userId: string, id: string): Promise<TaskWithSubtasks | null> {
@@ -161,7 +177,7 @@ export function createTaskRepository(prisma: PrismaClient) {
           // An unchanged value is not written back (it would only round through Prisma's Float parameter).
           const moved = data.sortOrder !== undefined || sortOrder !== current.sortOrder;
           return tx.task.update({ where: { id }, data: { ...data, ...(moved ? { sortOrder } : {}) } });
-        });
+        }, SORT_ORDER_TX_OPTIONS);
       } catch (error) {
         translatePrismaError(error);
       }

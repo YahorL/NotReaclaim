@@ -1,6 +1,8 @@
 export { prisma } from './client.js';
 export type { PrismaClient } from './client.js';
 export { NotFoundError, ConflictError } from './errors.js';
+export { PRIORITY_BUCKETS, priorityBucket, bucketPriority } from './priority.js';
+export type { PriorityBucket } from './priority.js';
 // Mappers are exported only via the `@notreclaim/db/mappers` subpath, so they can be imported without loading the Prisma client.
 
 export { createUserRepository } from './repositories/user-repository.js';
