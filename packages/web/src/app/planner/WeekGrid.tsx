@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { usePrefersReducedMotion } from '../../theme/usePrefersReducedMotion';
 import { useDroppable } from '@dnd-kit/core';
 import type { ScheduledBlock, CalendarEvent } from '../../api/types';
@@ -181,6 +181,8 @@ export interface WeekGridProps {
   dayStartMinute?: number;
   panelHidden?: boolean;
   onTogglePanel?: () => void;
+  /** The compact Tasks-sheet toggle, for a surface that hands focus back to it (Planner's task drawer). */
+  panelToggleRef?: Ref<HTMLButtonElement>;
   /** Below-md layout: narrow gutter, wrapped toolbar, Tasks sheet button, no legend. */
   compact?: boolean;
   /** Coarse pointer: long-press-armed drag, bigger resize target, always-visible actions. */
@@ -290,7 +292,7 @@ function toItems(blocks: ScheduledBlock[], events: CalendarEvent[], zone: string
 }
 
 export function WeekGrid(props: WeekGridProps) {
-  const { days, nowMs, weekLabel, blocks, events, onPrev, onToday, onNext, onCommit, onCommitEvent, onEditEvent, onDeleteBlock, onDeleteEvent, taskDrop = null, accents = {}, zone = 'UTC', dayStartMinute = 0, panelHidden, onTogglePanel, compact = false, coarse = false, onEditTask, selectedKey = null, onSelect, filters = ALL_SHOWN, onToggleFilter, landing, entranceKey = null, pendingKeys, runningKeys, dropPlaceholders = NO_PLACEHOLDERS } = props;
+  const { days, nowMs, weekLabel, blocks, events, onPrev, onToday, onNext, onCommit, onCommitEvent, onEditEvent, onDeleteBlock, onDeleteEvent, taskDrop = null, accents = {}, zone = 'UTC', dayStartMinute = 0, panelHidden, onTogglePanel, panelToggleRef, compact = false, coarse = false, onEditTask, selectedKey = null, onSelect, filters = ALL_SHOWN, onToggleFilter, landing, entranceKey = null, pendingKeys, runningKeys, dropPlaceholders = NO_PLACEHOLDERS } = props;
   const gridCols = `${timeGutterPx(compact)}px repeat(${days.length}, minmax(0, 1fr))`;
   const dataItems = toItems(blocks, events, zone);
   const [pending, setPending] = useState<Record<string, Pending>>({});
@@ -438,6 +440,7 @@ export function WeekGrid(props: WeekGridProps) {
         {onTogglePanel && (compact ? (
           <button
             type="button"
+            ref={panelToggleRef}
             data-testid="panel-sheet-toggle"
             aria-expanded={!panelHidden}
             onClick={onTogglePanel}

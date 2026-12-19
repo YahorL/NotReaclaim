@@ -137,7 +137,20 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   // up by id (like the task above) so the drawer disappears when the event is deleted elsewhere.
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const editingEvent = (calendar.data ?? []).find((e) => e.id === editingEventId) ?? null;
-  const openTaskDrawer = (id: string) => { setEditingEventId(null); setEditingId(id); };
+  // The compact Tasks-sheet toggle, and whether the open task drawer was opened from that sheet's ✎:
+  // the ✎ dies with the sheet, so that drawer hands focus back to the toggle on close (restoreTo).
+  // Every other opener keeps the default: focus returns to whatever was focused when it opened.
+  const panelToggleRef = useRef<HTMLButtonElement>(null);
+  const editFromSheetRef = useRef(false);
+  const editRestore = useMemo((): RefObject<HTMLElement | null> => ({
+    get current() { return editFromSheetRef.current ? panelToggleRef.current : null; },
+  }), []);
+  const openTask = (id: string, fromSheet: boolean) => {
+    editFromSheetRef.current = fromSheet;
+    setEditingEventId(null);
+    setEditingId(id);
+  };
+  const openTaskDrawer = (id: string) => openTask(id, false);
   const openEventDrawer = (ev: CalendarEvent) => { setEditingId(null); setEditingEventId(ev.id); };
 
   const onCompleteTask = (t: Task) => updateTask.mutate({ id: t.id, patch: { status: t.status === 'completed' ? 'pending' : 'completed' } });
@@ -382,15 +395,12 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
     // Compact: the Tasks sheet and the drawer are both z-50 modal sheets, and two stacked sheets
     // would trap focus in the wrong one — close the sheet as we hand over.
     onEdit: (t: Task) => {
-      if (compact) {
-        // Park focus on the toggle before the swap. The drawer's Sheet records the focused element
-        // during its render phase, and that is still the ✎ inside the Tasks sheet we are about to
-        // unmount — a detached node fails the Sheet's isConnected guard, so closing the drawer
-        // would strand focus on <body>. The toggle outlives both sheets.
-        document.querySelector<HTMLElement>('[data-testid="panel-sheet-toggle"]')?.focus();
-        setTaskSheetOpen(false);
-      }
-      openTaskDrawer(t.id);
+      // Compact: the drawer's Sheet would record the ✎ inside the Tasks sheet we are about to
+      // unmount as the element to return focus to — a detached node fails the Sheet's isConnected
+      // guard, so closing the drawer would strand focus on <body>. It returns focus to the toggle,
+      // which outlives both sheets, instead (editRestore).
+      if (compact) setTaskSheetOpen(false);
+      openTask(t.id, compact);
     },
     onDelete: onDeleteTask,
     // Pause after Stop: Resume puts the rest of the task back in the plan now.
@@ -555,6 +565,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
           // must track the sheet rather than the persisted desktop hide flag.
           panelHidden={compact ? !taskSheetOpen : panelHidden}
           onTogglePanel={() => (compact ? setTaskSheetOpen((o) => !o) : setPanelHidden((h) => !h))}
+          panelToggleRef={panelToggleRef}
         />
       </div>
       {/* Below md the panel never renders inline — it becomes the bottom sheet below. */}
@@ -572,7 +583,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
         </Sheet>
       )}
       {editing && (
-        <DrawerHost compact={compact} label="Edit task" onClose={() => setEditingId(null)} desktopClass={DRAWER_DESKTOP_CLASS}>
+        <DrawerHost compact={compact} label="Edit task" onClose={() => setEditingId(null)} desktopClass={DRAWER_DESKTOP_CLASS} restoreTo={editRestore}>
           {/* Keyed by id: the drawer seeds its form once at mount, so switching the edited task
               while it stays mounted (keyboard Edit, a coarse-pointer tile tap at md+) must remount it. */}
           <TaskDrawer

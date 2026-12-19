@@ -794,6 +794,23 @@ describe('Planner compact layout', () => {
     expect(document.activeElement).toBe(screen.getByTestId('panel-sheet-toggle'));
   });
 
+  it('a drawer opened from a tile (not the Tasks sheet) still returns focus to what was focused, not the toggle', async () => {
+    const api = makeApi({ listTasks: vi.fn(async () => [compactTask]) });
+    renderWithProviders(<Planner now={() => NOW} />, { api });
+    const tile = await waitFor(() => {
+      const t = within(screen.getByTestId('block-layer')).getAllByTestId('event-block').find((b) => b.textContent?.includes('Write spec'));
+      expect(t).toBeTruthy();
+      return t!;
+    });
+    const body = within(tile).getByTestId('block-body');
+    body.focus();
+    fireEvent.pointerDown(body, { clientX: 40, clientY: 80, pointerId: 1 });
+    fireEvent.pointerUp(body, { clientX: 40, clientY: 80, pointerId: 1 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Close Edit task' }));
+    expect(screen.queryByTestId('task-drawer')).toBeNull();
+    expect(document.activeElement).toBe(body);
+  });
+
   it('the event drawer opens as a full-screen sheet on the compact layout', async () => {
     const appEvent: CalendarEvent = {
       id: 'e9', userId: 'u1', title: 'Coffee',
