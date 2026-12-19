@@ -22,6 +22,10 @@ RUN npm ci
 # The root package.json overrides Prisma's config-loader deps; if the lockfile ever stops honouring
 # that (invalid/missing package), fail the image build here rather than the container start.
 RUN npm ls --all > /dev/null
+# The entrypoint runs `npx prisma` from /app (the server stage copies this node_modules): if the CLI
+# is not at the root, npx would fetch a different Prisma at container start. Require the locked one.
+RUN { test -x node_modules/.bin/prisma || { echo "Dockerfile: /app/node_modules/.bin/prisma is missing" >&2; exit 1; }; } \
+ && node -e 'const v=(p)=>{try{return require(p+"/package.json").version}catch{return "missing"}};const cli=v("prisma"),client=v("@prisma/client");if(cli==="missing"||cli!==client){console.error("Dockerfile: prisma CLI at /app is "+cli+", @prisma/client at /app is "+client+"; they must be the same locked version");process.exit(1)}'
 
 # Copy the rest of the source.
 COPY . .
