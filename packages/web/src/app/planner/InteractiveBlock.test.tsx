@@ -750,8 +750,17 @@ describe('InteractiveBlock on a coarse pointer', () => {
     });
   });
 
-  it('shows the delete button without a hover on touch', () => {
-    render(<InteractiveBlock {...coarseProps} onCommit={vi.fn()} onDelete={vi.fn()} />);
+  it('renders no delete button on touch (the detail card deletes), yet the keyboard Delete still works', () => {
+    const onDelete = vi.fn();
+    render(<InteractiveBlock {...coarseProps} onCommit={vi.fn()} onDelete={onDelete} />);
+    expect(screen.queryByRole('button', { name: /delete block/i, hidden: true })).toBeNull();
+    // A touch laptop with a keyboard: Delete on the focused tile is not tied to the ×.
+    fireEvent.keyDown(screen.getByTestId('block-body'), { key: 'Delete' });
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('keepDeleteOnTouch shows the delete button without a hover on touch', () => {
+    render(<InteractiveBlock {...coarseProps} onCommit={vi.fn()} onDelete={vi.fn()} keepDeleteOnTouch />);
     const btn = screen.getByRole('button', { name: /delete block/i, hidden: true });
     expect(btn).toHaveAttribute('data-always-visible', 'true');
     expect(btn.className).not.toContain('hidden');

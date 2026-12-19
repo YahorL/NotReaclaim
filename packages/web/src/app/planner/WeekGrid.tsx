@@ -576,6 +576,9 @@ export function WeekGrid(props: WeekGridProps) {
                         onDelete={onDeleteBlock && !runningKeys?.has(it.key) ? () => onDeleteBlock(blockId) : undefined}
                         // "Not here" (2026-12-01): × on a tile still to come plans its time elsewhere.
                         deleteLabel={it.startMs > nowMs ? 'Not here — plan this elsewhere' : 'Delete block'}
+                        // No × on touch: a tap opens the detail card (Delete). Below md a tap opens
+                        // the task drawer or a toast instead, so the × stays there (see `activate`).
+                        keepDeleteOnTouch={compact}
                         onClick={(keyboard) => activate(it, keyboard)}
                         blockKey={it.key}
                         selected={selectedKey === it.key}
@@ -643,6 +646,8 @@ export function WeekGrid(props: WeekGridProps) {
                       durationMin={(it.endMs - it.startMs) / MS_PER_MIN}
                       dayIndex={g.dayIndex}
                       coarse={coarse}
+                      // Below md a tap on a Google meeting only toasts: keep its × on touch there.
+                      keepDeleteOnTouch={compact}
                       onDelete={ev && onDeleteEvent ? () => onDeleteEvent(ev.id) : undefined}
                       deleteLabel="Delete event"
                       style={{ top: `${g.topPct}%`, height: `${g.heightPct}%`, left: blockLeftCss(g.leftPct, g.lane, g.lanes), width: blockWidthCss(g.widthPct, g.lane, g.lanes) }}

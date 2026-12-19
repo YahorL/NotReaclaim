@@ -1010,3 +1010,53 @@ describe('WeekGrid compact (below md)', () => {
   });
 
 });
+
+// Owner decision 2026-12-19: no × on a touch screen. At md+ a tap opens the detail card, whose
+// Delete covers every kind. Below md a tap opens the task drawer (task-level delete only) or a
+// toast (habits, Google meetings), so those tiles keep their × until the phone layout has another
+// way to delete a single block; an app event's tap opens its editor, which has Delete.
+describe('WeekGrid tile × on touch', () => {
+  const tiles = () => ({
+    task: tileTitled('Write spec'),
+    habit: tileTitled('Stretch'),
+    app: tileTitled('Coffee'),
+    google: tileTitled('Standup'),
+  });
+  function tileTitled(title: string) {
+    return screen.getAllByTestId('event-block').find((b) => b.textContent?.includes(title))!;
+  }
+  const hasX = (tile: HTMLElement) => within(tile).queryByRole('button', { name: /delete|not here/i, hidden: true }) !== null;
+  const renderTiles = (props: Partial<WeekGridProps>) => renderGrid({
+    blocks: [
+      block(),
+      block({ id: 'h1', title: 'Stretch', taskId: null, habitId: 'hab1', engineKey: 'habit:hab1:0', startsAt: '2026-01-08T09:00:00.000Z', endsAt: '2026-01-08T09:30:00.000Z' }),
+    ],
+    events: [
+      event(),
+      event({ id: 'e9', title: 'Coffee', source: 'app', googleCalendarId: null, googleEventId: null, startsAt: '2026-01-09T10:00:00.000Z', endsAt: '2026-01-09T10:30:00.000Z' }),
+    ],
+    onDeleteBlock: vi.fn(), onDeleteEvent: vi.fn(),
+    ...props,
+  });
+
+  it('a fine pointer keeps the hover × on every kind', () => {
+    renderTiles({});
+    const t = tiles();
+    expect([hasX(t.task), hasX(t.habit), hasX(t.app), hasX(t.google)]).toEqual([true, true, true, true]);
+  });
+
+  it('at md+ a coarse pointer shows no × on any tile', () => {
+    renderTiles({ coarse: true });
+    const t = tiles();
+    expect([hasX(t.task), hasX(t.habit), hasX(t.app), hasX(t.google)]).toEqual([false, false, false, false]);
+  });
+
+  it('below md a coarse pointer keeps the × only where a tap reaches no Delete', () => {
+    renderTiles({ coarse: true, compact: true });
+    const t = tiles();
+    expect(hasX(t.task)).toBe(true);
+    expect(hasX(t.habit)).toBe(true);
+    expect(hasX(t.google)).toBe(true);
+    expect(hasX(t.app)).toBe(false); // its editor (EventDrawer) has Delete
+  });
+});

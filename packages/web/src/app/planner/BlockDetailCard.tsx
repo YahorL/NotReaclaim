@@ -59,9 +59,11 @@ const ACTION = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-pil
 /**
  * Detail card for the selected planner block (spec §5.4), shown atop the side column. The primary
  * action opens the existing editor (TaskDrawer / EventDrawer) or the Habits page; Google meetings
- * have none — they are read-only here. One secondary action per the §3 matrix: Stop for a running
- * block, Unpin for a pinned one that was never Started, else Delete ("Remove from record" for a past
- * task block). Google meetings get no secondary action.
+ * have none — they are read-only here. Secondary actions per the §3 matrix: Stop alone for a
+ * running block; otherwise Unpin for a pinned one that was never Started, and Delete ("Remove from
+ * record" for a past task block, "Not here" for one still to come). On a touch screen the tiles
+ * have no × (2026-12-19), so the card offers Delete wherever the tile's × would: beside Unpin, and
+ * on a Google meeting too (its × deletes the event).
  */
 export function BlockDetailCard({
   detail, zone, task = null, autoFocus = false, onClose, onOpenTask, onOpenEvent, onOpenHabits, onUnpin, onStop, onDelete, className = '',
@@ -75,15 +77,17 @@ export function BlockDetailCard({
 
   const isEvent = detail.event !== null;
   const isHabit = !isEvent && detail.taskId === null;
-  const secondary = v.locked
-    ? null
-    : detail.running && onStop
-      ? { label: 'Stop', testId: 'detail-stop', icon: <Icons.stop size={14} />, run: onStop, danger: true }
-      : detail.pinned && !detail.started && onUnpin
-        ? { label: 'Unpin', testId: 'detail-unpin', icon: <Icons.pin size={14} />, run: onUnpin, danger: false }
-        : onDelete
-          ? { label: detail.past ? 'Remove from record' : detail.future ? 'Not here' : 'Delete', testId: 'detail-delete', icon: <Icons.close size={14} />, run: onDelete, danger: true }
-          : null;
+  const stop = !v.locked && detail.running && onStop
+    ? { label: 'Stop', testId: 'detail-stop', icon: <Icons.stop size={14} />, run: onStop, danger: true }
+    : null;
+  const unpin = !v.locked && detail.pinned && !detail.started && onUnpin
+    ? { label: 'Unpin', testId: 'detail-unpin', icon: <Icons.pin size={14} />, run: onUnpin, danger: false }
+    : null;
+  const remove = onDelete
+    ? { label: detail.past ? 'Remove from record' : detail.future ? 'Not here' : 'Delete', testId: 'detail-delete', icon: <Icons.close size={14} />, run: onDelete, danger: true }
+    : null;
+  // A running block has no × either (Stop keeps the time worked).
+  const secondary = stop ? [stop] : [unpin, remove].filter((a) => a !== null);
   const bucket = task ? priorityToBucket(task.priority) : null;
   const spent = task?.spentMs ?? 0;
 
@@ -143,7 +147,7 @@ export function BlockDetailCard({
 
       {v.locked && <p className="text-[13px] text-fg-2">Synced from Google Calendar — edit it there.</p>}
 
-      {(!v.locked || secondary) && (
+      {(!v.locked || secondary.length > 0) && (
         <div className="flex flex-wrap gap-2">
           {!v.locked && (
             isEvent ? (
@@ -154,11 +158,11 @@ export function BlockDetailCard({
               <button type="button" data-testid="detail-open" onClick={() => onOpenTask(detail.taskId!)} className={`btn-accent ${ACTION}`}>Open task</button>
             )
           )}
-          {secondary && (
-            <button type="button" data-testid={secondary.testId} onClick={secondary.run} className={`btn-glass ${ACTION} ${secondary.danger ? 'text-danger' : ''}`}>
-              {secondary.icon} {secondary.label}
+          {secondary.map((a) => (
+            <button key={a.testId} type="button" data-testid={a.testId} onClick={a.run} className={`btn-glass ${ACTION} ${a.danger ? 'text-danger' : ''}`}>
+              {a.icon} {a.label}
             </button>
-          )}
+          ))}
         </div>
       )}
     </section>

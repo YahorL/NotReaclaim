@@ -62,8 +62,10 @@ export interface InteractiveBlockProps {
   dayCount?: number;
   accent?: string;
   zone?: string;
-  /** Coarse pointer: a body move waits for a long press before it arms. */
+  /** Coarse pointer: a body move waits for a long press before it arms, and the tile has no ×. */
   coarse?: boolean;
+  /** Coarse pointer: keep the × all the same (see CalendarBlock `keepDeleteOnTouch`). */
+  keepDeleteOnTouch?: boolean;
   /** The vertically scrolling hours container, for edge auto-scroll and scroll compensation. */
   getScrollContainer?: () => HTMLElement | null;
   /** A slow write for this tile is in flight: passed straight to CalendarBlock (display only). */
@@ -87,7 +89,7 @@ export interface InteractiveBlockProps {
  * - Resize: the height follows the pointer exactly; the ghost shows the snapped end.
  */
 export function InteractiveBlock(props: InteractiveBlockProps) {
-  const { blockKey, dayStartMs, dayIndex, startMs, endMs, topPct, heightPct, leftPct = 0, widthPct = 100, lane = 0, lanes = 1, startLabel, title, kind, pinned, source = null, started = false, selected = false, onCommit, onPreview, describedBy, hidden = false, landDelayMs, enterDelayMs, onUnpin, onDelete, onClick, deleteLabel = 'Delete block', dayCount = 7, accent, zone = 'UTC', coarse = false, getScrollContainer, pending = false, running = false } = props;
+  const { blockKey, dayStartMs, dayIndex, startMs, endMs, topPct, heightPct, leftPct = 0, widthPct = 100, lane = 0, lanes = 1, startLabel, title, kind, pinned, source = null, started = false, selected = false, onCommit, onPreview, describedBy, hidden = false, landDelayMs, enterDelayMs, onUnpin, onDelete, onClick, deleteLabel = 'Delete block', dayCount = 7, accent, zone = 'UTC', coarse = false, keepDeleteOnTouch = false, getScrollContainer, pending = false, running = false } = props;
   const startMin = (startMs - dayStartMs) / MS_PER_MIN;
   const endMin = (endMs - dayStartMs) / MS_PER_MIN;
   const durationMin = endMin - startMin;
@@ -243,6 +245,7 @@ export function InteractiveBlock(props: InteractiveBlockProps) {
         dayIndex={dayIndex}
         selected={selected}
         coarse={coarse}
+        keepDeleteOnTouch={keepDeleteOnTouch}
         onDelete={live ? undefined : onDelete}
         deleteLabel={deleteLabel}
         onUnpin={onUnpin}

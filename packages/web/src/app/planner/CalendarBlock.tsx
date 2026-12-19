@@ -34,8 +34,16 @@ export interface CalendarBlockProps {
   /** Rendered day column, for tests and the detail card. */
   dayIndex?: number;
   selected?: boolean;
-  /** Coarse pointer: no hover, so the delete × is always visible. */
+  /**
+   * Coarse pointer. No × on the tile (owner decision 2026-12-19): a tap opens the detail card,
+   * whose Delete replaces it. InteractiveBlock's keyboard Delete is unaffected. See `keepDeleteOnTouch`.
+   */
   coarse?: boolean;
+  /**
+   * Coarse pointer only: keep the × — always visible, there is no hover — because a tap on this
+   * tile reaches no Delete (below md: the task drawer, or a toast for habits and Google meetings).
+   */
+  keepDeleteOnTouch?: boolean;
   onDelete?: () => void;
   deleteLabel?: string;
   /** Pinned tiles: the pin becomes an Unpin button. */
@@ -114,7 +122,7 @@ const DELETE_BTN = 'h-[18px] w-[18px] items-center justify-center rounded-full b
 export function CalendarBlock(props: CalendarBlockProps) {
   const {
     blockKey, title, kind, source = null, pinned = false, started = false, accent, startLabel, whenLabel, durationMin,
-    style, className = '', dayIndex, selected = false, coarse = false, onDelete, deleteLabel = 'Delete block',
+    style, className = '', dayIndex, selected = false, coarse = false, keepDeleteOnTouch = false, onDelete, deleteLabel = 'Delete block',
     onUnpin, onBodyClick, onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onLostPointerCapture, resize, children,
     motion = 'idle', pressed = false, settling = false, shake = false, hidden = false, landDelayMs, enterDelayMs, onTransitionEnd, onBodyKeyDown, onBodyBlur, onBodyFocus, describedBy,
     pending = false, running = false,
@@ -130,10 +138,11 @@ export function CalendarBlock(props: CalendarBlockProps) {
   const row = durationMin < ROW_LAYOUT_MAX_MIN;
   const state = v.locked ? 'locked, synced from Google' : 'movable: drag or use arrow keys, Shift+arrows to resize';
   const ariaLabel = [title, whenLabel, state, pending ? 'saving' : null].filter(Boolean).join(', ');
-  const hasCluster = v.icon !== null || onDelete !== undefined;
-  // Right padding for what is always visible in the corner cluster: the lock/pin, plus the ×
+  const showDelete = onDelete !== undefined && (!coarse || keepDeleteOnTouch);
+  const hasCluster = v.icon !== null || showDelete;
+  // Right padding for what is always visible in the corner cluster: the lock/pin, plus a × kept
   // on a coarse pointer (no hover there). A hover-only × may overlap the text for a moment.
-  const reserved = (v.icon ? 1 : 0) + (coarse && onDelete ? 1 : 0);
+  const reserved = (v.icon ? 1 : 0) + (coarse && showDelete ? 1 : 0);
   const reserve = reserved === 2 ? 'pr-11' : reserved === 1 ? 'pr-6' : '';
 
   return (
@@ -228,7 +237,7 @@ export function CalendarBlock(props: CalendarBlockProps) {
           ) : <span data-icon="pin" aria-hidden="true" className="opacity-80"><Icons.pin size={12} /></span>)}
           {/* Rightmost: in a narrow overlap lane the cluster overflows to the LEFT, and a ×
               pushed outside the tile would vanish (hover lost) before it could be clicked. */}
-          {onDelete && (
+          {showDelete && (
             <button
               type="button"
               aria-label={deleteLabel}

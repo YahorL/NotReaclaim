@@ -391,16 +391,20 @@ describe('Planner block selection', () => {
     expect(screen.queryByTestId('block-detail-card')).toBeNull();
   });
 
-  it('a Google meeting card has no Open / Unpin / Delete', async () => {
-    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi() });
+  // Its tile's × deletes it, and on touch the tile has no × (2026-12-19): the card must offer it.
+  it('a Google meeting card has no Open / Unpin, and its Delete deletes the event', async () => {
+    const deleteCalendarEvent = vi.fn(async () => undefined);
+    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ deleteCalendarEvent }) });
     await waitFor(() => expect(tileOf('Standup')).toBeTruthy());
     fireEvent.click(within(tileOf('Standup')).getByTestId('block-body'), { detail: 1 });
     const card = screen.getByTestId('block-detail-card');
     expect(within(card).getByTestId('detail-chip')).toHaveTextContent('Meeting · Locked');
     expect(within(card).queryByTestId('detail-open')).toBeNull();
     expect(within(card).queryByTestId('detail-unpin')).toBeNull();
-    expect(within(card).queryByTestId('detail-delete')).toBeNull();
     expect(card).toHaveTextContent('Synced from Google Calendar');
+    fireEvent.click(within(card).getByTestId('detail-delete'));
+    expect(screen.queryByTestId('block-detail-card')).toBeNull();
+    await waitFor(() => expect(deleteCalendarEvent).toHaveBeenCalledWith('e1'));
   });
 
   it('Delete on the card deletes the block and closes the card', async () => {

@@ -50,12 +50,21 @@ describe('BlockDetailCard', () => {
     expect(screen.getByTestId('detail-delete')).toHaveTextContent('Not here');
   });
 
-  it('pinned task: "Task · Pinned" and Unpin instead of Delete', () => {
+  // The card is the touch path to delete (no × on a coarse pointer, 2026-12-19), so a pinned tile
+  // offers Delete beside Unpin rather than only after an Unpin and the replan it starts.
+  it('pinned task: "Task · Pinned", Unpin and Delete', () => {
     const p = renderCard({ pinned: true });
     expect(screen.getByTestId('detail-chip')).toHaveTextContent('Task · Pinned');
     fireEvent.click(screen.getByTestId('detail-unpin'));
     expect(p.onUnpin).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId('detail-delete')).toBeNull();
+    fireEvent.click(screen.getByTestId('detail-delete'));
+    expect(p.onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('a pinned block still to come: Unpin and "Not here"', () => {
+    renderCard({ pinned: true, future: true });
+    expect(screen.getByTestId('detail-unpin')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-delete')).toHaveTextContent('Not here');
   });
 
   it('a Started block (pinned) that has ended: no Unpin (decision 2026-11-30) — "Remove from record" instead', () => {
@@ -85,6 +94,9 @@ describe('BlockDetailCard', () => {
     expect(screen.getByTestId('detail-chip')).toHaveTextContent('Habit · Movable');
     fireEvent.click(screen.getByRole('button', { name: 'Open habits' }));
     expect(p.onOpenHabits).toHaveBeenCalledTimes(1);
+    // Its tile × is the only other way to remove one occurrence; the card keeps it on touch.
+    fireEvent.click(screen.getByTestId('detail-delete'));
+    expect(p.onDelete).toHaveBeenCalledTimes(1);
   });
 
   it('app event: "Event · Movable", Open event + Delete', () => {
@@ -104,14 +116,21 @@ describe('BlockDetailCard', () => {
     expect(screen.getByTestId('detail-delete')).toBeInTheDocument();
   });
 
-  it('Google meeting: locked — no Open, no Unpin, no Delete', () => {
-    renderCard({ key: 'e:e1', kind: 'meeting', source: 'google', taskId: null, event: ev(), title: 'Standup' });
+  // Its tile has a × (it deletes the event, on Google too), so the card — the touch path — does too.
+  it('Google meeting: locked — no Open, no Unpin, but Delete as its tile × has', () => {
+    const p = renderCard({ key: 'e:e1', kind: 'meeting', source: 'google', taskId: null, event: ev(), title: 'Standup' });
     expect(screen.getByTestId('block-detail-card')).toHaveAttribute('data-locked', 'true');
     expect(screen.getByTestId('detail-chip')).toHaveTextContent('Meeting · Locked');
     expect(screen.queryByTestId('detail-open')).toBeNull();
     expect(screen.queryByTestId('detail-unpin')).toBeNull();
-    expect(screen.queryByTestId('detail-delete')).toBeNull();
+    fireEvent.click(screen.getByTestId('detail-delete'));
+    expect(p.onDelete).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('block-detail-card')).toHaveTextContent('Synced from Google Calendar');
+  });
+
+  it('Google meeting without a delete handler: no actions at all', () => {
+    renderCard({ key: 'e:e1', kind: 'meeting', source: 'google', taskId: null, event: ev(), title: 'Standup' }, { onDelete: undefined });
+    expect(screen.queryByTestId('detail-delete')).toBeNull();
   });
 
   it('shows the task extras: priority, due and spent / left', () => {
