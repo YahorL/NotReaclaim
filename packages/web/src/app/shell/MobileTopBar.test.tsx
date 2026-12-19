@@ -113,6 +113,17 @@ describe('MobileTopBar', () => {
     expect(screen.queryByTestId('mobile-start-next')).toBeNull();
   });
 
+  it('gives the Now/Next pills the same touch height as the Start/Stop buttons beside them', async () => {
+    const running = block({ id: 'run', startedAt: '2026-06-11T11:30:00Z', startsAt: '2026-06-11T11:30:00Z', endsAt: '2026-06-11T12:30:00Z' });
+    const { unmount } = renderWithProviders(<MobileTopBar onNewTask={() => {}} now={nowFn} />, { api: fakeApiClient({ getSchedule: async () => [running] }) });
+    expect((await screen.findByTestId('mobile-current-task')).className).toContain('coarse:py-2.5');
+    expect(screen.getByTestId('mobile-stop-task').className).toContain('coarse:py-2.5');
+    unmount();
+    renderWithProviders(<MobileTopBar onNewTask={() => {}} now={nowFn} />, { api: fakeApiClient({ getSchedule: async () => [block()] }) });
+    expect((await screen.findByTestId('mobile-next-task')).className).toContain('coarse:py-2.5');
+    expect(screen.getByTestId('mobile-next-task-start').className).toContain('coarse:py-2.5');
+  });
+
   it('gives the + button a touch-sized target', () => {
     const api = fakeApiClient({ getSchedule: async () => [] });
     renderWithProviders(<MobileTopBar onNewTask={() => {}} now={nowFn} />, { api });

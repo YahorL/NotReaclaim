@@ -10,7 +10,8 @@ interface MobileTopBarProps {
   now?: () => number;
 }
 
-const PILL = 'glass-card min-w-0 truncate rounded-pill px-3 py-1.5 text-[13px] text-fg-2';
+// Coarse pointers: the pill takes the Start/Stop buttons' `coarse:py-2.5` (~40px), still inside the h-14 bar.
+const PILL = 'glass-card min-w-0 truncate rounded-pill px-3 py-1.5 text-[13px] text-fg-2 coarse:py-2.5';
 const ACTION = 'inline-flex shrink-0 items-center gap-1 rounded-pill px-3 py-1.5 text-[13px] font-semibold coarse:py-2.5';
 
 /**
