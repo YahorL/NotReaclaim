@@ -301,7 +301,7 @@ describe('POST /schedule', () => {
       const { res, reconcileCalls, scheduledBlocks } = await post(settings({ requireStartToTrack: true }), ended);
       expect(res.statusCode).toBe(400);
       expect(res.json()).toEqual({ code: 'bad_request', message: ENDED_SLOT_MESSAGE });
-      expect(await scheduledBlocks.listByUserInRange('u1', new Date(0), new Date(8.64e15))).toHaveLength(0);
+      expect(await scheduledBlocks.listByUserInRange('u1', new Date(0), new Date('9999-12-31T23:59:59.999Z'))).toHaveLength(0);
       expect(reconcileCalls).toHaveLength(0);
     });
 
