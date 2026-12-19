@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { isValidTimezone } from '@notreclaim/core';
+import { isValidTimezone, MAX_HORIZON_DAYS } from '@notreclaim/core';
 
 /**
  * A UTC ISO datetime (`Z`, no offset) as the API has always taken it: seconds and any fraction
@@ -115,7 +115,9 @@ const settingsFieldsSchema = z.object({
   timezone: z.string().refine(isValidTimezone, { message: 'must be a valid IANA time zone' }),
   // An empty week is allowed here (unlike category windows): it means "no working hours".
   workingHours: z.array(workingHourEntrySchema),
-  horizonDays: z.number().int().positive().optional(),
+  // Capped: planning cost grows with the horizon (a huge one stalled every user's replans and
+  // passed year 9999). A row stored before the cap plans as the cap (core planningHorizonDays).
+  horizonDays: z.number().int().positive().max(MAX_HORIZON_DAYS, { message: `must be at most ${MAX_HORIZON_DAYS} days` }).optional(),
   defaultMinChunkMs: z.number().int().positive(),
   defaultMaxChunkMs: z.number().int().positive(),
   meetingBufferMs: bufferMsSchema.optional(),
