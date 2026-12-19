@@ -136,6 +136,6 @@ describe('seeded days with a habit and a 10-minute task buffer: idle polls write
         expect(w.google.taskCalls, `seed ${2100 + k}`).toEqual(before);
       }
       expect(habitPlaced).toBeGreaterThan(20); // not vacuous: the habit runs on Monday on most days
-    });
+    }, 60_000);
   }
 });

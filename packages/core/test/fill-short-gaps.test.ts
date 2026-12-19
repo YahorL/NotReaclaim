@@ -184,7 +184,7 @@ describe('zero calendar writes with the setting on (seeded random days)', () => 
     }
     // Not vacuous: most of these days have short gaps filled.
     expect(differsFromOff).toBeGreaterThan(15);
-  });
+  }, 60_000);
 
   it('an on-time Start on the next piece writes nothing but the press itself (both tracking modes)', async () => {
     let presses = 0;

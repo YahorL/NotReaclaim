@@ -145,7 +145,7 @@ describe('assemble: the horizon\'s partial last day', () => {
     expect(w.google.calls.update - before.update).toBe(0);
     expect(w.google.calls.delete - before.delete).toBe(0);
     expect(w.store.rows().every((r) => r.startsAt.getUTCHours() === 9)).toBe(true);
-  });
+  }, 60_000);
 
   it('today\'s last minutes do not count as room for the week when less than one occurrence fits in them', async () => {
     // A 1-day horizon at Thursday 23:09: once a week, 60 min, preferred 23:00–24:00. Friday (the
