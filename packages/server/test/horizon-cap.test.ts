@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { MAX_HORIZON_DAYS, MS_PER_DAY, planLocally } from '@notreclaim/core';
 import type { CalendarEvent, ScheduledBlock, Settings, Task } from '@notreclaim/db';
@@ -45,6 +46,12 @@ const lateTask: Task = { ...task, id: 't2', title: 'Late', notBefore: at(98) } a
 describe(`horizonDays is capped at ${MAX_HORIZON_DAYS} days`, () => {
   it('is 90 in core', () => {
     expect(MAX_HORIZON_DAYS).toBe(90);
+  });
+
+  // The web cannot import core, so it keeps its own copy: this keeps the two from drifting apart.
+  it("the web Settings form's MAX_HORIZON_DAYS equals core's", () => {
+    const webForm = readFileSync(new URL('../../web/src/app/settings/settingsForm.ts', import.meta.url), 'utf8');
+    expect(webForm).toContain(`export const MAX_HORIZON_DAYS = ${MAX_HORIZON_DAYS};`);
   });
 
   it('PUT /settings accepts 1 and 90; refuses 91 with a plain message; refuses 0 and negatives as before', async () => {
