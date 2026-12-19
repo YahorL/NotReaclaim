@@ -199,5 +199,19 @@ describe('EventDrawer when the zone resolves after opening', () => {
     await waitFor(() => expect(updateCalendarEvent).toHaveBeenCalled());
     expect(updateCalendarEvent).toHaveBeenCalledWith('e9', { title: 'Coffee chat' });
   });
+
+  it('title limit: maxLength 500; a stored longer title saves a time change untouched, an edited one must fit', async () => {
+    const updateCalendarEvent = vi.fn(async () => appEvent());
+    const long = 'x'.repeat(600);
+    renderWithProviders(<EventDrawer event={appEvent({ title: long })} zone="UTC" onClose={vi.fn()} />, { api: api({ updateCalendarEvent }) });
+    expect(screen.getByTestId('event-title')).toHaveAttribute('maxLength', '500');
+    fireEvent.change(screen.getByTestId('event-title'), { target: { value: 'x'.repeat(599) } });
+    expect(screen.getByTestId('err-title')).toHaveTextContent('Title must be at most 500 characters');
+    expect(screen.getByTestId('event-save')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('event-title'), { target: { value: long } });
+    fireEvent.change(screen.getByTestId('event-start'), { target: { value: '2026-01-07T14:00' } });
+    fireEvent.click(screen.getByTestId('event-save'));
+    await waitFor(() => expect(updateCalendarEvent).toHaveBeenCalledWith('e9', { startsAt: '2026-01-07T14:00:00.000Z' }));
+  });
 });
 
