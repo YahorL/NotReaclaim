@@ -183,8 +183,14 @@ describe('web mirrors of core limits (drift guard)', () => {
     expect(webLimits).toContain(`export const ${name} = ${value};`);
   });
 
-  it('mirrors nothing the list above does not check', () => {
-    const declared = [...webLimits.matchAll(/^export const ([A-Z_]+) = \d+;$/gm)].map((m) => m[1]);
-    expect(declared.sort()).toEqual([...mirrored].sort());
+  // Every constant in the file is a plain integer literal on one line, and is one of the list: a
+  // mirror written as 1e9, 604_800_000, 7 * DAY, a negative or a typed declaration would slip past
+  // the string match above, so this refuses any such declaration outright. (String messages are fine.)
+  it('declares its numeric constants only as plain integer literals, all of them checked above', () => {
+    const declared = [...webLimits.matchAll(/^export const ([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=\s*(.+?);?$/gm)]
+      .map((m) => ({ name: m[1]!, value: m[2]!.trim() }))
+      .filter((d) => !/^[`'"]/.test(d.value));
+    for (const d of declared) expect(d.value, d.name).toMatch(/^\d+;?$/);
+    expect(declared.map((d) => d.name).sort()).toEqual([...mirrored].sort());
   });
 });

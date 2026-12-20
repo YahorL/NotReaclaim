@@ -44,6 +44,26 @@ const renderTask = (t: Task, onSave = vi.fn()) => {
   return onSave;
 };
 
+// The same table is in packages/core/test/limits.test.ts for core's exceedsMaxPieces, which the
+// server enforces: keep the two identical (duration ms, min chunk ms, more than 200 pieces?).
+const PIECES_TABLE: Array<[number, number, boolean]> = [
+  [200 * 15 * 60_000, 15 * 60_000, false],
+  [200 * 15 * 60_000 + 1, 15 * 60_000, true],
+  [200, 1, false],
+  [201, 1, true],
+  [604_800_000, 3_024_000, false],
+  [604_800_000, 3_023_999, true],
+  [60 * 60_000, 60 * 60_000, false],
+  [100, 0, true],
+  [0, 300_000, false],
+];
+
+describe('exceedsMaxPieces agrees with core', () => {
+  it.each(PIECES_TABLE)('%d ms at %d ms → %s', (d, min, over) => {
+    expect(exceedsMaxPieces(d, min)).toBe(over);
+  });
+});
+
 describe('limits helpers', () => {
   it('exceedsMaxPieces: 200 pieces fine, 201 not', () => {
     expect(exceedsMaxPieces(200 * 15 * MIN, 15 * MIN)).toBe(false);
