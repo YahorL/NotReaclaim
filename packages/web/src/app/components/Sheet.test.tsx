@@ -54,6 +54,47 @@ describe('Sheet', () => {
     expect(onAct).toHaveBeenCalledTimes(2);
   });
 
+  // Screen readers (TalkBack; NVDA/JAWS in Firefox) can activate with a click whose detail is not 0
+  // and no pointerdown: the guard must only cover the ghost-click moment after opening.
+  it('guardGhostClicks: an unpressed click after the ghost-click window passes (screen-reader activation)', () => {
+    let t = 1_000;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => t);
+    try {
+      const onAct = vi.fn();
+      render(<Sheet label="Details" onClose={vi.fn()} guardGhostClicks><button type="button" onClick={onAct}>Delete</button></Sheet>);
+      const btn = screen.getByRole('button', { name: 'Delete' });
+      t += 100;
+      fireEvent.click(btn, { detail: 1 }); // within the window: the ghost click
+      expect(onAct).not.toHaveBeenCalled();
+      t += 1_000;
+      fireEvent.click(btn, { detail: 1 }); // long after opening, no press: an AT activation
+      expect(onAct).toHaveBeenCalledTimes(1);
+      fireEvent.click(btn, { detail: 1 });
+      expect(onAct).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('guardGhostClicks: a key press inside disarms the guard at once; a mousedown does not count as a press', () => {
+    let t = 1_000;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => t);
+    try {
+      const onAct = vi.fn();
+      render(<Sheet label="Details" onClose={vi.fn()} guardGhostClicks><button type="button" onClick={onAct}>Delete</button></Sheet>);
+      const btn = screen.getByRole('button', { name: 'Delete' });
+      fireEvent.mouseDown(btn);
+      fireEvent.click(btn, { detail: 1 });
+      expect(onAct).not.toHaveBeenCalled();
+      fireEvent.keyDown(btn, { key: 'Tab' });
+      t += 10;
+      fireEvent.click(btn, { detail: 1 });
+      expect(onAct).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('without guardGhostClicks a click inside works as before', () => {
     const onAct = vi.fn();
     render(<Sheet label="Tasks" onClose={vi.fn()}><button type="button" onClick={onAct}>Go</button></Sheet>);

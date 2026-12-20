@@ -672,7 +672,9 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       )}
     </div>
       {/* Phones: a tap on a tile opens its detail card as a bottom sheet (owner decision 2026-12-19). */}
-      {compact && detailCard && (
+      {/* Never under an open drawer (a tablet rotated to portrait with one open): it would mount
+          beneath it and pull focus out of it. */}
+      {compact && detailCard && !editing && !editingEvent && (
         // guardGhostClicks: it opens on the tile tap's pointerup, and that tap's trailing click must
         // not land on Delete or the backdrop (review 2026-12-19, I1).
         <Sheet label="Block details" onClose={closeDetail} fitContent scrollBody guardGhostClicks restoreTo={cardSheetRestore}>
