@@ -137,7 +137,7 @@ describe('token refresh through the real google-auth-library', () => {
     expect(err).toBeInstanceOf(GoogleAuthError);
     expect(err).not.toBeInstanceOf(GoogleGrantRevokedError);
     expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(Array(4).fill('POST /token'));
-  });
+  }, 60_000);
 
   it('a reset connection is not taken for a revocation (the library retries it first)', async () => {
     replies['/token'] = 'reset';

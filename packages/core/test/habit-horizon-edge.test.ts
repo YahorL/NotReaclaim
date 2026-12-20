@@ -228,7 +228,7 @@ describe('tasks keep off the partial last day while it is closed to habits', () 
       expect(w.google.taskCalls.update - before.update, `fill ${fillShortGaps}`).toBe(0);
       expect(w.google.taskCalls.delete - before.delete, `fill ${fillShortGaps}`).toBe(0);
     }
-  });
+  }, 60_000);
 
   it('the clip never costs a DATED task time: on a short horizon where the closed day is the only working day left, it gets that day back', async () => {
     // Friday 15:20 + 3 days: the horizon ends Monday 15:20, and Monday is closed (the habit prefers

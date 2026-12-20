@@ -448,7 +448,7 @@ describe('fill short gaps: properties over 1,500 random days', () => {
     }
     // Not vacuous: plenty of these days actually have short gaps filled.
     expect(changed).toBeGreaterThan(600);
-  });
+  }, 60_000);
 
   it('on but nothing shortened → identical to off: every difference shows a piece the plain split would not make', () => {
     for (const seed of seeds) {

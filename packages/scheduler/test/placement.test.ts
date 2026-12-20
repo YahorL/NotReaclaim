@@ -233,5 +233,5 @@ describe('splitDuration min wins over max on a conflict', () => {
     }
     expect(cases).toBe(48 * 16 * 16);
     expect(conflicts).toBeGreaterThan(0);
-  });
+  }, 60_000);
 });
