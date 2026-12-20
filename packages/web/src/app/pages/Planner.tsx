@@ -61,6 +61,11 @@ export const NOT_HERE_TOAST_MS = 8000;
 /** Said when Undo of "not here" fails (no marker, a server error, or no answer). */
 export const UNDO_FAILED_TEXT = SKIPPED_UNDO_FAILED_TEXT;
 
+/** The focusable body of the tile with this key (`b:<id>` / `e:<id>`), when it is on screen. */
+function tileBodyOf(key: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-block-key="${key}"] [data-testid="block-body"]`);
+}
+
 export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   const nowMs = now();
   const settingsQ = useSettingsQuery();
@@ -137,21 +142,25 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   // up by id (like the task above) so the drawer disappears when the event is deleted elsewhere.
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const editingEvent = (calendar.data ?? []).find((e) => e.id === editingEventId) ?? null;
-  // The compact Tasks-sheet toggle, and whether the open task drawer was opened from that sheet's ✎:
-  // the ✎ dies with the sheet, so that drawer hands focus back to the toggle on close (restoreTo).
-  // Every other opener keeps the default: focus returns to whatever was focused when it opened.
+  // Where an open drawer hands focus back on close (restoreTo), when its opener dies as it opens:
+  // the Tasks sheet's ✎ (→ the compact Tasks-sheet toggle) or the phone detail sheet's Open task /
+  // Open event (→ the tile the card described). Every other opener keeps the default: focus
+  // returns to whatever was focused when it opened.
   const panelToggleRef = useRef<HTMLButtonElement>(null);
-  const editFromSheetRef = useRef(false);
+  const editReturnRef = useRef<(() => HTMLElement | null) | null>(null);
   const editRestore = useMemo((): RefObject<HTMLElement | null> => ({
-    get current() { return editFromSheetRef.current ? panelToggleRef.current : null; },
+    get current() { return editReturnRef.current?.() ?? null; },
   }), []);
-  const openTask = (id: string, fromSheet: boolean) => {
-    editFromSheetRef.current = fromSheet;
+  const openTask = (id: string, returnTo: (() => HTMLElement | null) | null = null) => {
+    editReturnRef.current = returnTo;
     setEditingEventId(null);
     setEditingId(id);
   };
-  const openTaskDrawer = (id: string) => openTask(id, false);
-  const openEventDrawer = (ev: CalendarEvent) => { setEditingId(null); setEditingEventId(ev.id); };
+  const openEventDrawer = (ev: CalendarEvent, returnTo: (() => HTMLElement | null) | null = null) => {
+    editReturnRef.current = returnTo;
+    setEditingId(null);
+    setEditingEventId(ev.id);
+  };
 
   const onCompleteTask = (t: Task) => updateTask.mutate({ id: t.id, patch: { status: t.status === 'completed' ? 'pending' : 'completed' } });
   const onDeleteTask = (t: Task) => deleteTask.mutate(t.id, { onSuccess: () => { if (editingId === t.id) setEditingId(null); } });
@@ -291,7 +300,8 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   useRerenderAt(nextPauseEndMs(tasks, nowMs), nowMs);
   const runningKeys = new Set(labeledBlocks.filter((b) => isRunningBlock(b, nowMs, trackingMode)).map((b) => `b:${b.id}`));
 
-  // Selection (spec §5.4): `b:<id>` / `e:<id>`. md+ only — below md a tap opens the drawer.
+  // Selection (spec §5.4): `b:<id>` / `e:<id>`. Its detail card sits in the side column at md+ and
+  // opens as a bottom sheet below md (owner decision 2026-12-19).
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   // The selection came from the keyboard: the card takes focus (and hands it back on close).
   const [selectedByKeyboard, setSelectedByKeyboard] = useState(false);
@@ -324,15 +334,34 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   useEffect(() => {
     if (selectedKey && !selectedDetail && !schedule.isFetching && !calendar.isFetching) setSelectedKey(null);
   }, [selectedKey, selectedDetail, schedule.isFetching, calendar.isFetching]);
+  // The phone detail sheet hands focus back to the tile it described, or to the grid once that
+  // tile is gone (deleted, replanned away). Read at close, so it follows the last selection.
+  const lastSelectedKeyRef = useRef<string | null>(null);
+  useEffect(() => { if (selectedKey) lastSelectedKeyRef.current = selectedKey; }, [selectedKey]);
+  const cardSheetRestore = useMemo((): RefObject<HTMLElement | null> => ({
+    get current() {
+      const key = lastSelectedKeyRef.current;
+      return (key ? tileBodyOf(key) : null) ?? gridRef.current;
+    },
+  }), [gridRef]);
   const closeDetail = () => {
     const key = selectedKey;
     const focusInCard = document.activeElement?.closest('[data-testid="block-detail-card"]') != null;
     setSelectedKey(null);
     // Back to the block the card described, when the card held focus.
-    if (key && focusInCard) {
-      document.querySelector<HTMLElement>(`[data-block-key="${key}"] [data-testid="block-body"]`)?.focus();
-    }
+    if (key && focusInCard) tileBodyOf(key)?.focus();
   };
+  // The card's block is being removed: its tile is about to go (the optimistic removal lands after
+  // this commit), so the phone sheet hands focus to the grid rather than to the doomed tile.
+  const closeDetailForRemoval = () => {
+    lastSelectedKeyRef.current = null;
+    setSelectedKey(null);
+  };
+  // The layout turned compact (a tablet rotated, a window narrowed) while a drawer is open: the
+  // drawer becomes a sheet, and the md+ selection must not pop up as a second sheet beneath it.
+  useEffect(() => {
+    if (compact && (editingId !== null || editingEventId !== null)) setSelectedKey(null);
+  }, [compact, editingId, editingEventId]);
   // Escape deselects — unless something above the planner (a dialog, a sheet, the create popover)
   // owns that Escape.
   useEffect(() => {
@@ -400,7 +429,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       // guard, so closing the drawer would strand focus on <body>. It returns focus to the toggle,
       // which outlives both sheets, instead (editRestore).
       if (compact) setTaskSheetOpen(false);
-      openTask(t.id, compact);
+      openTask(t.id, compact ? () => panelToggleRef.current : null);
     },
     onDelete: onDeleteTask,
     // Pause after Stop: Resume puts the rest of the task back in the plan now.
@@ -469,7 +498,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       confirmLabel="Remove from record"
       onConfirm={() => {
         deleteBlock.mutate(removeBlockId);
-        if (selectedKey === `b:${removeBlockId}`) setSelectedKey(null);
+        if (selectedKey === `b:${removeBlockId}`) closeDetailForRemoval();
         setRemoveBlockId(null);
       }}
       onCancel={() => setRemoveBlockId(null)}
@@ -477,27 +506,73 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
     />
   ) : null;
 
+  // A Google meeting's delete removes it from the user's Google Calendar — irreversible, and if
+  // they organised it, cancelled for the other attendees — so the tile × and the card ask first
+  // (review 2026-12-19). App events and blocked time delete at once, as before.
+  const [removeEventId, setRemoveEventId] = useState<string | null>(null);
+  const removeEvent = removeEventId ? (calendar.data ?? []).find((e) => e.id === removeEventId) ?? null : null;
+  const requestDeleteEvent = (id: string): 'asked' | 'deleted' => {
+    const ev = (calendar.data ?? []).find((e) => e.id === id);
+    if (ev?.source === 'google') {
+      removeOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setRemoveEventId(id);
+      return 'asked';
+    }
+    deleteEvent.mutate(id);
+    return 'deleted';
+  };
+  const confirmRemoveEvent = removeEventId ? (
+    <ConfirmDialog
+      title="Delete from Google Calendar?"
+      message={`"${removeEvent?.title ?? 'This event'}" will be deleted from your Google Calendar. If you organised it, this also cancels it for the other attendees.`}
+      confirmLabel="Delete from Google Calendar"
+      onConfirm={() => {
+        deleteEvent.mutate(removeEventId);
+        if (selectedKey === `e:${removeEventId}`) closeDetailForRemoval();
+        setRemoveEventId(null);
+      }}
+      onCancel={() => setRemoveEventId(null)}
+      restoreTo={removeRestore}
+    />
+  ) : null;
+
   const selectedTask = selectedDetail?.taskId ? tasks.find((t) => t.id === selectedDetail.taskId) ?? null : null;
   const selectedBlockId = selectedDetail && !selectedDetail.event ? selectedDetail.key.slice(2) : null;
   const selectedBlock = selectedBlockId ? labeledBlocks.find((b) => b.id === selectedBlockId) ?? null : null;
-  const detailCard = !compact && selectedDetail ? (
+  const detailCard = selectedDetail ? (
     <BlockDetailCard
       detail={selectedDetail}
+      inSheet={compact}
       zone={zone}
       task={selectedTask}
       autoFocus={selectedByKeyboard}
       onClose={closeDetail}
-      onOpenTask={openTaskDrawer}
-      onOpenEvent={openEventDrawer}
+      // Phones: the card is a sheet and so is the drawer — two stacked sheets would trap focus in
+      // the wrong one, so the card closes as it hands over, and the drawer returns focus to the tile.
+      onOpenTask={(id) => {
+        if (!compact) { openTask(id); return; }
+        const key = selectedDetail.key;
+        setSelectedKey(null);
+        openTask(id, () => tileBodyOf(key) ?? gridRef.current);
+      }}
+      onOpenEvent={(ev) => {
+        if (!compact) { openEventDrawer(ev); return; }
+        const key = selectedDetail.key;
+        setSelectedKey(null);
+        openEventDrawer(ev, () => tileBodyOf(key) ?? gridRef.current);
+      }}
       onOpenHabits={() => navigate('/habits')}
       onUnpin={selectedBlockId ? () => updateBlock.mutate({ id: selectedBlockId, patch: { pinned: false } }) : undefined}
       onStop={selectedBlock ? () => stopAndPause(selectedBlock) : undefined}
       onDelete={() => {
+        // A past task block (Remove from record) and a Google meeting ask first; the card closes
+        // once the removal is confirmed.
         if (selectedBlockId) {
-          // A past task block asks first (Remove from record); the card closes once it is removed.
           if (requestDeleteBlock(selectedBlockId) === 'asked') return;
-        } else if (selectedDetail.event) deleteEvent.mutate(selectedDetail.event.id);
-        setSelectedKey(null);
+        } else if (selectedDetail.event) {
+          if (requestDeleteEvent(selectedDetail.event.id) === 'asked') return;
+        }
+        closeDetailForRemoval();
       }}
     />
   ) : null;
@@ -559,12 +634,15 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
           onCommit={commitBlock}
           onDeleteBlock={(id) => { requestDeleteBlock(id); }}
           onCommitEvent={(id, patch) => updateEvent.mutate({ id, ...patch })}
-          onEditEvent={openEventDrawer}
-          onEditTask={openTaskDrawer}
-          onDeleteEvent={(id) => deleteEvent.mutate(id)}
+          onDeleteEvent={(id) => { requestDeleteEvent(id); }}
           taskDrop={taskDrop}
           selectedKey={selectedKey}
-          onSelect={(key, { keyboard }) => { setSelectedKey(key); setSelectedByKeyboard(keyboard); }}
+          onSelect={(key, { keyboard }) => {
+            // A second finger tapping a tile mid task drag must not open the card over the drag.
+            if (draggingTaskId !== null) return;
+            setSelectedKey(key);
+            setSelectedByKeyboard(keyboard);
+          }}
           filters={filters}
           onToggleFilter={toggleFilter}
           landing={landing}
@@ -593,6 +671,14 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
         </div>
       )}
     </div>
+      {/* Phones: a tap on a tile opens its detail card as a bottom sheet (owner decision 2026-12-19). */}
+      {compact && detailCard && (
+        // guardGhostClicks: it opens on the tile tap's pointerup, and that tap's trailing click must
+        // not land on Delete or the backdrop (review 2026-12-19, I1).
+        <Sheet label="Block details" onClose={closeDetail} fitContent scrollBody guardGhostClicks restoreTo={cardSheetRestore}>
+          {detailCard}
+        </Sheet>
+      )}
       {compact && taskSheetOpen && (
         <Sheet label="Tasks" onClose={() => setTaskSheetOpen(false)} collapsed={sheetCollapsed}>
           <PlannerTaskPanel {...panelProps} compact />
@@ -601,7 +687,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       {editing && (
         <DrawerHost compact={compact} label="Edit task" onClose={() => setEditingId(null)} desktopClass={DRAWER_DESKTOP_CLASS} restoreTo={editRestore}>
           {/* Keyed by id: the drawer seeds its form once at mount, so switching the edited task
-              while it stays mounted (keyboard Edit, a coarse-pointer tile tap at md+) must remount it. */}
+              while it stays mounted (the card's Open task for another block, keyboard Edit) must remount it. */}
           <TaskDrawer
             key={editing.id}
             task={editing} zone={zone} compact={compact} saving={updateTask.isPending}
@@ -612,7 +698,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
         </DrawerHost>
       )}
       {editingEvent && (
-        <DrawerHost compact={compact} label="Edit event" onClose={() => setEditingEventId(null)} desktopClass={DRAWER_DESKTOP_CLASS}>
+        <DrawerHost compact={compact} label="Edit event" onClose={() => setEditingEventId(null)} desktopClass={DRAWER_DESKTOP_CLASS} restoreTo={editRestore}>
           {/* Key on the event's times: a background refetch (or a drag) that moves the event
               remounts the drawer so its fields re-seed instead of holding stale values. */}
           <EventDrawer
@@ -634,6 +720,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       ) : null}
     </DragOverlay>
     {confirmRemove}
+    {confirmRemoveEvent}
     </DndContext>
   );
 }

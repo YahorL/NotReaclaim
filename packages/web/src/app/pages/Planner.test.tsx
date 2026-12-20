@@ -391,16 +391,68 @@ describe('Planner block selection', () => {
     expect(screen.queryByTestId('block-detail-card')).toBeNull();
   });
 
-  it('a Google meeting card has no Open / Unpin / Delete', async () => {
-    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi() });
+  // Its tile's × deletes it, and on touch the tile has no × (2026-12-19): the card must offer it.
+  it('a Google meeting card has no Open / Unpin, and its Delete deletes the event', async () => {
+    const deleteCalendarEvent = vi.fn(async () => undefined);
+    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ deleteCalendarEvent }) });
     await waitFor(() => expect(tileOf('Standup')).toBeTruthy());
     fireEvent.click(within(tileOf('Standup')).getByTestId('block-body'), { detail: 1 });
     const card = screen.getByTestId('block-detail-card');
     expect(within(card).getByTestId('detail-chip')).toHaveTextContent('Meeting · Locked');
     expect(within(card).queryByTestId('detail-open')).toBeNull();
     expect(within(card).queryByTestId('detail-unpin')).toBeNull();
-    expect(within(card).queryByTestId('detail-delete')).toBeNull();
     expect(card).toHaveTextContent('Synced from Google Calendar');
+    // Irreversible, and it may cancel the meeting for the other attendees: it asks first.
+    expect(within(card).getByTestId('detail-delete')).toHaveTextContent('Delete from Google Calendar');
+    fireEvent.click(within(card).getByTestId('detail-delete'));
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Standup');
+    expect(dialog).toHaveTextContent(/other attendees/i);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(deleteCalendarEvent).not.toHaveBeenCalled();
+    expect(screen.getByTestId('block-detail-card')).toBeInTheDocument();
+    fireEvent.click(within(card).getByTestId('detail-delete'));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete from Google Calendar' }));
+    expect(screen.queryByTestId('block-detail-card')).toBeNull();
+    await waitFor(() => expect(deleteCalendarEvent).toHaveBeenCalledWith('e1'));
+  });
+
+  it("a Google meeting tile's hover × asks the same confirmation", async () => {
+    const deleteCalendarEvent = vi.fn(async () => undefined);
+    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ deleteCalendarEvent }) });
+    await waitFor(() => expect(tileOf('Standup')).toBeTruthy());
+    fireEvent.click(within(tileOf('Standup')).getByRole('button', { name: /delete event/i, hidden: true }));
+    expect(deleteCalendarEvent).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete from Google Calendar' }));
+    await waitFor(() => expect(deleteCalendarEvent).toHaveBeenCalledWith('e1'));
+  });
+
+  it("an app event's tile × still deletes at once (nothing on Google to cancel for others)", async () => {
+    const deleteCalendarEvent = vi.fn(async () => undefined);
+    const appEvent: CalendarEvent = { ...events[0]!, id: 'e9', title: 'Coffee', source: 'app', googleCalendarId: null, googleEventId: null };
+    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ deleteCalendarEvent, getCalendarEvents: vi.fn(async () => [appEvent]) }) });
+    await waitFor(() => expect(tileOf('Coffee')).toBeTruthy());
+    fireEvent.click(within(tileOf('Coffee')).getByRole('button', { name: /delete event/i, hidden: true }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(deleteCalendarEvent).toHaveBeenCalledWith('e9'));
+  });
+
+  // M1: a selection made at md+ must not pop up as a sheet when the layout turns compact while a
+  // drawer is open (a tablet rotated to portrait): two stacked sheets.
+  it('turning compact with a drawer open clears the selection, so no card sheet stacks under the drawer', async () => {
+    const mm = installMatchMedia({ '(max-width: 767.98px)': false });
+    try {
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ listTasks: vi.fn(async () => [task]) }) });
+      await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
+      tap(tileOf('Write spec'));
+      fireEvent.click(within(screen.getByTestId('block-detail-card')).getByRole('button', { name: 'Open task' }));
+      expect(screen.getByTestId('task-drawer')).toBeInTheDocument();
+      act(() => { mm.set('(max-width: 767.98px)', true); });
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+      expect(screen.getByRole('dialog', { name: 'Edit task' })).toBeInTheDocument();
+    } finally {
+      mm.restore();
+    }
   });
 
   it('Delete on the card deletes the block and closes the card', async () => {
@@ -798,37 +850,202 @@ describe('Planner compact layout', () => {
     expect(document.activeElement).toBe(screen.getByTestId('panel-sheet-toggle'));
   });
 
-  it('a drawer opened from a tile (not the Tasks sheet) still returns focus to what was focused, not the toggle', async () => {
-    const api = makeApi({ listTasks: vi.fn(async () => [compactTask]) });
-    renderWithProviders(<Planner now={() => NOW} />, { api });
-    const tile = await waitFor(() => {
-      const t = within(screen.getByTestId('block-layer')).getAllByTestId('event-block').find((b) => b.textContent?.includes('Write spec'));
-      expect(t).toBeTruthy();
-      return t!;
-    });
-    const body = within(tile).getByTestId('block-body');
-    body.focus();
-    fireEvent.pointerDown(body, { clientX: 40, clientY: 80, pointerId: 1 });
-    fireEvent.pointerUp(body, { clientX: 40, clientY: 80, pointerId: 1 });
-    fireEvent.click(await screen.findByRole('button', { name: 'Close Edit task' }));
-    expect(screen.queryByTestId('task-drawer')).toBeNull();
-    expect(document.activeElement).toBe(body);
-  });
-
-  it('the event drawer opens as a full-screen sheet on the compact layout', async () => {
+  // Owner decision 2026-12-19: a tap on a tile opens the same detail card as md+, as a bottom
+  // sheet — its Open task / Open event hands over to the drawer, its Delete replaces the tile's ×
+  // (which no touch tile shows any more).
+  describe('a tap on a tile opens the detail card as a sheet', () => {
     const appEvent: CalendarEvent = {
       id: 'e9', userId: 'u1', title: 'Coffee',
       startsAt: '2026-01-07T15:00:00.000Z', endsAt: '2026-01-07T15:30:00.000Z',
       googleCalendarId: null, googleEventId: null, source: 'app',
     };
-    const api = makeApi({ getCalendarEvents: vi.fn(async () => [appEvent]) });
-    renderWithProviders(<Planner now={() => NOW} />, { api });
-    await waitFor(() => expect(screen.getByText('Coffee')).toBeInTheDocument());
-    const tile = screen.getAllByTestId('event-block').find((b) => b.textContent?.includes('Coffee'))!;
-    fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
-    fireEvent.pointerUp(tile, { clientX: 40, clientY: 80, pointerId: 1 });
-    const sheet = screen.getByRole('dialog', { name: 'Edit event' });
-    expect(within(sheet).getByTestId('event-drawer')).toBeInTheDocument();
+    const blockedEvent: CalendarEvent = { ...appEvent, id: 'e7', title: 'Gym', kind: 'blocked', startsAt: '2026-01-07T17:00:00.000Z', endsAt: '2026-01-07T18:00:00.000Z' };
+    const habitBlock: ScheduledBlock = { ...blocks[0]!, id: 'h1', title: 'Stretch', taskId: null, habitId: 'hab1', engineKey: 'habit:hab1:0', startsAt: '2026-01-07T19:00:00.000Z', endsAt: '2026-01-07T19:30:00.000Z' };
+    const api = (over = {}) => makeApi({
+      listTasks: vi.fn(async () => [compactTask]),
+      getSchedule: vi.fn(async () => [...blocks, habitBlock]),
+      getCalendarEvents: vi.fn(async () => [...events, appEvent, blockedEvent]),
+      ...over,
+    });
+    const tileOf = (title: string) => within(screen.getByTestId('block-layer')).getAllByTestId('event-block').find((b) => b.textContent?.includes(title));
+    const tapTile = async (title: string) => {
+      const tile = await waitFor(() => { const t = tileOf(title); expect(t).toBeTruthy(); return t!; });
+      const body = within(tile).getByTestId('block-body');
+      fireEvent.pointerDown(body, { clientX: 40, clientY: 80, pointerId: 1 });
+      fireEvent.pointerUp(body, { clientX: 40, clientY: 80, pointerId: 1 });
+      // A Google tile is static: its tap is the body's click.
+      if (tile.getAttribute('data-locked') === 'true') fireEvent.click(body, { detail: 1 });
+      return body;
+    };
+    const cardSheet = () => screen.getByRole('dialog', { name: 'Block details' });
+    const actionsOf = (sheet: HTMLElement) => ['detail-open', 'detail-unpin', 'detail-stop', 'detail-delete']
+      .filter((id) => within(sheet).queryByTestId(id) !== null);
+
+    it.each([
+      ['Write spec', 'Task · Auto-scheduled', 'Open task', ['detail-open', 'detail-delete']],
+      ['Stretch', 'Habit · Movable', 'Open habits', ['detail-open', 'detail-delete']],
+      ['Coffee', 'Event · Movable', 'Open event', ['detail-open', 'detail-delete']],
+      ['Gym', 'Blocked time', 'Open event', ['detail-open', 'detail-delete']],
+      ['Standup', 'Meeting · Locked', null, ['detail-delete']],
+    ])('%s: the sheet shows the card with its actions', async (title, chip, open, actions) => {
+      renderWithProviders(<Planner now={() => NOW} />, { api: api() });
+      await tapTile(title);
+      const sheet = cardSheet();
+      expect(sheet.className).toContain('max-h-[85dvh]');
+      expect(within(sheet).getByTestId('detail-chip')).toHaveTextContent(chip);
+      expect(within(sheet).getByRole('heading', { name: title })).toBeInTheDocument();
+      expect(actionsOf(sheet)).toEqual(actions);
+      if (open) expect(within(sheet).getByTestId('detail-open')).toHaveTextContent(open);
+      // One ✕ (the sheet's): the card drops its own inside a sheet.
+      expect(within(sheet).queryByRole('button', { name: 'Close details' })).toBeNull();
+      // The old phone taps (drawer / toasts) are gone: nothing else opened.
+      expect(screen.queryByTestId('task-drawer')).toBeNull();
+      expect(screen.queryByTestId('event-drawer')).toBeNull();
+    });
+
+    it('Open task closes the card sheet and opens the drawer as its own sheet; closing it returns focus to the tile', async () => {
+      renderWithProviders(<Planner now={() => NOW} />, { api: api() });
+      const body = await tapTile('Write spec');
+      fireEvent.click(within(cardSheet()).getByTestId('detail-open'));
+      // Never two sheets at once: two focus traps would fight.
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+      const drawerSheet = screen.getByRole('dialog', { name: 'Edit task' });
+      expect(within(drawerSheet).getByTestId('task-drawer')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Close Edit task' }));
+      expect(screen.queryByTestId('task-drawer')).toBeNull();
+      expect(document.activeElement).toBe(body);
+    });
+
+    it('Open event opens the event drawer as a full-screen sheet', async () => {
+      renderWithProviders(<Planner now={() => NOW} />, { api: api() });
+      await tapTile('Coffee');
+      fireEvent.click(within(cardSheet()).getByTestId('detail-open'));
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+      const sheet = screen.getByRole('dialog', { name: 'Edit event' });
+      expect(within(sheet).getByTestId('event-drawer')).toBeInTheDocument();
+      expect(sheet.className).toContain('h-dvh');
+    });
+
+    it('Delete in the sheet deletes the block and closes the sheet', async () => {
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      renderWithProviders(<Planner now={() => NOW} />, { api: api({ deleteScheduledBlock }) });
+      await tapTile('Stretch');
+      fireEvent.click(within(cardSheet()).getByTestId('detail-delete'));
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+      await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('h1'));
+    });
+
+    it('the sheet closes on its ✕, on the backdrop and on Escape, like the other sheets', async () => {
+      renderWithProviders(<Planner now={() => NOW} />, { api: api() });
+      await tapTile('Write spec');
+      fireEvent.click(screen.getByRole('button', { name: 'Close Block details' }));
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+      await tapTile('Write spec');
+      fireEvent.pointerDown(screen.getByTestId('sheet-backdrop'));
+      fireEvent.click(screen.getByTestId('sheet-backdrop'));
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+      await tapTile('Write spec');
+      fireEvent.keyDown(cardSheet(), { key: 'Escape' });
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+    });
+
+    // I1: the tile tap opens the sheet on pointerup; the tap's trailing click must not act on it.
+    it('the opening tap\'s trailing click (no press inside the sheet) neither deletes nor closes', async () => {
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      renderWithProviders(<Planner now={() => NOW} />, { api: api({ deleteScheduledBlock }) });
+      await tapTile('Stretch');
+      fireEvent.click(within(cardSheet()).getByTestId('detail-delete'), { detail: 1 }); // landed on Delete
+      fireEvent.click(screen.getByTestId('sheet-backdrop'), { detail: 1 }); // landed on the backdrop
+      expect(cardSheet()).toBeInTheDocument();
+      expect(deleteScheduledBlock).not.toHaveBeenCalled();
+      // A real tap on Delete (pressed inside the sheet) works.
+      const del = within(cardSheet()).getByTestId('detail-delete');
+      fireEvent.pointerDown(del);
+      fireEvent.click(del, { detail: 1 });
+      await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('h1'));
+    });
+
+    it('after Delete in the sheet, focus lands on the planner grid, not <body>', async () => {
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      // The server no longer lists it once deleted.
+      const getSchedule = vi.fn().mockResolvedValueOnce([...blocks, habitBlock]).mockResolvedValue([...blocks]);
+      renderWithProviders(<Planner now={() => NOW} />, { api: api({ deleteScheduledBlock, getSchedule }) });
+      const body = await tapTile('Stretch');
+      body.focus();
+      fireEvent.click(within(cardSheet()).getByTestId('detail-delete'));
+      await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('h1'));
+      await waitFor(() => expect(tileOf('Stretch')).toBeUndefined());
+      expect(document.activeElement).toBe(screen.getByTestId('planner-grid-pane'));
+    });
+
+    it('a Google meeting\'s Delete in the sheet asks before deleting it from Google Calendar', async () => {
+      const deleteCalendarEvent = vi.fn(async () => undefined);
+      renderWithProviders(<Planner now={() => NOW} />, { api: api({ deleteCalendarEvent }) });
+      await tapTile('Standup');
+      const del = within(cardSheet()).getByTestId('detail-delete');
+      expect(del).toHaveTextContent('Delete from Google Calendar');
+      fireEvent.click(del);
+      expect(deleteCalendarEvent).not.toHaveBeenCalled();
+      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete from Google Calendar' }));
+      await waitFor(() => expect(deleteCalendarEvent).toHaveBeenCalledWith('e1'));
+      expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+    });
+
+    describe('on a touch screen (coarse pointer)', () => {
+      beforeEach(() => { mm?.restore(); mm = installMatchMedia({ '(max-width: 767.98px)': true, '(pointer: coarse)': true }); });
+
+      it('a running block: Stop only', async () => {
+        const running = { ...blocks[0]!, startsAt: '2026-01-07T11:00:00.000Z', endsAt: '2026-01-07T13:00:00.000Z', startedAt: '2026-01-07T11:00:00.000Z', pinned: true };
+        renderWithProviders(<Planner now={() => NOW} />, { api: api({ getSchedule: vi.fn(async () => [running]) }) });
+        await tapTile('Write spec');
+        expect(actionsOf(cardSheet())).toEqual(['detail-open', 'detail-stop']);
+      });
+
+      it('a pinned block still to come: Unpin and "Not here", with the full name', async () => {
+        const pinned = { ...blocks[0]!, pinned: true };
+        renderWithProviders(<Planner now={() => NOW} />, { api: api({ getSchedule: vi.fn(async () => [pinned]) }) });
+        await tapTile('Write spec');
+        expect(actionsOf(cardSheet())).toEqual(['detail-open', 'detail-unpin', 'detail-delete']);
+        expect(within(cardSheet()).getByRole('button', { name: 'Not here — plan this elsewhere' })).toBe(within(cardSheet()).getByTestId('detail-delete'));
+      });
+
+      it('a block still to come: "Not here" removes it with the Undo toast', async () => {
+        const deleteScheduledBlock = vi.fn(async () => undefined);
+        renderWithProviders(<ToastProvider><Planner now={() => NOW} /></ToastProvider>, { api: api({ deleteScheduledBlock }) });
+        await tapTile('Write spec');
+        fireEvent.click(within(cardSheet()).getByRole('button', { name: /not here/i }));
+        await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('b1'));
+        expect(await screen.findByTestId('toast')).toHaveTextContent('Moved elsewhere');
+      });
+
+      it('a past task block: "Remove from record" asks over the sheet; Cancel keeps both, the confirm closes both', async () => {
+        const deleteScheduledBlock = vi.fn(async () => undefined);
+        const past = { ...blocks[0]!, startsAt: '2026-01-07T09:00:00.000Z', endsAt: '2026-01-07T10:00:00.000Z' };
+        renderWithProviders(<Planner now={() => NOW} />, { api: api({ getSchedule: vi.fn(async () => [past]), deleteScheduledBlock }) });
+        await tapTile('Write spec');
+        const del = within(cardSheet()).getByTestId('detail-delete');
+        expect(del).toHaveTextContent('Remove from record');
+        fireEvent.click(del);
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+        expect(cardSheet()).toBeInTheDocument();
+        expect(deleteScheduledBlock).not.toHaveBeenCalled();
+        fireEvent.click(within(cardSheet()).getByTestId('detail-delete'));
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove from record' }));
+        await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('b1'));
+        expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+      });
+    });
+
+    it('on a touch screen no tile shows a ×', async () => {
+      mm?.restore();
+      mm = installMatchMedia({ '(max-width: 767.98px)': true, '(pointer: coarse)': true });
+      renderWithProviders(<Planner now={() => NOW} />, { api: api() });
+      await waitFor(() => expect(tileOf('Gym')).toBeTruthy());
+      for (const title of ['Write spec', 'Stretch', 'Coffee', 'Gym', 'Standup']) {
+        expect(within(tileOf(title)!).queryByRole('button', { name: /delete|not here/i, hidden: true })).toBeNull();
+      }
+    });
   });
 
   it('closes the task sheet on a backdrop tap', async () => {
@@ -836,6 +1053,7 @@ describe('Planner compact layout', () => {
     renderWithProviders(<Planner now={() => NOW} />, { api });
     await waitFor(() => expect(screen.getByTestId('day-col-0')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('panel-sheet-toggle'));
+    fireEvent.pointerDown(screen.getByTestId('sheet-backdrop'));
     fireEvent.click(screen.getByTestId('sheet-backdrop'));
     expect(screen.queryByTestId('planner-task-panel')).toBeNull();
   });

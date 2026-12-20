@@ -122,6 +122,25 @@ describe('Locked Google tiles', () => {
     expect(screen.getByTestId('toast-region')).toHaveTextContent(LOCKED_TOAST);
   });
 
+  // The long press was a move attempt (refused), not a tap: the click the lift produces must not
+  // also open the detail card (a sheet on phones). The next plain tap still does.
+  it('touch: the click after a refused long press selects nothing; the next tap does', () => {
+    vi.useFakeTimers();
+    const onSelect = vi.fn();
+    renderGrid({ onSelect });
+    const tile = screen.getByTestId('event-block');
+    const body = screen.getByTestId('block-body');
+    touchEvent('pointerDown', tile, { clientX: 50, clientY: 100, pointerId: 1 });
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS); });
+    touchEvent('pointerUp', tile, { clientX: 50, clientY: 100, pointerId: 1 });
+    fireEvent.click(body, { detail: 1 });
+    expect(onSelect).not.toHaveBeenCalled();
+    touchEvent('pointerDown', tile, { clientX: 50, clientY: 100, pointerId: 1 });
+    touchEvent('pointerUp', tile, { clientX: 50, clientY: 100, pointerId: 1 });
+    fireEvent.click(body, { detail: 1 });
+    expect(onSelect).toHaveBeenCalledWith('e:e1', { keyboard: false });
+  });
+
   it('a press while it is still shaking restarts the shake', () => {
     vi.useFakeTimers();
     renderGrid();

@@ -120,6 +120,11 @@ docker compose exec server node packages/server/scripts/admin.mjs \
 ```
 `--timezone` (an IANA zone) is the account's starting time zone; it defaults to the server
 process's own zone — normally `UTC` inside the container — and can be changed later in Settings.
+
+Then sign in with that password and use **Connect Google** in Settings for calendar sync.
+"Sign in with Google" never takes over an account that has a password. To sign in with Google
+only, create the account with `--google-only` instead (no password): its first Google sign-in
+links it.
 From a script, pipe the password on stdin instead (`-T` disables the TTY so stdin is read):
 ```sh
 printf '%s\n' "$OWNER_PASSWORD" | docker compose exec -T server node packages/server/scripts/admin.mjs \

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import type { ScheduledBlock, CalendarEvent } from '../../api/types';
 import { startOfWeek, dayColumns, minutesToPx } from './weekModel';
@@ -6,6 +6,7 @@ import { blockLeftCss, blockWidthCss } from './blockLayout';
 import { within } from '@testing-library/react';
 import { WeekGrid, HOLD_TIMEOUT_MS, REORDER_DELAY_MS, ENTER_STAGGER_MS, type WeekGridProps } from './WeekGrid';
 import { KEY_COMMIT_DEBOUNCE_MS } from './InteractiveBlock';
+import { LONG_PRESS_MS } from './longPress';
 import { renderWithProviders, fakeApiClient } from '../../test/fakes';
 
 const MON = startOfWeek(Date.parse('2026-01-05T12:00:00.000Z'), 'UTC'); // 2026-01-05
@@ -402,38 +403,62 @@ describe('WeekGrid', () => {
     expect(scroller.className).toContain('md:overscroll-auto');
   });
 
-  // md+: a click or tap selects the block (detail card); below md a tap opens the drawer.
-  it('below md a tap on a task block opens its task', () => {
-    const onEditTask = vi.fn();
+  // A click or tap selects the block: the Planner shows its detail card, inline at md+ and as a
+  // bottom sheet below md (owner decision 2026-12-19; a phone tap used to open the drawer).
+  it('below md a tap on a task block selects it too (the Planner shows the card as a sheet)', () => {
     const onSelect = vi.fn();
-    renderGrid({ compact: true, coarse: true, onEditTask, onSelect, days: [days[0]!] });
-    const tile = screen.getAllByTestId('event-block').find((b) => b.textContent?.includes('Write spec'))!;
-    fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
-    fireEvent.pointerUp(tile, { clientX: 40, clientY: 80, pointerId: 1 });
-    expect(onEditTask).toHaveBeenCalledWith('t1');
-    expect(onSelect).not.toHaveBeenCalled();
-  });
-
-  it('at md+ a click on a task block selects it instead of opening the drawer', () => {
-    const onEditTask = vi.fn();
-    const onSelect = vi.fn();
-    renderGrid({ onEditTask, onSelect });
+    renderGrid({ compact: true, coarse: true, onSelect, days: [days[0]!] });
     const tile = screen.getAllByTestId('event-block').find((b) => b.textContent?.includes('Write spec'))!;
     fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
     fireEvent.pointerUp(tile, { clientX: 40, clientY: 80, pointerId: 1 });
     expect(onSelect).toHaveBeenCalledWith('b:b1', { keyboard: false });
-    expect(onEditTask).not.toHaveBeenCalled();
+  });
+
+  describe('below md on touch, a gesture that is not a tap selects nothing', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+    const PX_PER_60MIN = minutesToPx(60);
+
+    it('a long-press drag moves the block and does not open the card', () => {
+      const onSelect = vi.fn();
+      const onCommit = vi.fn();
+      renderGrid({ compact: true, coarse: true, onSelect, onCommit, days: [days[0]!] });
+      const tile = screen.getAllByTestId('event-block').find((b) => b.textContent?.includes('Write spec'))!;
+      fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
+      act(() => { vi.advanceTimersByTime(LONG_PRESS_MS); });
+      fireEvent.pointerMove(tile, { clientX: 40, clientY: 80 + PX_PER_60MIN, pointerId: 1 });
+      fireEvent.pointerUp(tile, { clientX: 40, clientY: 80 + PX_PER_60MIN, pointerId: 1 });
+      expect(onCommit).toHaveBeenCalledTimes(1);
+      expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it('a finger that travels before the long press (a scroll) does not open the card', () => {
+      const onSelect = vi.fn();
+      renderGrid({ compact: true, coarse: true, onSelect, days: [days[0]!] });
+      const tile = screen.getAllByTestId('event-block').find((b) => b.textContent?.includes('Write spec'))!;
+      fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
+      fireEvent.pointerMove(tile, { clientX: 40, clientY: 80 + PX_PER_60MIN, pointerId: 1 });
+      fireEvent.pointerUp(tile, { clientX: 40, clientY: 80 + PX_PER_60MIN, pointerId: 1 });
+      expect(onSelect).not.toHaveBeenCalled();
+    });
+  });
+
+  it('at md+ a click on a task block selects it', () => {
+    const onSelect = vi.fn();
+    renderGrid({ onSelect });
+    const tile = screen.getAllByTestId('event-block').find((b) => b.textContent?.includes('Write spec'))!;
+    fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
+    fireEvent.pointerUp(tile, { clientX: 40, clientY: 80, pointerId: 1 });
+    expect(onSelect).toHaveBeenCalledWith('b:b1', { keyboard: false });
   });
 
   it('at md+ a coarse tap (iPad) selects too', () => {
-    const onEditTask = vi.fn();
     const onSelect = vi.fn();
-    renderGrid({ coarse: true, onEditTask, onSelect });
+    renderGrid({ coarse: true, onSelect });
     const tile = screen.getAllByTestId('event-block').find((b) => b.textContent?.includes('Write spec'))!;
     fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
     fireEvent.pointerUp(tile, { clientX: 40, clientY: 80, pointerId: 1 });
     expect(onSelect).toHaveBeenCalledWith('b:b1', { keyboard: false });
-    expect(onEditTask).not.toHaveBeenCalled();
   });
 
   it('a real drag does not select', () => {
@@ -806,14 +831,14 @@ describe('WeekGrid app-created events', () => {
     });
   });
 
-  it('below md, tapping an app event (no drag) calls onEditEvent with the event', () => {
-    const onEditEvent = vi.fn();
+  it('below md, tapping an app event (no drag) selects it', () => {
+    const onSelect = vi.fn();
     const onCommitEvent = vi.fn();
-    renderGrid({ events: [appEvent], onEditEvent, onCommitEvent, compact: true });
+    renderGrid({ events: [appEvent], onSelect, onCommitEvent, compact: true });
     const tile = tileFor('Coffee');
     fireEvent.pointerDown(tile, { clientX: 50, clientY: 100, pointerId: 1 });
     fireEvent.pointerUp(tile, { clientX: 50, clientY: 100, pointerId: 1 });
-    expect(onEditEvent).toHaveBeenCalledWith(appEvent);
+    expect(onSelect).toHaveBeenCalledWith('e:e9', { keyboard: false });
     expect(onCommitEvent).not.toHaveBeenCalled();
   });
 
@@ -853,14 +878,14 @@ describe('WeekGrid blocked time', () => {
     });
   });
 
-  it('below md, tapping a blocked entry opens the editor, and its × deletes it', () => {
-    const onEditEvent = vi.fn();
+  it('below md, tapping a blocked entry selects it, and with a mouse its × deletes it', () => {
+    const onSelect = vi.fn();
     const onDeleteEvent = vi.fn();
-    renderGrid({ events: [blockedEvent], blocks: [], onEditEvent, onDeleteEvent, compact: true });
+    renderGrid({ events: [blockedEvent], blocks: [], onSelect, onDeleteEvent, compact: true });
     const tile = tileFor('Gym');
     fireEvent.pointerDown(tile, { clientX: 50, clientY: 100, pointerId: 1 });
     fireEvent.pointerUp(tile, { clientX: 50, clientY: 100, pointerId: 1 });
-    expect(onEditEvent).toHaveBeenCalledWith(blockedEvent);
+    expect(onSelect).toHaveBeenCalledWith('e:e7', { keyboard: false });
     fireEvent.click(screen.getByRole('button', { name: /delete event/i, hidden: true }));
     expect(onDeleteEvent).toHaveBeenCalledWith('e7');
   });
@@ -967,6 +992,7 @@ describe('WeekGrid compact (below md)', () => {
     renderGridWithProviders({ days: [days[0]!], compact: true }, fakeApiClient({ createCalendarEvent } as never));
     fireEvent.click(screen.getByTestId('day-col-0'), { clientY: 0 });
     expect(screen.getByTestId('create-popover')).toBeInTheDocument();
+    fireEvent.pointerDown(screen.getByTestId('sheet-backdrop'));
     fireEvent.click(screen.getByTestId('sheet-backdrop'));
     expect(screen.queryByTestId('create-popover')).toBeNull();
     expect(screen.queryByTestId('sheet-backdrop')).toBeNull();
@@ -1009,4 +1035,55 @@ describe('WeekGrid compact (below md)', () => {
     expect(onPrev).not.toHaveBeenCalled();
   });
 
+});
+
+// Owner decision 2026-12-19: no × on a touch screen. A tap opens the detail card (inline at md+,
+// a bottom sheet below md), whose Delete covers every kind.
+describe('WeekGrid tile × on touch', () => {
+  const tiles = () => ({
+    task: tileTitled('Write spec'),
+    habit: tileTitled('Stretch'),
+    app: tileTitled('Coffee'),
+    google: tileTitled('Standup'),
+  });
+  function tileTitled(title: string) {
+    return screen.getAllByTestId('event-block').find((b) => b.textContent?.includes(title))!;
+  }
+  const hasX = (tile: HTMLElement) => within(tile).queryByRole('button', { name: /delete|not here/i, hidden: true }) !== null;
+  const renderTiles = (props: Partial<WeekGridProps>) => renderGrid({
+    blocks: [
+      block(),
+      block({ id: 'h1', title: 'Stretch', taskId: null, habitId: 'hab1', engineKey: 'habit:hab1:0', startsAt: '2026-01-08T09:00:00.000Z', endsAt: '2026-01-08T09:30:00.000Z' }),
+    ],
+    events: [
+      event(),
+      event({ id: 'e9', title: 'Coffee', source: 'app', googleCalendarId: null, googleEventId: null, startsAt: '2026-01-09T10:00:00.000Z', endsAt: '2026-01-09T10:30:00.000Z' }),
+    ],
+    onDeleteBlock: vi.fn(), onDeleteEvent: vi.fn(),
+    ...props,
+  });
+
+  it('a fine pointer keeps the hover × on every kind', () => {
+    renderTiles({});
+    const t = tiles();
+    expect([hasX(t.task), hasX(t.habit), hasX(t.app), hasX(t.google)]).toEqual([true, true, true, true]);
+  });
+
+  it('at md+ a coarse pointer shows no × on any tile', () => {
+    renderTiles({ coarse: true });
+    const t = tiles();
+    expect([hasX(t.task), hasX(t.habit), hasX(t.app), hasX(t.google)]).toEqual([false, false, false, false]);
+  });
+
+  it('below md a coarse pointer shows no × on any tile either', () => {
+    renderTiles({ coarse: true, compact: true });
+    const t = tiles();
+    expect([hasX(t.task), hasX(t.habit), hasX(t.app), hasX(t.google)]).toEqual([false, false, false, false]);
+  });
+
+  it('below md a fine pointer (a narrow desktop window) keeps the hover ×', () => {
+    renderTiles({ compact: true });
+    const t = tiles();
+    expect([hasX(t.task), hasX(t.habit), hasX(t.app), hasX(t.google)]).toEqual([true, true, true, true]);
+  });
 });

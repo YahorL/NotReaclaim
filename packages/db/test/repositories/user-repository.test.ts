@@ -103,6 +103,52 @@ describe('UserRepository', () => {
     expect(await repo.setGoogleAuthBroken('missing-user-id', new Date())).toBe(false);
   });
 
+  describe('setGoogleLink (compare-and-set, Google sign-in)', () => {
+    const link = { googleId: 'g-new', googleRefreshToken: 'enc-new' };
+
+    it('links an unlinked passwordless account when asked for exactly that', async () => {
+      const u = await repo.create({ email: 'gl1@example.com' });
+      expect(await repo.setGoogleLink(u.id, link, { googleId: null, passwordless: true })).toBe(true);
+      expect(await repo.findById(u.id)).toMatchObject({ googleId: 'g-new', googleRefreshToken: 'enc-new' });
+    });
+
+    it('writes nothing to an account that has a password when passwordless is required', async () => {
+      const u = await repo.create({ email: 'gl2@example.com', passwordHash: 'argon$hash' });
+      expect(await repo.setGoogleLink(u.id, link, { googleId: null, passwordless: true })).toBe(false);
+      expect(await repo.findById(u.id)).toMatchObject({ googleId: null, googleRefreshToken: null });
+    });
+
+    it('never moves an existing link: a row holding another Google id is left alone', async () => {
+      const u = await repo.create({ email: 'gl3@example.com', googleId: 'g-old' });
+      expect(await repo.setGoogleLink(u.id, link, { googleId: null, passwordless: true })).toBe(false);
+      expect((await repo.findById(u.id))?.googleId).toBe('g-old');
+    });
+
+    it('refreshes the token only while the row still holds the expected Google id', async () => {
+      const u = await repo.create({ email: 'gl4@example.com', googleId: 'g-held' });
+      expect(await repo.setGoogleLink(u.id, { googleId: 'g-held', googleRefreshToken: 'enc-2' }, { googleId: 'g-held' })).toBe(true);
+      expect((await repo.findById(u.id))?.googleRefreshToken).toBe('enc-2');
+      await repo.update(u.id, { googleId: 'g-relinked', googleRefreshToken: 'enc-r' }); // re-linked elsewhere
+      expect(await repo.setGoogleLink(u.id, { googleId: 'g-held', googleRefreshToken: 'enc-3' }, { googleId: 'g-held' })).toBe(false);
+      expect(await repo.findById(u.id)).toMatchObject({ googleId: 'g-relinked', googleRefreshToken: 'enc-r' });
+    });
+
+    it('with expect.email, writes nothing once the row\'s email changed after the lookup', async () => {
+      const u = await repo.create({ email: 'gl6@example.com' });
+      await repo.update(u.id, { email: 'gl6-changed@example.com' });
+      expect(await repo.setGoogleLink(u.id, link, { googleId: null, passwordless: true, email: 'gl6@example.com' })).toBe(false);
+      expect((await repo.findById(u.id))?.googleId).toBeNull();
+      expect(await repo.setGoogleLink(u.id, link, { googleId: null, passwordless: true, email: 'gl6-changed@example.com' })).toBe(true);
+    });
+
+    it('a Google id another user holds is a ConflictError, and a missing user is no write', async () => {
+      await repo.create({ email: 'gl5a@example.com', googleId: 'g-taken' });
+      const u = await repo.create({ email: 'gl5b@example.com' });
+      await expect(repo.setGoogleLink(u.id, { googleId: 'g-taken', googleRefreshToken: 'x' }, { googleId: null })).rejects.toBeInstanceOf(ConflictError);
+      expect(await repo.setGoogleLink('missing-user-id', link, { googleId: null })).toBe(false);
+    });
+  });
+
   it('creates a user with a passwordHash and isAdmin', async () => {
     const user = await repo.create({ email: 'pw@example.com', passwordHash: 'argon$hash', isAdmin: true });
     const found = await repo.findById(user.id);

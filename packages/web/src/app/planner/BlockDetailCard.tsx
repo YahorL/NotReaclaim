@@ -39,6 +39,8 @@ export interface BlockDetailCardProps {
   onUnpin?: () => void;
   onStop?: () => void;
   onDelete?: () => void;
+  /** Phones: shown inside a Sheet, which brings the surface and the ✕ — the card drops its own. */
+  inSheet?: boolean;
   className?: string;
 }
 
@@ -54,17 +56,20 @@ const time = (ms: number, zone: string) =>
 const longDay = (ms: number, zone: string) =>
   new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'short', day: 'numeric', timeZone: zone }).format(ms);
 
-const ACTION = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-pill px-4 text-[14px] font-medium';
+// 44px on touch: the card is the touch path to every block action (no tile × there).
+const ACTION = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-pill px-4 text-[14px] font-medium coarse:h-11';
 
 /**
  * Detail card for the selected planner block (spec §5.4), shown atop the side column. The primary
  * action opens the existing editor (TaskDrawer / EventDrawer) or the Habits page; Google meetings
- * have none — they are read-only here. One secondary action per the §3 matrix: Stop for a running
- * block, Unpin for a pinned one that was never Started, else Delete ("Remove from record" for a past
- * task block). Google meetings get no secondary action.
+ * have none — they are read-only here. Secondary actions per the §3 matrix: Stop alone for a
+ * running block; otherwise Unpin for a pinned one that was never Started, and Delete ("Remove from
+ * record" for a past task block, "Not here" for one still to come). On a touch screen the tiles
+ * have no × (2026-12-19), so the card offers Delete wherever the tile's × would: beside Unpin, and
+ * on a Google meeting too (its × deletes the event).
  */
 export function BlockDetailCard({
-  detail, zone, task = null, autoFocus = false, onClose, onOpenTask, onOpenEvent, onOpenHabits, onUnpin, onStop, onDelete, className = '',
+  detail, zone, task = null, autoFocus = false, onClose, onOpenTask, onOpenEvent, onOpenHabits, onUnpin, onStop, onDelete, inSheet = false, className = '',
 }: BlockDetailCardProps) {
   // A piece running without a Start (automatic tracking) is in progress too.
   const v = blockVariant({ kind: detail.kind, source: detail.source, pinned: detail.pinned, started: detail.started || detail.running });
@@ -75,15 +80,20 @@ export function BlockDetailCard({
 
   const isEvent = detail.event !== null;
   const isHabit = !isEvent && detail.taskId === null;
-  const secondary = v.locked
-    ? null
-    : detail.running && onStop
-      ? { label: 'Stop', testId: 'detail-stop', icon: <Icons.stop size={14} />, run: onStop, danger: true }
-      : detail.pinned && !detail.started && onUnpin
-        ? { label: 'Unpin', testId: 'detail-unpin', icon: <Icons.pin size={14} />, run: onUnpin, danger: false }
-        : onDelete
-          ? { label: detail.past ? 'Remove from record' : detail.future ? 'Not here' : 'Delete', testId: 'detail-delete', icon: <Icons.close size={14} />, run: onDelete, danger: true }
-          : null;
+  const stop = !v.locked && detail.running && onStop
+    ? { label: 'Stop', testId: 'detail-stop', icon: <Icons.stop size={14} />, run: onStop, danger: true, ariaLabel: undefined }
+    : null;
+  const unpin = !v.locked && detail.pinned && !detail.started && onUnpin
+    ? { label: 'Unpin', testId: 'detail-unpin', icon: <Icons.pin size={14} />, run: onUnpin, danger: false, ariaLabel: undefined }
+    : null;
+  // A Google meeting's Delete removes it from Google Calendar (the Planner asks first); "Not here"
+  // carries the tile ×'s full name, the card being the only touch path to it.
+  const removeLabel = v.locked ? 'Delete from Google Calendar' : detail.past ? 'Remove from record' : detail.future ? 'Not here' : 'Delete';
+  const remove = onDelete
+    ? { label: removeLabel, testId: 'detail-delete', icon: <Icons.close size={14} />, run: onDelete, danger: true, ariaLabel: removeLabel === 'Not here' ? 'Not here — plan this elsewhere' : undefined }
+    : null;
+  // A running block has no × either (Stop keeps the time worked).
+  const secondary = stop ? [stop] : [unpin, remove].filter((a) => a !== null);
   const bucket = task ? priorityToBucket(task.priority) : null;
   const spent = task?.spentMs ?? 0;
 
@@ -93,7 +103,7 @@ export function BlockDetailCard({
       data-kind={detail.kind}
       data-locked={v.locked}
       aria-labelledby="block-detail-title"
-      className={`glass flex shrink-0 flex-col gap-4 rounded-panel p-5 ${className}`}
+      className={`flex shrink-0 flex-col gap-4 ${inSheet ? 'px-3 pb-3' : 'glass rounded-panel p-5'} ${className}`}
     >
       <div className="flex items-start justify-between gap-3">
         <span data-testid="detail-chip" className="chip">
@@ -101,14 +111,16 @@ export function BlockDetailCard({
           {v.icon === 'pin' && <Icons.pin size={12} />}
           {v.chip}
         </span>
-        <button
-          type="button"
-          aria-label="Close details"
-          onClick={onClose}
-          className="btn-glass flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-        >
-          <Icons.close size={16} />
-        </button>
+        {!inSheet && (
+          <button
+            type="button"
+            aria-label="Close details"
+            onClick={onClose}
+            className="btn-glass flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          >
+            <Icons.close size={16} />
+          </button>
+        )}
       </div>
 
       <div>
@@ -143,7 +155,7 @@ export function BlockDetailCard({
 
       {v.locked && <p className="text-[13px] text-fg-2">Synced from Google Calendar — edit it there.</p>}
 
-      {(!v.locked || secondary) && (
+      {(!v.locked || secondary.length > 0) && (
         <div className="flex flex-wrap gap-2">
           {!v.locked && (
             isEvent ? (
@@ -154,11 +166,11 @@ export function BlockDetailCard({
               <button type="button" data-testid="detail-open" onClick={() => onOpenTask(detail.taskId!)} className={`btn-accent ${ACTION}`}>Open task</button>
             )
           )}
-          {secondary && (
-            <button type="button" data-testid={secondary.testId} onClick={secondary.run} className={`btn-glass ${ACTION} ${secondary.danger ? 'text-danger' : ''}`}>
-              {secondary.icon} {secondary.label}
+          {secondary.map((a) => (
+            <button key={a.testId} type="button" data-testid={a.testId} aria-label={a.ariaLabel} onClick={a.run} className={`btn-glass ${ACTION} ${a.danger ? 'text-danger' : ''}`}>
+              {a.icon} {a.label}
             </button>
-          )}
+          ))}
         </div>
       )}
     </section>

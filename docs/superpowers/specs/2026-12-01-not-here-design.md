@@ -89,6 +89,7 @@ Planning reads the markers everywhere it plans: `planLocally`, Google `reconcile
 - × on a future task or habit tile: no confirmation. The tile is removed optimistically; once the delete succeeds, the toast says **"Moved elsewhere"** with an **Undo** button (shown for 8 s; toasts gained an optional action button).
 - The detail card's action for a future block is **"Not here"**.
 - The tile's × is labelled "Not here — plan this elsewhere".
+- *(Updated 2026-12-19, owner decision.)* A touch screen shows no × on any tile: a tap opens the detail card (a bottom sheet below md), and its "Not here" / "Remove from record" / "Delete" does what the × did. A fine pointer keeps the hover ×.
 - **Tile action matrix:**
   - running: Stop, no ×;
   - past task block: "Remove from record", with confirmation;

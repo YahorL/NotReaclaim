@@ -25,6 +25,9 @@ export function LockedBlock(props: ComponentProps<typeof CalendarBlock>) {
     touchRef.current = null;
   };
   useEffect(() => cancelTouch, []);
+  // A touch long press that was refused: the click its lift produces is part of that move attempt,
+  // not a tap, so it must not also select the tile (open the detail card / phone sheet).
+  const pressRefused = useRef(false);
   const refuse = () => {
     shake();
     toast.show(LOCKED_TOAST, { icon: 'lock' });
@@ -35,10 +38,11 @@ export function LockedBlock(props: ComponentProps<typeof CalendarBlock>) {
       shake={shaking}
       onPointerDown={(e) => {
         if (e.button != null && e.button > 0) return;
+        pressRefused.current = false;
         // The hover × stops propagation itself; a press on the body is a move attempt.
         if (e.pointerType === 'touch') {
           cancelTouch();
-          touchRef.current = { x: e.clientX, y: e.clientY, timer: setTimeout(() => { touchRef.current = null; refuse(); }, LONG_PRESS_MS) };
+          touchRef.current = { x: e.clientX, y: e.clientY, timer: setTimeout(() => { touchRef.current = null; pressRefused.current = true; refuse(); }, LONG_PRESS_MS) };
           return;
         }
         refuse();
@@ -49,6 +53,10 @@ export function LockedBlock(props: ComponentProps<typeof CalendarBlock>) {
       }}
       onPointerUp={cancelTouch}
       onPointerCancel={cancelTouch}
+      onBodyClick={(e) => {
+        if (pressRefused.current && e.detail !== 0) { pressRefused.current = false; return; }
+        props.onBodyClick?.(e);
+      }}
       onBodyKeyDown={(e) => {
         if (e.altKey || e.ctrlKey || e.metaKey || !ARROWS.has(e.key)) return;
         e.preventDefault();

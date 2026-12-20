@@ -64,6 +64,41 @@ export function createUserRepository(prisma: PrismaClient) {
       return result.count === 1;
     },
 
+    /**
+     * Compare-and-set for the Google sign-in: writes the Google id and refresh token only while the
+     * row still links `expect.googleId` (null: not linked) and, with `expect.passwordless`, has no
+     * password. Returns whether THIS call wrote, so a sign-in never moves a link or overwrites a
+     * re-link that landed after its lookup. With `expect.email`, also only while the row still has
+     * that email (the sign-in matched by it). A Google id another user holds is a ConflictError.
+     *
+     * INVARIANT the passwordless link relies on: a user row with no password and no Google link is
+     * only ever an admin-made `create-user --google-only` account that nobody has signed into yet —
+     * no other path makes one. A future "disconnect Google" or "remove password" feature must keep
+     * that true (refuse to leave an account with neither, or end its sessions and treat it as
+     * unclaimed): otherwise anyone whose Google account carries that email could take it over by
+     * signing in with Google.
+     */
+    async setGoogleLink(
+      id: string,
+      link: { googleId: string; googleRefreshToken: string },
+      expect: { googleId: string | null; passwordless?: boolean; email?: string },
+    ): Promise<boolean> {
+      try {
+        const result = await prisma.user.updateMany({
+          where: {
+            id,
+            googleId: expect.googleId,
+            ...(expect.passwordless ? { passwordHash: null } : {}),
+            ...(expect.email !== undefined ? { email: expect.email } : {}),
+          },
+          data: link,
+        });
+        return result.count === 1;
+      } catch (error) {
+        translatePrismaError(error);
+      }
+    },
+
     update(id: string, data: UpdateUserInput): Promise<User> {
       return updateOwned(
         `User ${id} not found`,

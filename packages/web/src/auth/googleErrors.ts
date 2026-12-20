@@ -14,6 +14,10 @@ const SIGN_IN_ERRORS: Record<string, string> = {
   email_unverified: "Your Google email address isn't verified, so it can't be used to sign in.",
   // A refused link lands here instead of Settings when AuthCallback finds no stored session.
   google_already_linked: ALREADY_LINKED,
+  // A sign-in that raced another one for the same Google account and found no one holding it after.
+  google_sign_in_conflict: 'That account changed while you were signing in. Please try again.',
+  // Google sign-in links by email only to an account with no password and no Google link yet.
+  google_email_taken: 'An account with this email already exists. Sign in with your password (or the Google account it already uses), then connect Google from Settings.',
 };
 
 /** The codes a link (`/auth/google/link`) can end with. */
@@ -22,6 +26,10 @@ const LINK_ERRORS: Record<string, string> = {
   access_denied: 'Connecting Google was cancelled.',
   google_error: "Google couldn't complete the connection. Please try again.",
   google_already_linked: ALREADY_LINKED,
+  // Sign-in codes, for a sign-in that ran while a session token was stored (AuthCallback then
+  // routes every error here): the signed-in user can connect Google from this page.
+  google_sign_in_conflict: 'The account changed while Google was connecting. Please try again.',
+  google_email_taken: "Google sign-in can't take over an existing account with that email. To connect Google to this account, use Connect Google here.",
 };
 
 function messageFor(map: Record<string, string>, code: string | null, fallback: string): string | null {

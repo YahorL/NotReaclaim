@@ -22,6 +22,15 @@ export interface SheetProps {
   children: ReactNode;
   /** Full-viewport variant for drawers: `h-dvh` with square top corners. Default: the 70dvh sheet. */
   fullScreen?: boolean;
+  /** As tall as its content, up to 85dvh (the planner's block detail card). Ignored with `fullScreen`. */
+  fitContent?: boolean;
+  /**
+   * For a sheet opened on a `pointerup` (a planner tile tap): ignore a pointer click inside it
+   * that no press inside it preceded — the opening tap's trailing compatibility click, which
+   * mobile browsers hit-test after the DOM changed ("ghost click") and which could otherwise land
+   * on an action such as Delete. Keyboard clicks (`detail` 0) always pass.
+   */
+  guardGhostClicks?: boolean;
   /** Scroll the sheet body. Off by default — PlannerTaskPanel owns its own inner scroll region. */
   scrollBody?: boolean;
   /** Where focus returns on close, when the element focused at open is a poor target (see useFocusTrap). */
@@ -140,13 +149,18 @@ export function useFocusTrap<T extends HTMLElement>(ref: RefObject<T>, { onEscap
  *
  * Only rendered on the compact layout — desktop surfaces keep their inline panels and wrappers.
  */
-export function Sheet({ label, onClose, children, fullScreen = false, scrollBody = false, collapsed = false, restoreTo }: SheetProps): ReactElement {
+export function Sheet({ label, onClose, children, fullScreen = false, fitContent = false, guardGhostClicks = false, scrollBody = false, collapsed = false, restoreTo }: SheetProps): ReactElement {
   const dialogRef = useRef<HTMLDivElement>(null);
+  // Only a press that STARTED on the backdrop closes (ConfirmDialog's guard): not a selection
+  // dragged out of the sheet, and not the ghost click of the tap that opened it.
+  const pressOnBackdrop = useRef(false);
+  // guardGhostClicks: a press inside the sheet arms the next pointer click inside it.
+  const pressedInside = useRef(false);
   // A collapsed sheet has focus out on the grid mid-drag, so Escape reaches dnd-kit and cancels
   // the drag instead of closing the sheet: intended.
   const onKeyDown = useFocusTrap(dialogRef, { onEscape: onClose, restoreTo });
 
-  const frameClass = fullScreen ? `${FRAME} h-dvh` : `${FRAME} h-[70dvh] rounded-t-[26px]`;
+  const frameClass = fullScreen ? `${FRAME} h-dvh` : fitContent ? `${FRAME} max-h-[85dvh] rounded-t-[26px]` : `${FRAME} h-[70dvh] rounded-t-[26px]`;
   const bodyClass = scrollBody
     ? 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-2 pb-2'
     : 'flex min-h-0 flex-1 flex-col overflow-hidden overscroll-contain px-2 pb-2';
@@ -154,7 +168,11 @@ export function Sheet({ label, onClose, children, fullScreen = false, scrollBody
   return (
     <div
       data-testid="sheet-backdrop"
-      onClick={collapsed ? undefined : onClose}
+      onPointerDown={(e) => { pressOnBackdrop.current = e.target === e.currentTarget; }}
+      onClick={collapsed ? undefined : (e) => {
+        if (e.target === e.currentTarget && pressOnBackdrop.current) onClose();
+        pressOnBackdrop.current = false;
+      }}
       data-collapsed={collapsed || undefined}
       className={collapsed ? 'pointer-events-none fixed inset-0 z-50' : 'fixed inset-0 z-50 bg-overlay backdrop-blur-[8px]'}
     >
@@ -171,6 +189,12 @@ export function Sheet({ label, onClose, children, fullScreen = false, scrollBody
         tabIndex={-1}
         onKeyDown={onKeyDown}
         onClick={(e) => e.stopPropagation()}
+        onPointerDownCapture={guardGhostClicks ? () => { pressedInside.current = true; } : undefined}
+        onClickCapture={guardGhostClicks ? (e) => {
+          const armed = pressedInside.current;
+          pressedInside.current = false;
+          if (!armed && e.detail !== 0) { e.stopPropagation(); e.preventDefault(); }
+        } : undefined}
         // Collapsed for a drag, 56px of the sheet stays on screen: a strip tall enough to grab back.
         className={`${frameClass} ${collapsed ? 'translate-y-[calc(100%_-_56px)]' : ''}`}
       >

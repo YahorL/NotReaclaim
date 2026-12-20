@@ -41,6 +41,20 @@ describe('WeeklyHoursEditor', () => {
     expect(onChange).toHaveBeenCalledWith(6, { enabled: true });
   });
 
+  it('makes the whole day label the tap target, at least 44px tall on a coarse pointer', () => {
+    const onChange = vi.fn();
+    render(<WeeklyHoursEditor days={days()} onChange={onChange} />);
+    const toggle = screen.getByTestId('day-6-toggle');
+    // A real <label> association: the label names the checkbox and owns it as its control.
+    expect(screen.getByLabelText('Sat')).toBe(toggle);
+    const label = toggle.closest('label')!;
+    expect(label.control).toBe(toggle);
+    expect(label.className).toContain('coarse:min-h-11');
+    // A tap on the label's own box (beside the box and the name) toggles the day.
+    fireEvent.click(label);
+    expect(onChange).toHaveBeenCalledWith(6, { enabled: true });
+  });
+
   it('disables the times of an off day and marks the row', () => {
     render(<WeeklyHoursEditor days={days()} onChange={vi.fn()} />);
     expect(screen.getByTestId('day-0-start')).toBeDisabled();

@@ -164,16 +164,25 @@ describe('CalendarBlock', () => {
     expect(onBodyClick).not.toHaveBeenCalled();
   });
 
-  it('shows the delete button without a hover on a coarse pointer', () => {
-    renderBlock({ onDelete: vi.fn(), coarse: true });
-    const btn = screen.getByRole('button', { name: /delete block/i, hidden: true });
-    expect(btn).toHaveAttribute('data-always-visible', 'true');
-    expect(btn.className).not.toContain('group-hover:flex');
+  // Owner decision 2026-12-19: no × on touch — a tap opens the detail card, which has Delete.
+  it('renders no delete button on a coarse pointer, and the title gets its room back', () => {
+    renderBlock({ kind: 'task', source: null, onDelete: vi.fn(), coarse: true });
+    expect(screen.queryByRole('button', { name: /delete block/i, hidden: true })).toBeNull();
+    // Nothing permanent sits in the corner of an unpinned task tile, so no right padding is reserved.
+    const content = screen.getByTestId('block-body').firstElementChild!;
+    expect(content.className).not.toMatch(/\bpr-(6|11)\b/);
+  });
+
+  it('on a coarse pointer a pinned tile reserves room for the pin only, not a ×', () => {
+    renderBlock({ kind: 'task', source: null, pinned: true, onDelete: vi.fn(), coarse: true });
+    expect(screen.getByTestId('block-body').firstElementChild!.className).toMatch(/\bpr-6\b/);
   });
 
   it('hides the delete button until hover on a fine pointer', () => {
     renderBlock({ onDelete: vi.fn() });
-    expect(screen.getByRole('button', { name: /delete block/i, hidden: true })).toHaveAttribute('data-always-visible', 'false');
+    const btn = screen.getByRole('button', { name: /delete block/i, hidden: true });
+    expect(btn.className).toContain('hidden');
+    expect(btn.className).toContain('group-hover:flex');
   });
 
   it('renders the resize handle only when given one', () => {

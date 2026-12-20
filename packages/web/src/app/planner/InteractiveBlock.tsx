@@ -62,7 +62,7 @@ export interface InteractiveBlockProps {
   dayCount?: number;
   accent?: string;
   zone?: string;
-  /** Coarse pointer: a body move waits for a long press before it arms. */
+  /** Coarse pointer: a body move waits for a long press before it arms, and the tile has no ×. */
   coarse?: boolean;
   /** The vertically scrolling hours container, for edge auto-scroll and scroll compensation. */
   getScrollContainer?: () => HTMLElement | null;

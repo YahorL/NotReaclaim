@@ -32,11 +32,16 @@ const GOOGLE_REFUSAL_MESSAGES = {
 } as const;
 type GoogleRefusal = keyof typeof GOOGLE_REFUSAL_MESSAGES;
 /**
- * 409 for a link to a Google account another user already holds (googleId is unique). Names
- * neither that user nor its email.
+ * 409s, naming neither the other user nor its email: a link to a Google account another user
+ * already holds (googleId is unique); a sign-in whose write the unique googleId / email refused
+ * when no one holds the Google account by the time it looks again (a retry resolves it); and a
+ * sign-in whose verified email belongs to an account it may not link by email (one with a
+ * password, or already linked to another Google account).
  */
 const LINK_REFUSAL_MESSAGES = {
   google_already_linked: 'That Google account is already linked to another NotReclaim account',
+  google_sign_in_conflict: 'That account changed while the sign-in ran. Try again.',
+  google_email_taken: 'An account with this email already exists. Sign in to it the usual way, then connect Google from Settings.',
 } as const;
 type LinkRefusal = keyof typeof LINK_REFUSAL_MESSAGES;
 const CALLBACK_MESSAGES = { ...DENIAL_MESSAGES, ...GOOGLE_REFUSAL_MESSAGES, ...LINK_REFUSAL_MESSAGES };
@@ -170,20 +175,31 @@ function registerGoogleSignIn(app: FastifyInstance, deps: AppDeps, inviteAccepte
       const { email: googleEmail, emailVerified, googleUserId, encryptedRefreshToken } =
         await deps.google.tokens.exchangeCodeForLink(code, deps.config.googleRedirectUri);
       const email = normalizeEmail(googleEmail);
-      // A fresh grant always heals a broken connection — clear the flag, and announce it only
-      // when it was actually set so clients don't see a status event on every ordinary link.
-      // The clear is the same conditional write the token service uses, so a concurrent refresh
-      // or a second callback can't announce the recovery twice.
-      const link = async (userId: string) => {
-        await deps.repos.users.update(userId, {
-          googleId: googleUserId,
-          googleRefreshToken: encryptedRefreshToken,
-        });
+      /**
+       * Stores this grant (the Google id and its refresh token) on `userId`. With `expect` it is a
+       * sign-in's compare-and-set (`setGoogleLink`): it writes only while the row still matches,
+       * and answers false otherwise, so a sign-in never moves a link nor undoes a re-link that
+       * landed after its lookup. Without it, the signed-in user's own link from Settings, which may
+       * replace their previous Google account.
+       *
+       * A fresh grant always heals a broken connection — clear the flag, and announce it only
+       * when it was actually set so clients don't see a status event on every ordinary link.
+       * The clear is the same conditional write the token service uses, so a concurrent refresh
+       * or a second callback can't announce the recovery twice.
+       */
+      const link = async (userId: string, expect?: { googleId: string | null; passwordless?: boolean; email?: string }): Promise<boolean> => {
+        const grant = { googleId: googleUserId, googleRefreshToken: encryptedRefreshToken };
+        if (expect) {
+          if (!(await deps.repos.users.setGoogleLink(userId, grant, expect))) return false;
+        } else {
+          await deps.repos.users.update(userId, grant);
+        }
         if (await deps.repos.users.setGoogleAuthBroken(userId, null)) {
           deps.events.emit({ type: 'google.status', userId, broken: false });
         }
         // Any link can flip `connected` (false → true), which google.status doesn't cover.
         deps.events.emit(dataChanged(userId, 'googleStatus'));
+        return true;
       };
 
       const finish = (userId: string) => {
@@ -208,19 +224,65 @@ function registerGoogleSignIn(app: FastifyInstance, deps: AppDeps, inviteAccepte
         }
         return finish(state.userId);
       }
-      // Branch 1: known google account → login.
+      // Branch 1: known google account → login. Only the token is refreshed, and only while the
+      // user still holds this Google id (a re-link from Settings in between is not undone).
       const byGoogle = await deps.repos.users.findByGoogleId(googleUserId);
-      if (byGoogle) { await link(byGoogle.id); return finish(byGoogle.id); }
+      if (byGoogle) {
+        return (await link(byGoogle.id, { googleId: googleUserId })) ? finish(byGoogle.id) : deny('google_sign_in_conflict', 409);
+      }
+      /**
+       * A sign-in that raced another callback for this Google account — from another browser or
+       * device (one browser cannot race itself: one nonce cookie per browser, each state used
+       * once): its lookups missed what the other wrote, and the unique googleId / email refused
+       * its own write, or the shared invite was already spent. Whoever holds the Google account
+       * now is who branch 1 would sign in, so sign them in (making sure of their defaults: the
+       * winner may still be between its create and its defaults); with no one, refuse with
+       * `fallback`.
+       */
+      const signInRaceWinner = async (fallback: Denial | LinkRefusal, status: number) => {
+        const holder = await deps.repos.users.findByGoogleId(googleUserId);
+        if (!holder) return deny(fallback, status);
+        if (!(await link(holder.id, { googleId: googleUserId }))) return deny('google_sign_in_conflict', 409);
+        await ensureUserDefaults(deps.repos.settings, holder.id);
+        return finish(holder.id);
+      };
       // Beyond here we link/create from the asserted email — only trust a Google-verified one.
       if (!emailVerified) return deny('email_unverified');
-      // Branch 2: known email → link.
+      // Branch 2: known email → link, ONLY to an account with no password and no Google link yet
+      // (an admin `create-user --google-only` account; owner decision 2026-12-19). NotReclaim never
+      // verifies the email an account registered or changed to, so linking a password account by
+      // email would hand the address owner's Google id and calendar token to whoever set that
+      // password. And a sign-in never moves a link: that is Settings' job, signed in. The link is
+      // a compare-and-set on both conditions (and on the email it matched), so a refused one
+      // changes nothing.
+      // INVARIANT: a row with no password and no Google link is only ever an admin-made
+      // `--google-only` account nobody has signed into (see users.setGoogleLink). A future
+      // "disconnect Google" / "remove password" feature must keep a password or end the account's
+      // sessions, or this branch hands that account to whoever owns the email's Google account.
       const byEmail = await deps.repos.users.findByEmail(email);
-      if (byEmail) { await link(byEmail.id); return finish(byEmail.id); }
+      if (byEmail) {
+        if (byEmail.passwordHash != null || byEmail.googleId != null) return signInRaceWinner('google_email_taken', 409);
+        let linked: boolean;
+        try {
+          linked = await link(byEmail.id, { googleId: null, passwordless: true, email: byEmail.email });
+        } catch (err) {
+          if (err instanceof ConflictError) return signInRaceWinner('google_sign_in_conflict', 409);
+          throw err;
+        }
+        return linked ? finish(byEmail.id) : signInRaceWinner('google_email_taken', 409);
+      }
       // Branch 3: new email → gated registration.
       if (deps.config.registrationMode === 'closed') return deny('registration_closed');
-      if (!(await inviteAccepted(state.inviteCode, email))) return deny('invalid_invite');
-      const created = await deps.repos.users.create({ email });
-      await link(created.id);
+      if (!(await inviteAccepted(state.inviteCode, email))) return signInRaceWinner('invalid_invite', 403);
+      // Created already holding the Google id, so a refused create leaves no user without it.
+      let created;
+      try {
+        created = await deps.repos.users.create({ email, googleId: googleUserId });
+      } catch (err) {
+        if (err instanceof ConflictError) return signInRaceWinner('google_sign_in_conflict', 409);
+        throw err;
+      }
+      if (!(await link(created.id, { googleId: googleUserId }))) return deny('google_sign_in_conflict', 409);
       await ensureUserDefaults(deps.repos.settings, created.id);
       return finish(created.id);
     });

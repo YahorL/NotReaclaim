@@ -32,7 +32,7 @@ Assets that help: `useElementWidth` + `daysThatFit` is a real container-query pr
 
 **Two orthogonal switches:**
 - **Width:** below Tailwind `md` (768px) → mobile chrome; at `md+` → current layout, unchanged.
-- **Input:** `usePointerCoarse()` hook (`matchMedia('(pointer: coarse)')`, reactive) drives interaction affordances (long-press arming, always-visible action buttons) independent of width. A landscape tablet gets desktop layout with touch affordances.
+- **Input:** `usePointerCoarse()` hook (`matchMedia('(pointer: coarse)')`, reactive) drives interaction affordances (long-press arming, always-visible action buttons) independent of width. *(Superseded 2026-12-19 for planner tiles: a touch tile shows no action buttons; see §2 "Tap affordances".)* A landscape tablet gets desktop layout with touch affordances.
 
 **Bottom tab bar** (`< md` only): Planner, Priorities, Habits, Stats, Settings — fixed bottom, 5 equal icon+label tabs, `env(safe-area-inset-bottom)` padding. Sidebar is not rendered below `md`. Buffers and Hours become two link rows at the top of the Settings page on mobile (routes unchanged; the pages themselves are already fluid).
 
@@ -48,7 +48,7 @@ Assets that help: `useElementWidth` + `daysThatFit` is a real container-query pr
 
 **Block move/resize (`InteractiveBlock`).** Keeps the pointer-event model. On coarse pointers: `touch-action: pan-y` on the block; **long-press (~350ms) arms the drag** — before arming, touches scroll; once armed (visual lift: shadow + slight scale), pointer capture + move with the finger, same 15-min snap and cross-day logic as desktop. Resize handle: 24px-tall invisible hit area (visual bar unchanged), drag-immediate (no long-press — unambiguous target). Explicit **edge auto-scroll** of the hours-scroll container while dragging near top/bottom (touch doesn't get it for free).
 
-**Tap affordances.** Hover-only deletes (blocks, events, panel cards) become always-visible on coarse pointers. Tap-to-open drawer stays the primary action. `title` tooltips are dropped-on-mobile acceptable — drawers carry the full info.
+**Tap affordances.** Hover-only deletes (blocks, events, panel cards) become always-visible on coarse pointers. Tap-to-open drawer stays the primary action. *(Superseded 2026-12-19, owner decision, for planner tiles: a touch tile has no ×; a tap opens the block detail card — a bottom sheet below md — whose Delete / Not here / Remove from record / Delete from Google Calendar replaces it, and whose Open task / Open event opens the drawer. Panel cards are unchanged. See `2026-11-24-liquid-glass-redesign-design.md` §5.4.)* `title` tooltips are dropped-on-mobile acceptable — drawers carry the full info.
 
 **CreatePopover → bottom sheet on mobile** (same form, fixed to viewport, no clipping). Grid tap still sets the snapped time; the sheet shows it editable. Desktop keeps the anchored popover.
 
