@@ -184,6 +184,20 @@ describe('habit forms', () => {
     for (const k of ['title', 'perPeriod', 'priority', 'chunkMs', 'eligibleDays']) expect(patch).not.toHaveProperty(k);
   });
 
+  it('HabitDrawer: a stored repeated day is dropped once a day is toggled (on: [1,2,3]; off: [2])', () => {
+    const on = vi.fn();
+    const { unmount } = render(<HabitDrawer habit={habit({ eligibleDays: [1, 1, 2] })} onSave={on} onCancel={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('day-3'));
+    fireEvent.click(screen.getByTestId('save'));
+    expect(on.mock.calls[0]![0].eligibleDays).toEqual([1, 2, 3]);
+    unmount();
+    const off = vi.fn();
+    render(<HabitDrawer habit={habit({ eligibleDays: [1, 1, 2] })} onSave={off} onCancel={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('day-1'));
+    fireEvent.click(screen.getByTestId('save'));
+    expect(off.mock.calls[0]![0].eligibleDays).toEqual([2]);
+  });
+
   it('HabitDrawer: picking a priority for a stored 9 sends the new one', () => {
     const onSave = vi.fn();
     render(<HabitDrawer habit={habit({ priority: 9 })} onSave={onSave} onCancel={vi.fn()} />);

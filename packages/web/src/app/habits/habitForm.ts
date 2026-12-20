@@ -105,7 +105,8 @@ export function toUpdateInput(s: HabitFormState): UpdateHabitInput {
     priority: s.priority,
     chunkMs: s.chunkMs,
     perPeriod: s.perPeriod,
-    eligibleDays: [...s.eligibleDays],
+    // Deduplicated: a row stored with a repeated day (before the limit) must not send it back once a day is toggled.
+    eligibleDays: [...new Set(s.eligibleDays)],
     preferredStartMinute: s.preferredStart ? hhmmToMinutes(s.preferredStart) : null,
     preferredEndMinute: s.preferredEnd ? hhmmToMinutes(s.preferredEnd) : null,
     status: s.status,
