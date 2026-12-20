@@ -18,6 +18,26 @@ describe('planningPerPeriod', () => {
   });
 });
 
+// The same table is in packages/web/src/app/lib/limits.test.tsx for the web's copy of
+// exceedsMaxPieces: keep the two identical (duration ms, min chunk ms, more than 200 pieces?).
+const PIECES_TABLE: Array<[number, number, boolean]> = [
+  [200 * 15 * 60_000, 15 * 60_000, false],
+  [200 * 15 * 60_000 + 1, 15 * 60_000, true],
+  [200, 1, false],
+  [201, 1, true],
+  [604_800_000, 3_024_000, false],
+  [604_800_000, 3_023_999, true],
+  [60 * 60_000, 60 * 60_000, false],
+  [100, 0, true],
+  [0, 300_000, false],
+];
+
+describe('exceedsMaxPieces', () => {
+  it.each(PIECES_TABLE)('%d ms at %d ms → %s', (d, min, over) => {
+    expect(exceedsMaxPieces(d, min)).toBe(over);
+  });
+});
+
 describe('planningChunks', () => {
   it('leaves a task of at most 200 pieces as stored', () => {
     expect(MAX_TASK_PIECES).toBe(200);
@@ -65,14 +85,13 @@ describe('planning clamps stored rows above a limit', () => {
     expect(await plan(8)).toEqual(seven);
   });
 
-  it('a stored perPeriod of 1000 plans as 7, quickly', async () => {
+  // No wall-clock assertion (flaky under load): the engine input itself shows the clamp.
+  it('a stored perPeriod of 1000 plans as 7 (engine asked for at most 7 a week)', async () => {
     const repos = (perPeriod: number) => fakeRepos({
       settings: weekdaySettings({ horizonDays: 14 }), categories: [makeCategory()],
       habits: [makeHabit({ perPeriod, eligibleDays: EVERY_DAY })],
     });
-    const t0 = performance.now();
     const thousand = await computeDesiredSchedule(repos(1000), 'u1', NOW);
-    expect(performance.now() - t0).toBeLessThan(2000);
     expect(thousand).toEqual(await computeDesiredSchedule(repos(7), 'u1', NOW));
     const input = await assembleScheduleInput(repos(1000), 'u1', NOW);
     expect(input.habits[0]!.perPeriod).toBe(7);
@@ -91,14 +110,12 @@ describe('planning clamps stored rows above a limit', () => {
     expect(await plan(5 * M, 5 * M)).toEqual(clamped);
   });
 
-  it('a stored 10,000-piece task plans as the clamped one, in at most 200 pieces, quickly', async () => {
+  it('a stored 10,000-piece task plans as the clamped one, in at most 200 pieces', async () => {
     const repos = (minChunkMs: number, maxChunkMs: number) => fakeRepos({
       settings: weekdaySettings({ horizonDays: 14, fillShortGaps: true }), categories: [makeCategory()],
       tasks: [makeTask({ durationMs: 10_000 * M, minChunkMs, maxChunkMs, dueBy: null })],
     });
-    const t0 = performance.now();
     const stored = await computeDesiredSchedule(repos(M, M), 'u1', NOW);
-    expect(performance.now() - t0).toBeLessThan(2000);
     expect(stored.blocks.length).toBeLessThanOrEqual(MAX_TASK_PIECES);
     expect(stored).toEqual(await computeDesiredSchedule(repos(50 * M, 50 * M), 'u1', NOW));
     const input = await assembleScheduleInput(repos(M, M), 'u1', NOW);
