@@ -19,6 +19,11 @@ function setup(over: Partial<Habit> = {}, unscheduledCount = 0) {
 }
 
 describe('HabitRow', () => {
+  it('a times-per-week stored above 7 shows the stored number and that it plans as 7', () => {
+    setup({ perPeriod: 1000 });
+    expect(screen.getByTestId('habit-row')).toHaveTextContent('30m × 1000/week (planned as 7)');
+  });
+
   it('renders chunk × per-week and eligible days', () => {
     setup();
     const row = screen.getByTestId('habit-row');

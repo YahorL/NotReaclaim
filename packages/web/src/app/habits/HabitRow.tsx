@@ -4,6 +4,7 @@ import { formatDurationShort } from '../lib/duration';
 import { WEEKDAY_SHORT } from '../lib/weekdays';
 import { Icons } from '../shell/icons';
 import { daysText } from './habitSummary';
+import { MAX_HABIT_PER_PERIOD } from '../lib/limits';
 
 export interface HabitRowProps {
   habit: Habit;
@@ -55,7 +56,7 @@ export function HabitRow({ habit, unscheduledCount = 0, onEdit, onToggleStatus, 
             </span>
           )}
         </div>
-        <span className={`text-[13px] ${paused ? 'text-fg-3' : 'text-fg-2'}`}>{formatDurationShort(habit.chunkMs)} × {habit.perPeriod}/week · {days}</span>
+        <span className={`text-[13px] ${paused ? 'text-fg-3' : 'text-fg-2'}`}>{formatDurationShort(habit.chunkMs)} × {habit.perPeriod}/week{habit.perPeriod > MAX_HABIT_PER_PERIOD ? ` (planned as ${MAX_HABIT_PER_PERIOD})` : ''} · {days}</span>
       </div>
 
       {/* Read-only display of the eligible days (spec D16); the meta line above and the sr-only
