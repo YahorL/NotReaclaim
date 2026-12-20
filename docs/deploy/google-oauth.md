@@ -47,7 +47,8 @@ Notes
   emails accounts register with, so linking one would hand a stranger's Google calendar to
   whoever registered that address): its owner signs in with the password and uses **Connect
   Google** in Settings. The refused sign-in lands on the sign-in page with
-  `?error=google_email_taken` (or in Settings, with the same message, if the browser still holds
-  a signed-in session).
+  `?error=google_email_taken`. If the browser still holds a signed-in session it lands in
+  Settings instead, as `?googleError=google_email_taken`, whose message points to **Connect
+  Google** there.
 - Going public (REGISTRATION_MODE=open, many users) requires moving the consent screen to
   **In production** and passing Google verification (incl. a CASA assessment for Calendar).

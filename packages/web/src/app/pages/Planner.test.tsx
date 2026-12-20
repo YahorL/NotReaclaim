@@ -449,7 +449,9 @@ describe('Planner block selection', () => {
       expect(screen.getByTestId('task-drawer')).toBeInTheDocument();
       act(() => { mm.set('(max-width: 767.98px)', true); });
       expect(screen.queryByRole('dialog', { name: 'Block details' })).toBeNull();
-      expect(screen.getByRole('dialog', { name: 'Edit task' })).toBeInTheDocument();
+      const drawer = screen.getByRole('dialog', { name: 'Edit task' });
+      // The card sheet never mounted under the drawer, so it never took focus out of it.
+      await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true));
     } finally {
       mm.restore();
     }

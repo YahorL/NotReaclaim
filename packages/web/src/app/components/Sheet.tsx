@@ -26,9 +26,12 @@ export interface SheetProps {
   fitContent?: boolean;
   /**
    * For a sheet opened on a `pointerup` (a planner tile tap): ignore a pointer click inside it
-   * that no press inside it preceded — the opening tap's trailing compatibility click, which
-   * mobile browsers hit-test after the DOM changed ("ghost click") and which could otherwise land
-   * on an action such as Delete. Keyboard clicks (`detail` 0) always pass.
+   * that comes within GHOST_CLICK_MS of opening with no press inside before it — the opening
+   * tap's trailing compatibility click, which mobile browsers hit-test after the DOM changed
+   * ("ghost click") and which could otherwise land on an action such as Delete. The first
+   * pointerdown or keydown inside ends the guard; keyboard clicks (`detail` 0) always pass. Only
+   * that window is guarded: screen readers can activate with a click that has no pointerdown and
+   * a non-zero `detail`, and must never be locked out.
    */
   guardGhostClicks?: boolean;
   /** Scroll the sheet body. Off by default — PlannerTaskPanel owns its own inner scroll region. */
@@ -149,13 +152,20 @@ export function useFocusTrap<T extends HTMLElement>(ref: RefObject<T>, { onEscap
  *
  * Only rendered on the compact layout — desktop surfaces keep their inline panels and wrappers.
  */
+/** How long after opening a guarded sheet an unpressed click counts as the opening tap's ghost click. */
+const GHOST_CLICK_MS = 600;
+
 export function Sheet({ label, onClose, children, fullScreen = false, fitContent = false, guardGhostClicks = false, scrollBody = false, collapsed = false, restoreTo }: SheetProps): ReactElement {
   const dialogRef = useRef<HTMLDivElement>(null);
   // Only a press that STARTED on the backdrop closes (ConfirmDialog's guard): not a selection
   // dragged out of the sheet, and not the ghost click of the tap that opened it.
   const pressOnBackdrop = useRef(false);
-  // guardGhostClicks: a press inside the sheet arms the next pointer click inside it.
-  const pressedInside = useRef(false);
+  // guardGhostClicks: unpressed clicks are swallowed until this performance.now() time; a
+  // pointerdown or keydown inside ends it early. (mousedown is not a press: a ghost click brings
+  // its own compatibility mousedown.)
+  const [openedAt] = useState(() => performance.now());
+  const guardUntil = useRef(guardGhostClicks ? openedAt + GHOST_CLICK_MS : 0);
+  const endGuard = () => { guardUntil.current = 0; };
   // A collapsed sheet has focus out on the grid mid-drag, so Escape reaches dnd-kit and cancels
   // the drag instead of closing the sheet: intended.
   const onKeyDown = useFocusTrap(dialogRef, { onEscape: onClose, restoreTo });
@@ -189,11 +199,10 @@ export function Sheet({ label, onClose, children, fullScreen = false, fitContent
         tabIndex={-1}
         onKeyDown={onKeyDown}
         onClick={(e) => e.stopPropagation()}
-        onPointerDownCapture={guardGhostClicks ? () => { pressedInside.current = true; } : undefined}
+        onPointerDownCapture={guardGhostClicks ? endGuard : undefined}
+        onKeyDownCapture={guardGhostClicks ? endGuard : undefined}
         onClickCapture={guardGhostClicks ? (e) => {
-          const armed = pressedInside.current;
-          pressedInside.current = false;
-          if (!armed && e.detail !== 0) { e.stopPropagation(); e.preventDefault(); }
+          if (e.detail !== 0 && performance.now() < guardUntil.current) { e.stopPropagation(); e.preventDefault(); }
         } : undefined}
         // Collapsed for a drag, 56px of the sheet stays on screen: a strip tall enough to grab back.
         className={`${frameClass} ${collapsed ? 'translate-y-[calc(100%_-_56px)]' : ''}`}
