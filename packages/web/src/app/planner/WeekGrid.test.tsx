@@ -992,6 +992,7 @@ describe('WeekGrid compact (below md)', () => {
     renderGridWithProviders({ days: [days[0]!], compact: true }, fakeApiClient({ createCalendarEvent } as never));
     fireEvent.click(screen.getByTestId('day-col-0'), { clientY: 0 });
     expect(screen.getByTestId('create-popover')).toBeInTheDocument();
+    fireEvent.pointerDown(screen.getByTestId('sheet-backdrop'));
     fireEvent.click(screen.getByTestId('sheet-backdrop'));
     expect(screen.queryByTestId('create-popover')).toBeNull();
     expect(screen.queryByTestId('sheet-backdrop')).toBeNull();

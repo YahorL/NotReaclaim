@@ -56,7 +56,8 @@ const time = (ms: number, zone: string) =>
 const longDay = (ms: number, zone: string) =>
   new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'short', day: 'numeric', timeZone: zone }).format(ms);
 
-const ACTION = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-pill px-4 text-[14px] font-medium';
+// 44px on touch: the card is the touch path to every block action (no tile × there).
+const ACTION = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-pill px-4 text-[14px] font-medium coarse:h-11';
 
 /**
  * Detail card for the selected planner block (spec §5.4), shown atop the side column. The primary
@@ -80,13 +81,16 @@ export function BlockDetailCard({
   const isEvent = detail.event !== null;
   const isHabit = !isEvent && detail.taskId === null;
   const stop = !v.locked && detail.running && onStop
-    ? { label: 'Stop', testId: 'detail-stop', icon: <Icons.stop size={14} />, run: onStop, danger: true }
+    ? { label: 'Stop', testId: 'detail-stop', icon: <Icons.stop size={14} />, run: onStop, danger: true, ariaLabel: undefined }
     : null;
   const unpin = !v.locked && detail.pinned && !detail.started && onUnpin
-    ? { label: 'Unpin', testId: 'detail-unpin', icon: <Icons.pin size={14} />, run: onUnpin, danger: false }
+    ? { label: 'Unpin', testId: 'detail-unpin', icon: <Icons.pin size={14} />, run: onUnpin, danger: false, ariaLabel: undefined }
     : null;
+  // A Google meeting's Delete removes it from Google Calendar (the Planner asks first); "Not here"
+  // carries the tile ×'s full name, the card being the only touch path to it.
+  const removeLabel = v.locked ? 'Delete from Google Calendar' : detail.past ? 'Remove from record' : detail.future ? 'Not here' : 'Delete';
   const remove = onDelete
-    ? { label: detail.past ? 'Remove from record' : detail.future ? 'Not here' : 'Delete', testId: 'detail-delete', icon: <Icons.close size={14} />, run: onDelete, danger: true }
+    ? { label: removeLabel, testId: 'detail-delete', icon: <Icons.close size={14} />, run: onDelete, danger: true, ariaLabel: removeLabel === 'Not here' ? 'Not here — plan this elsewhere' : undefined }
     : null;
   // A running block has no × either (Stop keeps the time worked).
   const secondary = stop ? [stop] : [unpin, remove].filter((a) => a !== null);
@@ -163,7 +167,7 @@ export function BlockDetailCard({
             )
           )}
           {secondary.map((a) => (
-            <button key={a.testId} type="button" data-testid={a.testId} onClick={a.run} className={`btn-glass ${ACTION} ${a.danger ? 'text-danger' : ''}`}>
+            <button key={a.testId} type="button" data-testid={a.testId} aria-label={a.ariaLabel} onClick={a.run} className={`btn-glass ${ACTION} ${a.danger ? 'text-danger' : ''}`}>
               {a.icon} {a.label}
             </button>
           ))}

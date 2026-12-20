@@ -351,6 +351,17 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
     // Back to the block the card described, when the card held focus.
     if (key && focusInCard) tileBodyOf(key)?.focus();
   };
+  // The card's block is being removed: its tile is about to go (the optimistic removal lands after
+  // this commit), so the phone sheet hands focus to the grid rather than to the doomed tile.
+  const closeDetailForRemoval = () => {
+    lastSelectedKeyRef.current = null;
+    setSelectedKey(null);
+  };
+  // The layout turned compact (a tablet rotated, a window narrowed) while a drawer is open: the
+  // drawer becomes a sheet, and the md+ selection must not pop up as a second sheet beneath it.
+  useEffect(() => {
+    if (compact && (editingId !== null || editingEventId !== null)) setSelectedKey(null);
+  }, [compact, editingId, editingEventId]);
   // Escape deselects — unless something above the planner (a dialog, a sheet, the create popover)
   // owns that Escape.
   useEffect(() => {
@@ -487,10 +498,40 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       confirmLabel="Remove from record"
       onConfirm={() => {
         deleteBlock.mutate(removeBlockId);
-        if (selectedKey === `b:${removeBlockId}`) setSelectedKey(null);
+        if (selectedKey === `b:${removeBlockId}`) closeDetailForRemoval();
         setRemoveBlockId(null);
       }}
       onCancel={() => setRemoveBlockId(null)}
+      restoreTo={removeRestore}
+    />
+  ) : null;
+
+  // A Google meeting's delete removes it from the user's Google Calendar — irreversible, and if
+  // they organised it, cancelled for the other attendees — so the tile × and the card ask first
+  // (review 2026-12-19). App events and blocked time delete at once, as before.
+  const [removeEventId, setRemoveEventId] = useState<string | null>(null);
+  const removeEvent = removeEventId ? (calendar.data ?? []).find((e) => e.id === removeEventId) ?? null : null;
+  const requestDeleteEvent = (id: string): 'asked' | 'deleted' => {
+    const ev = (calendar.data ?? []).find((e) => e.id === id);
+    if (ev?.source === 'google') {
+      removeOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setRemoveEventId(id);
+      return 'asked';
+    }
+    deleteEvent.mutate(id);
+    return 'deleted';
+  };
+  const confirmRemoveEvent = removeEventId ? (
+    <ConfirmDialog
+      title="Delete from Google Calendar?"
+      message={`"${removeEvent?.title ?? 'This event'}" will be deleted from your Google Calendar. If you organised it, this also cancels it for the other attendees.`}
+      confirmLabel="Delete from Google Calendar"
+      onConfirm={() => {
+        deleteEvent.mutate(removeEventId);
+        if (selectedKey === `e:${removeEventId}`) closeDetailForRemoval();
+        setRemoveEventId(null);
+      }}
+      onCancel={() => setRemoveEventId(null)}
       restoreTo={removeRestore}
     />
   ) : null;
@@ -512,23 +553,26 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
         if (!compact) { openTask(id); return; }
         const key = selectedDetail.key;
         setSelectedKey(null);
-        openTask(id, () => tileBodyOf(key));
+        openTask(id, () => tileBodyOf(key) ?? gridRef.current);
       }}
       onOpenEvent={(ev) => {
         if (!compact) { openEventDrawer(ev); return; }
         const key = selectedDetail.key;
         setSelectedKey(null);
-        openEventDrawer(ev, () => tileBodyOf(key));
+        openEventDrawer(ev, () => tileBodyOf(key) ?? gridRef.current);
       }}
       onOpenHabits={() => navigate('/habits')}
       onUnpin={selectedBlockId ? () => updateBlock.mutate({ id: selectedBlockId, patch: { pinned: false } }) : undefined}
       onStop={selectedBlock ? () => stopAndPause(selectedBlock) : undefined}
       onDelete={() => {
+        // A past task block (Remove from record) and a Google meeting ask first; the card closes
+        // once the removal is confirmed.
         if (selectedBlockId) {
-          // A past task block asks first (Remove from record); the card closes once it is removed.
           if (requestDeleteBlock(selectedBlockId) === 'asked') return;
-        } else if (selectedDetail.event) deleteEvent.mutate(selectedDetail.event.id);
-        setSelectedKey(null);
+        } else if (selectedDetail.event) {
+          if (requestDeleteEvent(selectedDetail.event.id) === 'asked') return;
+        }
+        closeDetailForRemoval();
       }}
     />
   ) : null;
@@ -590,10 +634,15 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
           onCommit={commitBlock}
           onDeleteBlock={(id) => { requestDeleteBlock(id); }}
           onCommitEvent={(id, patch) => updateEvent.mutate({ id, ...patch })}
-          onDeleteEvent={(id) => deleteEvent.mutate(id)}
+          onDeleteEvent={(id) => { requestDeleteEvent(id); }}
           taskDrop={taskDrop}
           selectedKey={selectedKey}
-          onSelect={(key, { keyboard }) => { setSelectedKey(key); setSelectedByKeyboard(keyboard); }}
+          onSelect={(key, { keyboard }) => {
+            // A second finger tapping a tile mid task drag must not open the card over the drag.
+            if (draggingTaskId !== null) return;
+            setSelectedKey(key);
+            setSelectedByKeyboard(keyboard);
+          }}
           filters={filters}
           onToggleFilter={toggleFilter}
           landing={landing}
@@ -624,7 +673,9 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
     </div>
       {/* Phones: a tap on a tile opens its detail card as a bottom sheet (owner decision 2026-12-19). */}
       {compact && detailCard && (
-        <Sheet label="Block details" onClose={closeDetail} fitContent scrollBody restoreTo={cardSheetRestore}>
+        // guardGhostClicks: it opens on the tile tap's pointerup, and that tap's trailing click must
+        // not land on Delete or the backdrop (review 2026-12-19, I1).
+        <Sheet label="Block details" onClose={closeDetail} fitContent scrollBody guardGhostClicks restoreTo={cardSheetRestore}>
           {detailCard}
         </Sheet>
       )}
@@ -636,7 +687,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       {editing && (
         <DrawerHost compact={compact} label="Edit task" onClose={() => setEditingId(null)} desktopClass={DRAWER_DESKTOP_CLASS} restoreTo={editRestore}>
           {/* Keyed by id: the drawer seeds its form once at mount, so switching the edited task
-              while it stays mounted (keyboard Edit, a coarse-pointer tile tap at md+) must remount it. */}
+              while it stays mounted (the card's Open task for another block, keyboard Edit) must remount it. */}
           <TaskDrawer
             key={editing.id}
             task={editing} zone={zone} compact={compact} saving={updateTask.isPending}
@@ -669,6 +720,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       ) : null}
     </DragOverlay>
     {confirmRemove}
+    {confirmRemoveEvent}
     </DndContext>
   );
 }

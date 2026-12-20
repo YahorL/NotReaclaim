@@ -19,8 +19,46 @@ describe('Sheet', () => {
   it('dismisses on a backdrop tap', () => {
     const onClose = vi.fn();
     render(<Sheet label="Tasks" onClose={onClose}><p>body</p></Sheet>);
-    fireEvent.click(screen.getByTestId('sheet-backdrop'));
+    const backdrop = screen.getByTestId('sheet-backdrop');
+    fireEvent.pointerDown(backdrop);
+    fireEvent.click(backdrop);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  // A sheet opened on a pointerup (a planner tile tap) gets that tap's trailing compatibility
+  // click, which mobile browsers hit-test after the DOM changed: a "ghost click" on the backdrop.
+  it('ignores a backdrop click whose press did not start on the backdrop (a ghost click)', () => {
+    const onClose = vi.fn();
+    render(<Sheet label="Tasks" onClose={onClose}><p>body</p></Sheet>);
+    fireEvent.click(screen.getByTestId('sheet-backdrop'));
+    expect(onClose).not.toHaveBeenCalled();
+    // Nor one whose press started inside the sheet and was dragged out.
+    fireEvent.pointerDown(screen.getByText('body'));
+    fireEvent.click(screen.getByTestId('sheet-backdrop'));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('guardGhostClicks: a click inside that no press inside preceded does nothing; a real tap or a keyboard click works', () => {
+    const onAct = vi.fn();
+    const onClose = vi.fn();
+    render(<Sheet label="Details" onClose={onClose} guardGhostClicks><button type="button" onClick={onAct}>Delete</button></Sheet>);
+    const btn = screen.getByRole('button', { name: 'Delete' });
+    fireEvent.click(btn, { detail: 1 }); // the tile tap's trailing click
+    fireEvent.click(screen.getByTestId('sheet-close'), { detail: 1 });
+    expect(onAct).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.pointerDown(btn);
+    fireEvent.click(btn, { detail: 1 });
+    expect(onAct).toHaveBeenCalledTimes(1);
+    fireEvent.click(btn, { detail: 0 }); // Enter / Space
+    expect(onAct).toHaveBeenCalledTimes(2);
+  });
+
+  it('without guardGhostClicks a click inside works as before', () => {
+    const onAct = vi.fn();
+    render(<Sheet label="Tasks" onClose={vi.fn()}><button type="button" onClick={onAct}>Go</button></Sheet>);
+    fireEvent.click(screen.getByRole('button', { name: 'Go' }), { detail: 1 });
+    expect(onAct).toHaveBeenCalledTimes(1);
   });
 
   it('does not dismiss on a tap inside the sheet', () => {

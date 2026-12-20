@@ -45,9 +45,17 @@ describe('BlockDetailCard', () => {
     expect(screen.queryByTestId('detail-unpin')).toBeNull();
   });
 
-  it('a FUTURE task or habit block: "Not here" (2026-12-01)', () => {
+  it('a FUTURE task or habit block: "Not here" (2026-12-01), named in full like the tile ×', () => {
     renderCard({ future: true });
     expect(screen.getByTestId('detail-delete')).toHaveTextContent('Not here');
+    expect(screen.getByRole('button', { name: 'Not here — plan this elsewhere' })).toBe(screen.getByTestId('detail-delete'));
+  });
+
+  it('every action is a 44px touch target on a coarse pointer', () => {
+    renderCard({ pinned: true });
+    for (const id of ['detail-open', 'detail-unpin', 'detail-delete']) {
+      expect(screen.getByTestId(id).className).toContain('coarse:h-11');
+    }
   });
 
   // The card is the touch path to delete (no × on a coarse pointer, 2026-12-19), so a pinned tile
@@ -123,6 +131,7 @@ describe('BlockDetailCard', () => {
     expect(screen.getByTestId('detail-chip')).toHaveTextContent('Meeting · Locked');
     expect(screen.queryByTestId('detail-open')).toBeNull();
     expect(screen.queryByTestId('detail-unpin')).toBeNull();
+    expect(screen.getByTestId('detail-delete')).toHaveTextContent('Delete from Google Calendar');
     fireEvent.click(screen.getByTestId('detail-delete'));
     expect(p.onDelete).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('block-detail-card')).toHaveTextContent('Synced from Google Calendar');
