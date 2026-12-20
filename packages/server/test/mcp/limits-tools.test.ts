@@ -11,7 +11,7 @@ import { callMcp, callTool } from './mcp-client.js';
 const NOW = Date.parse('2026-11-27T15:00:00.000Z');
 const MIN = 60_000;
 const HOUR = 60 * MIN;
-const TOO_MANY = 'validation_error: minChunkMs: must be at least durationMs / 200 (a task is cut into at most 200 pieces)';
+const TOO_MANY = 'validation_error: a task is cut into at most 200 pieces: use a longer minimum chunk or a shorter task';
 
 const taskRow = (over: Partial<Task> = {}): Task => ({
   id: 't1', userId: 'u1', title: 't1', priority: 4, sortOrder: 0, durationMs: 2 * HOUR, dueBy: null, notBefore: null,

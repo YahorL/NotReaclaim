@@ -68,10 +68,11 @@ export const consentQuerySchema = z.object({ invite: z.string().min(1).optional(
 export const CHUNK_ORDER = { message: 'must not exceed maxChunkMs', path: ['minChunkMs'] };
 
 // The task service's merged check (services/tasks.ts), for create and for a PATCH that touches the
-// duration or the min chunk: a task is cut into at most MAX_TASK_PIECES pieces.
+// duration or the min chunk: a task is cut into at most MAX_TASK_PIECES pieces. No field path and
+// no field names: the same words read right over HTTP (ms fields) and MCP (minute fields).
 export const TOO_MANY_PIECES = {
-  message: `must be at least durationMs / ${MAX_TASK_PIECES} (a task is cut into at most ${MAX_TASK_PIECES} pieces)`,
-  path: ['minChunkMs'],
+  message: `a task is cut into at most ${MAX_TASK_PIECES} pieces: use a longer minimum chunk or a shorter task`,
+  path: [] as string[],
 };
 
 const taskFieldsSchema = z.object({

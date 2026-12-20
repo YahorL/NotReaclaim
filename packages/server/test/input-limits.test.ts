@@ -122,7 +122,7 @@ const cases: Case[] = [
     ok: [{ ...taskBody, durationMs: 200 * 15 * MIN, minChunkMs: 15 * MIN, maxChunkMs: 2 * HOUR }],
     bad: [[
       { ...taskBody, durationMs: 200 * 15 * MIN + 1, minChunkMs: 15 * MIN, maxChunkMs: 2 * HOUR },
-      'minChunkMs: must be at least durationMs / 200 (a task is cut into at most 200 pieces)',
+      'a task is cut into at most 200 pieces: use a longer minimum chunk or a shorter task',
     ]],
   },
   {
@@ -276,7 +276,7 @@ describe('input limits: boundary accepted, one past refused with a plain message
 });
 
 describe('the task piece limit on PATCH (merged with the stored row)', () => {
-  const TOO_MANY = { code: 'validation_error', message: 'minChunkMs: must be at least durationMs / 200 (a task is cut into at most 200 pieces)' };
+  const TOO_MANY = { code: 'validation_error', message: 'a task is cut into at most 200 pieces: use a longer minimum chunk or a shorter task' };
 
   it('refuses a duration or min chunk that makes more than 200 pieces with the stored other one; changes nothing', async () => {
     const { send, deps } = await setup(); // stored: 1 h at 30 min
