@@ -213,5 +213,13 @@ describe('EventDrawer when the zone resolves after opening', () => {
     fireEvent.click(screen.getByTestId('event-save'));
     await waitFor(() => expect(updateCalendarEvent).toHaveBeenCalledWith('e9', { startsAt: '2026-01-07T14:00:00.000Z' }));
   });
+
+  it('an untouched stored title with surrounding spaces is not resent with a time change', async () => {
+    const updateCalendarEvent = vi.fn(async () => appEvent());
+    renderWithProviders(<EventDrawer event={appEvent({ title: ` ${'x'.repeat(600)} ` })} zone="UTC" onClose={vi.fn()} />, { api: api({ updateCalendarEvent }) });
+    fireEvent.change(screen.getByTestId('event-start'), { target: { value: '2026-01-07T14:00' } });
+    fireEvent.click(screen.getByTestId('event-save'));
+    await waitFor(() => expect(updateCalendarEvent).toHaveBeenCalledWith('e9', { startsAt: '2026-01-07T14:00:00.000Z' }));
+  });
 });
 

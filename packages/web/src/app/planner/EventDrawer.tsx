@@ -61,7 +61,9 @@ export function EventDrawer({ event, onClose, zone, compact = false }: EventDraw
     // DST fall-back hour, where luxon reads the repeated wall time as its LATER, standard-time
     // offset — an event at the first, daylight-time 01:30 would re-parse an hour later).
     const patch: UpdateCalendarEventInput = {};
-    if (title.trim() !== event.title) patch.title = title.trim();
+    // Compared trimmed on both sides: an untouched stored title with surrounding spaces is not resent
+    // (trimmed it could still be refused, e.g. one longer than the title limit saved before it).
+    if (title.trim() !== event.title.trim()) patch.title = title.trim();
     if (startLocal !== seededStart && startIso !== null) patch.startsAt = startIso;
     if (endLocal !== seededEnd && endIso !== null) patch.endsAt = endIso;
     if (Object.keys(patch).length > 0) updateM.mutate({ id: event.id, ...patch });
