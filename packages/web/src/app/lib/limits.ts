@@ -26,9 +26,9 @@ export const MAX_HABIT_PER_PERIOD = 7;
 export const MIN_HABIT_CHUNK_MS = 300000;
 /** Longest habit occurrence: 24 hours. */
 export const MAX_HABIT_CHUNK_MS = 86400000;
-/** A habit's priority: 1 (critical) to 4 (low). */
-export const MIN_HABIT_PRIORITY = 1;
-export const MAX_HABIT_PRIORITY = 4;
+/** A task's or habit's priority: 1 (critical) to 4 (low). */
+export const MIN_PRIORITY = 1;
+export const MAX_PRIORITY = 4;
 
 /** True when a task of `durationMs` cut at `minChunkMs` would make more than MAX_TASK_PIECES pieces. */
 export function exceedsMaxPieces(durationMs: number, minChunkMs: number): boolean {

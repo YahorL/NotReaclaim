@@ -174,7 +174,7 @@ describe('web mirrors of core limits (drift guard)', () => {
   const webLimits = readFileSync(new URL('../../web/src/app/lib/limits.ts', import.meta.url), 'utf8');
   const mirrored = [
     'MAX_TITLE_LENGTH', 'MAX_CATEGORY_NAME_LENGTH', 'MAX_TASK_DURATION_MS', 'MAX_CHUNK_MS', 'MAX_TASK_PIECES',
-    'MIN_DEFAULT_CHUNK_MS', 'MAX_HABIT_PER_PERIOD', 'MIN_HABIT_CHUNK_MS', 'MAX_HABIT_CHUNK_MS', 'MIN_HABIT_PRIORITY', 'MAX_HABIT_PRIORITY',
+    'MIN_DEFAULT_CHUNK_MS', 'MAX_HABIT_PER_PERIOD', 'MIN_HABIT_CHUNK_MS', 'MAX_HABIT_CHUNK_MS', 'MIN_PRIORITY', 'MAX_PRIORITY',
   ] as const;
 
   it.each(mirrored)('%s equals core', (name) => {

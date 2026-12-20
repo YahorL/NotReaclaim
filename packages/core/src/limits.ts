@@ -37,20 +37,17 @@ export const MAX_HABIT_PER_PERIOD = 7;
 export const MIN_HABIT_CHUNK_MS = 5 * MINUTE_MS;
 /** Longest habit occurrence: one longer never fits a day. */
 export const MAX_HABIT_CHUNK_MS = DAY_MS;
-/** A habit's priority: 1 (critical) to 4 (low), the four levels tasks use. */
-export const MIN_HABIT_PRIORITY = 1;
-export const MAX_HABIT_PRIORITY = 4;
-/** A task's priority: any value the 32-bit Int column holds (the board shows ≤ 1 as critical, ≥ 4 as low). */
-export const MIN_TASK_PRIORITY = -2_147_483_648;
-export const MAX_TASK_PRIORITY = 2_147_483_647;
+/**
+ * A task's or habit's priority: 1 (critical) to 4 (low), the board's four columns. A row stored
+ * outside it before the limit keeps its value (the board shows ≤ 1 as critical, ≥ 4 as low).
+ */
+export const MIN_PRIORITY = 1;
+export const MAX_PRIORITY = 4;
 
 /** Most weekly windows: working hours and a category's hours (four a day). */
 export const MAX_WEEKLY_WINDOWS = 28;
 /** Most entries in a habit's eligible days (each weekday at most once). */
 export const MAX_ELIGIBLE_DAYS = 7;
-
-/** Largest |sortOrder| a task or subtask write accepts. */
-export const MAX_SORT_ORDER = 1e9;
 
 /**
  * The weekly target planning uses for a stored `perPeriod`: at most MAX_HABIT_PER_PERIOD. A row

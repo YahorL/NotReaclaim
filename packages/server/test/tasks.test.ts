@@ -24,8 +24,8 @@ describe('task routes', () => {
     const list = await app.inject({ method: 'GET', url: '/tasks', headers: auth });
     expect(list.json()).toHaveLength(1);
 
-    const patched = await app.inject({ method: 'PATCH', url: `/tasks/${id}`, headers: auth, payload: { priority: 5 } });
-    expect(patched.json().priority).toBe(5);
+    const patched = await app.inject({ method: 'PATCH', url: `/tasks/${id}`, headers: auth, payload: { priority: 3 } });
+    expect(patched.json().priority).toBe(3);
 
     const del = await app.inject({ method: 'DELETE', url: `/tasks/${id}`, headers: auth });
     expect(del.statusCode).toBe(204);
@@ -334,7 +334,7 @@ describe('categoryId ownership', () => {
   it.each(rejected)('PATCH /tasks/:id 404s for $label and leaves the task unchanged', async ({ categoryId }) => {
     const { app, auth } = await setup();
     const id = (await app.inject({ method: 'POST', url: '/tasks', headers: auth, payload: { ...taskBody, categoryId: 'cat-mine' } })).json().id;
-    const res = await app.inject({ method: 'PATCH', url: `/tasks/${id}`, headers: auth, payload: { categoryId, priority: 9 } });
+    const res = await app.inject({ method: 'PATCH', url: `/tasks/${id}`, headers: auth, payload: { categoryId, priority: 3 } });
     expect(res.statusCode).toBe(404);
     expect(res.json().code).toBe('not_found');
     const got = (await app.inject({ method: 'GET', url: `/tasks/${id}`, headers: auth })).json();

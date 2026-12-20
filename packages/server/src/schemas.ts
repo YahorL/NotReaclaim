@@ -1,8 +1,8 @@
 import * as z from 'zod';
 import {
   isValidTimezone, MAX_CATEGORY_NAME_LENGTH, MAX_CHUNK_MS, MAX_ELIGIBLE_DAYS, MAX_HABIT_CHUNK_MS, MAX_HABIT_PER_PERIOD,
-  MAX_HABIT_PRIORITY, MAX_HORIZON_DAYS, MAX_SORT_ORDER, MAX_TASK_DURATION_MS, MAX_TASK_PIECES, MAX_TASK_PRIORITY,
-  MAX_TITLE_LENGTH, MAX_WEEKLY_WINDOWS, MIN_DEFAULT_CHUNK_MS, MIN_HABIT_CHUNK_MS, MIN_HABIT_PRIORITY, MIN_TASK_PRIORITY,
+  MAX_HORIZON_DAYS, MAX_PRIORITY, MAX_TASK_DURATION_MS, MAX_TASK_PIECES,
+  MAX_TITLE_LENGTH, MAX_WEEKLY_WINDOWS, MIN_DEFAULT_CHUNK_MS, MIN_HABIT_CHUNK_MS, MIN_PRIORITY,
 } from '@notreclaim/core';
 
 /**
@@ -26,10 +26,10 @@ const MS_PER_MINUTE = 60_000;
 const MS_PER_DAY = 24 * 60 * MS_PER_MINUTE;
 /** A title: tasks, habits, subtasks and calendar events. */
 const titleSchema = () => z.string().min(1).max(MAX_TITLE_LENGTH, { message: `must be at most ${MAX_TITLE_LENGTH} characters` });
-/** A task's or subtask's board order (any finite number, as before, within ±MAX_SORT_ORDER). */
-const sortOrderSchema = () => z.number()
-  .min(-MAX_SORT_ORDER, { message: `must be between -${MAX_SORT_ORDER} and ${MAX_SORT_ORDER}` })
-  .max(MAX_SORT_ORDER, { message: `must be between -${MAX_SORT_ORDER} and ${MAX_SORT_ORDER}` });
+/** A priority, tasks and habits alike: the board's four columns, 1 critical .. 4 low. */
+const prioritySchema = () => z.number().int()
+  .min(MIN_PRIORITY, { message: `must be between ${MIN_PRIORITY} and ${MAX_PRIORITY}` })
+  .max(MAX_PRIORITY, { message: `must be between ${MIN_PRIORITY} and ${MAX_PRIORITY}` });
 /** A chunk size (task min/max, settings defaults), at most MAX_CHUNK_MS. */
 const chunkMsSchema = () => z.number().int().max(MAX_CHUNK_MS, { message: `must be at most ${MAX_CHUNK_MS / MS_PER_DAY} days` });
 /** Weekly windows (working hours, category hours): at most MAX_WEEKLY_WINDOWS rows. */
@@ -76,10 +76,8 @@ export const TOO_MANY_PIECES = {
 
 const taskFieldsSchema = z.object({
   title: titleSchema(),
-  // Any 32-bit whole number, as the board reads it (≤ 1 critical, ≥ 4 low); every app writer sends 1..4.
-  priority: z.number().int()
-    .min(MIN_TASK_PRIORITY, { message: `must be between ${MIN_TASK_PRIORITY} and ${MAX_TASK_PRIORITY}` })
-    .max(MAX_TASK_PRIORITY, { message: `must be between ${MIN_TASK_PRIORITY} and ${MAX_TASK_PRIORITY}` }),
+  // A row stored outside 1..4 keeps working: a PATCH that does not send priority leaves it alone.
+  priority: prioritySchema(),
   durationMs: z.number().int().positive().max(MAX_TASK_DURATION_MS, { message: `must be at most ${MAX_TASK_DURATION_MS / MS_PER_DAY} days` }),
   dueBy: isoDatetime().nullable().optional(),
   // No floor beyond positive: an unsplit task has min = max = duration, and MCP allows 1-minute chunks.
@@ -87,7 +85,8 @@ const taskFieldsSchema = z.object({
   maxChunkMs: chunkMsSchema().positive(),
   categoryId: z.string().nullable().optional(),
   notBefore: isoDatetime().nullable().optional(),
-  sortOrder: sortOrderSchema().optional(),
+  // Any finite number (a Float column; z.number() refuses Infinity/NaN).
+  sortOrder: z.number().optional(),
 });
 export const createTaskSchema = taskFieldsSchema.refine((b) => b.minChunkMs <= b.maxChunkMs, refineParams(CHUNK_ORDER));
 // Partial: chunk order is checked in the route against the stored row, and only when the
@@ -113,9 +112,7 @@ export const preferredWindowInOrder = (start: number | null | undefined, end: nu
 const habitFieldsSchema = z.object({
   title: titleSchema(),
   // The four levels tasks use: 1 critical .. 4 low.
-  priority: z.number().int()
-    .min(MIN_HABIT_PRIORITY, { message: `must be between ${MIN_HABIT_PRIORITY} and ${MAX_HABIT_PRIORITY}` })
-    .max(MAX_HABIT_PRIORITY, { message: `must be between ${MIN_HABIT_PRIORITY} and ${MAX_HABIT_PRIORITY}` }),
+  priority: prioritySchema(),
   chunkMs: z.number().int()
     .min(MIN_HABIT_CHUNK_MS, { message: `must be at least ${MIN_HABIT_CHUNK_MS / MS_PER_MINUTE} minutes` })
     .max(MAX_HABIT_CHUNK_MS, { message: `must be at most ${MAX_HABIT_CHUNK_MS / (60 * MS_PER_MINUTE)} hours` }),
@@ -202,7 +199,7 @@ export const createSubtaskSchema = z.object({
 export const updateSubtaskSchema = z.object({
   title: titleSchema().optional(),
   done: z.boolean().optional(),
-  sortOrder: sortOrderSchema().optional(),
+  sortOrder: z.number().optional(),
 }).refine(
   (b) => b.title !== undefined || b.done !== undefined || b.sortOrder !== undefined,
   { message: 'title, done, or sortOrder is required' },

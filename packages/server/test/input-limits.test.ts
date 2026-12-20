@@ -102,20 +102,20 @@ const cases: Case[] = [
     ],
   },
   {
-    name: 'task priority fits the 32-bit Int column', method: 'POST', url: '/tasks',
-    ok: [{ ...taskBody, priority: 2 ** 31 - 1 }, { ...taskBody, priority: -(2 ** 31) }, { ...taskBody, priority: -5 }],
+    name: 'task priority 1..4', method: 'POST', url: '/tasks',
+    ok: [{ ...taskBody, priority: 1 }, { ...taskBody, priority: 4 }],
     bad: [
-      [{ ...taskBody, priority: INT32_OVER }, 'priority: must be between -2147483648 and 2147483647'],
-      [{ ...taskBody, priority: -(2 ** 31) - 1 }, 'priority: must be between -2147483648 and 2147483647'],
+      [{ ...taskBody, priority: 0 }, 'priority: must be between 1 and 4'],
+      [{ ...taskBody, priority: 5 }, 'priority: must be between 1 and 4'],
+      [{ ...taskBody, priority: -5 }, 'priority: must be between 1 and 4'],
+      [{ ...taskBody, priority: INT32_OVER }, 'priority: must be between 1 and 4'],
     ],
   },
   {
-    name: 'task sortOrder within ±1e9', method: 'POST', url: '/tasks',
-    ok: [{ ...taskBody, sortOrder: 1e9 }, { ...taskBody, sortOrder: -1e9 }],
-    bad: [
-      [{ ...taskBody, sortOrder: 1e9 + 1 }, 'sortOrder: must be between -1000000000 and 1000000000'],
-      [{ ...taskBody, sortOrder: -1e9 - 1 }, 'sortOrder: must be between -1000000000 and 1000000000'],
-    ],
+    // No magnitude bound (owner 2026-12-19): any finite number, as before.
+    name: 'task sortOrder: any finite number', method: 'POST', url: '/tasks',
+    ok: [{ ...taskBody, sortOrder: 1e9 }, { ...taskBody, sortOrder: 1e12 }, { ...taskBody, sortOrder: -1e12 }],
+    bad: [],
   },
   {
     name: 'task pieces: ceil(durationMs / minChunkMs) ≤ 200', method: 'POST', url: '/tasks',
@@ -127,14 +127,14 @@ const cases: Case[] = [
   },
   {
     name: 'PATCH task fields', method: 'PATCH', url: '/tasks/t1',
-    ok: [{ title: chars(500) }, { durationMs: 200 * 30 * MIN }, { maxChunkMs: WEEK }, { sortOrder: -1e9 }, { priority: 2 ** 31 - 1 }],
+    ok: [{ title: chars(500) }, { durationMs: 200 * 30 * MIN }, { maxChunkMs: WEEK }, { sortOrder: -1e12 }, { priority: 1 }],
     bad: [
       [{ title: chars(501) }, 'title: must be at most 500 characters'],
       [{ durationMs: INT32_OVER }, 'durationMs: must be at most 7 days'],
       [{ maxChunkMs: WEEK + 1 }, 'maxChunkMs: must be at most 7 days'],
       [{ minChunkMs: INT32_OVER }, 'minChunkMs: must be at most 7 days'],
-      [{ sortOrder: 1e9 + 1 }, 'sortOrder: must be between -1000000000 and 1000000000'],
-      [{ priority: INT32_OVER }, 'priority: must be between -2147483648 and 2147483647'],
+      [{ priority: 5 }, 'priority: must be between 1 and 4'],
+      [{ priority: INT32_OVER }, 'priority: must be between 1 and 4'],
     ],
   },
   // ── habits ──
@@ -237,10 +237,9 @@ const cases: Case[] = [
   },
   {
     name: 'PATCH subtask title and sortOrder', method: 'PATCH', url: '/subtasks/s1',
-    ok: [{ title: chars(500) }, { sortOrder: 1e9 }],
+    ok: [{ title: chars(500) }, { sortOrder: 1e12 }],
     bad: [
       [{ title: chars(501) }, 'title: must be at most 500 characters'],
-      [{ sortOrder: -1e9 - 1 }, 'sortOrder: must be between -1000000000 and 1000000000'],
     ],
   },
   // ── calendar events (and blocked time) ──
@@ -349,5 +348,29 @@ describe('rows stored past a limit before it existed stay editable', () => {
     const { send } = await setup({ calendarEvents: [eventRow({ title: chars(600) })], subtasks: [subtaskRow({ title: chars(600) })] });
     expect((await send('PATCH', '/calendar/events/e1', { startsAt: '2026-01-06T11:00:00Z', endsAt: '2026-01-06T11:30:00Z' })).statusCode).toBe(200);
     expect((await send('PATCH', '/subtasks/s1', { done: true })).statusCode).toBe(200);
+  });
+});
+
+describe('sortOrder: a non-finite number is refused', () => {
+  // JSON cannot spell Infinity, but 1e999 parses to it: z.number() refuses it (no other bound).
+  it.each([['/tasks', 'POST', `{"title":"T","priority":4,"durationMs":3600000,"minChunkMs":1800000,"maxChunkMs":3600000,"sortOrder":1e999}`],
+    ['/tasks/t1', 'PATCH', '{"sortOrder":1e999}'], ['/subtasks/s1', 'PATCH', '{"sortOrder":-1e999}']])('%s %s', async (url, method, payload) => {
+    const { app, headers, deps } = await setup();
+    const res = await app.inject({ method: method as 'POST' | 'PATCH', url, headers: { ...headers, 'content-type': 'application/json' }, payload });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe('validation_error');
+    expect((await deps.repos.tasks.findById('u1', 't1'))!.sortOrder).toBe(0);
+  });
+});
+
+describe('a task stored with a priority outside 1..4', () => {
+  it('saves every other field (drawer save, column reorder) and keeps its priority; sending one holds it to 1..4', async () => {
+    const { send, deps } = await setup({ tasks: [taskRow({ priority: 9 })] });
+    for (const patch of [{ title: 'Renamed', durationMs: 2 * HOUR, minChunkMs: 30 * MIN, maxChunkMs: HOUR, dueBy: null, notBefore: null, categoryId: null }, { sortOrder: 12.5 }]) {
+      expect((await send('PATCH', '/tasks/t1', patch)).statusCode, JSON.stringify(patch)).toBe(200);
+    }
+    expect(await deps.repos.tasks.findById('u1', 't1')).toMatchObject({ title: 'Renamed', priority: 9, sortOrder: 12.5 });
+    expect((await send('PATCH', '/tasks/t1', { priority: 9 })).json()).toEqual({ code: 'validation_error', message: 'priority: must be between 1 and 4' });
+    expect((await send('PATCH', '/tasks/t1', { priority: 2 })).statusCode).toBe(200);
   });
 });
