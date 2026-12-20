@@ -133,6 +133,14 @@ describe('UserRepository', () => {
       expect(await repo.findById(u.id)).toMatchObject({ googleId: 'g-relinked', googleRefreshToken: 'enc-r' });
     });
 
+    it('with expect.email, writes nothing once the row\'s email changed after the lookup', async () => {
+      const u = await repo.create({ email: 'gl6@example.com' });
+      await repo.update(u.id, { email: 'gl6-changed@example.com' });
+      expect(await repo.setGoogleLink(u.id, link, { googleId: null, passwordless: true, email: 'gl6@example.com' })).toBe(false);
+      expect((await repo.findById(u.id))?.googleId).toBeNull();
+      expect(await repo.setGoogleLink(u.id, link, { googleId: null, passwordless: true, email: 'gl6-changed@example.com' })).toBe(true);
+    });
+
     it('a Google id another user holds is a ConflictError, and a missing user is no write', async () => {
       await repo.create({ email: 'gl5a@example.com', googleId: 'g-taken' });
       const u = await repo.create({ email: 'gl5b@example.com' });

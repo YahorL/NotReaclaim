@@ -71,6 +71,14 @@ describe('auth', () => {
       expect(res.headers.location).toBe(`${WEB}/auth/callback#error=google_email_taken`);
       expect((await ctx.users.findById('u5'))?.googleId).toBeNull();
     });
+
+    it('refuses when the account\'s email changed between the lookup and the link', async () => {
+      const ctx = buildTestApp({ webClientUrl: WEB, users: [user({ email: 'someone-else@example.com' })] as never });
+      vi.spyOn(ctx.users, 'findByEmail').mockResolvedValueOnce(user({}) as never); // the stale read, old email
+      const res = await googleCallback(ctx.app, await startGoogleFlow(ctx.app));
+      expect(res.headers.location).toBe(`${WEB}/auth/callback#error=google_email_taken`);
+      expect((await ctx.users.findById('u5'))?.googleId).toBeNull();
+    });
   });
 
   it('branch 1 refreshes only the token, and refuses if the holder re-linked another Google account meanwhile', async () => {

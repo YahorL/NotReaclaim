@@ -367,9 +367,10 @@ export function fakeUserRepo(seed: User[] = []) {
       const updated = { ...u, ...data }; byId.set(id, updated); return updated;
     },
     /** Mirrors the repository's compare-and-set link: writes only while the row still matches. */
-    async setGoogleLink(id: string, link: { googleId: string; googleRefreshToken: string }, expect: { googleId: string | null; passwordless?: boolean }) {
+    async setGoogleLink(id: string, link: { googleId: string; googleRefreshToken: string }, expect: { googleId: string | null; passwordless?: boolean; email?: string }) {
       const u = byId.get(id);
       if (!u || u.googleId !== expect.googleId || (expect.passwordless && u.passwordHash != null)) return false;
+      if (expect.email !== undefined && u.email !== expect.email) return false;
       if ([...byId.values()].some((o) => o.id !== id && o.googleId === link.googleId)) throw new ConflictError('Unique constraint violation');
       byId.set(id, { ...u, ...link });
       return true;

@@ -140,8 +140,10 @@ tokens are not indefinite.
        + default Settings; `invite` creates it only if a valid invite code was carried
        through the OAuth `state` (collected on the sign-in/register page before redirect);
        `closed` rejects with a friendly message. (Owner bootstrap in `closed` mode does not
-       hit this branch — the admin CLI pre-creates the owner account, so the owner's Google
-       sign-in resolves via branch 2 = link-by-email.)
+       hit this branch — the admin CLI pre-creates the owner account. *(Updated 2026-12-19.)*
+       The owner's Google sign-in links it via branch 2 only if that account has no password
+       and no Google link — `create-user --google-only`; an owner created with a password signs
+       in with it and uses Connect Google in Settings.)
   - Requires fetching the Google account **email** (from `id_token`/userinfo). Extend the
     google token service so `connectFromCode` returns the email, or add a userinfo lookup.
 

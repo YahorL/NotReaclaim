@@ -187,7 +187,7 @@ function registerGoogleSignIn(app: FastifyInstance, deps: AppDeps, inviteAccepte
        * The clear is the same conditional write the token service uses, so a concurrent refresh
        * or a second callback can't announce the recovery twice.
        */
-      const link = async (userId: string, expect?: { googleId: string | null; passwordless?: boolean }): Promise<boolean> => {
+      const link = async (userId: string, expect?: { googleId: string | null; passwordless?: boolean; email?: string }): Promise<boolean> => {
         const grant = { googleId: googleUserId, googleRefreshToken: encryptedRefreshToken };
         if (expect) {
           if (!(await deps.repos.users.setGoogleLink(userId, grant, expect))) return false;
@@ -253,13 +253,18 @@ function registerGoogleSignIn(app: FastifyInstance, deps: AppDeps, inviteAccepte
       // verifies the email an account registered or changed to, so linking a password account by
       // email would hand the address owner's Google id and calendar token to whoever set that
       // password. And a sign-in never moves a link: that is Settings' job, signed in. The link is
-      // a compare-and-set on both conditions, so a refused one changes nothing.
+      // a compare-and-set on both conditions (and on the email it matched), so a refused one
+      // changes nothing.
+      // INVARIANT: a row with no password and no Google link is only ever an admin-made
+      // `--google-only` account nobody has signed into (see users.setGoogleLink). A future
+      // "disconnect Google" / "remove password" feature must keep a password or end the account's
+      // sessions, or this branch hands that account to whoever owns the email's Google account.
       const byEmail = await deps.repos.users.findByEmail(email);
       if (byEmail) {
         if (byEmail.passwordHash != null || byEmail.googleId != null) return signInRaceWinner('google_email_taken', 409);
         let linked: boolean;
         try {
-          linked = await link(byEmail.id, { googleId: null, passwordless: true });
+          linked = await link(byEmail.id, { googleId: null, passwordless: true, email: byEmail.email });
         } catch (err) {
           if (err instanceof ConflictError) return signInRaceWinner('google_sign_in_conflict', 409);
           throw err;
