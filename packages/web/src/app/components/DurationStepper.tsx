@@ -25,9 +25,13 @@ const BTN = 'btn-glass focus-ring grid shrink-0 place-items-center rounded-full 
 const BTN_DEFAULT = `${BTN} h-[34px] w-[34px]`;
 const BTN_COMPACT = `${BTN} h-[30px] w-[30px]`;
 
-/** Human duration + round glass −/+ buttons stepping ±15 min (floor 15 min). `size` scales the icons. */
-export function DurationStepper({ valueMs, onChange, disabled = false, label, size = DEFAULT_SIZE }: {
-  valueMs: number; onChange: (ms: number) => void; disabled?: boolean; label: string; size?: number;
+/**
+ * Human duration + round glass −/+ buttons stepping ±15 min (floor 15 min). `size` scales the icons.
+ * `maxMs`: + is disabled once a step would pass it; − from a value above it (one stored before the
+ * limit) lands on it in one press.
+ */
+export function DurationStepper({ valueMs, onChange, disabled = false, label, size = DEFAULT_SIZE, maxMs }: {
+  valueMs: number; onChange: (ms: number) => void; disabled?: boolean; label: string; size?: number; maxMs?: number;
 }) {
   const compact = size < DEFAULT_SIZE;
   const btn = compact ? BTN_COMPACT : BTN_DEFAULT;
@@ -36,10 +40,10 @@ export function DurationStepper({ valueMs, onChange, disabled = false, label, si
     <div data-testid="duration-stepper" data-compact={compact || undefined} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
       <span data-testid="duration-value" className={compact ? VALUE_COMPACT : VALUE_DEFAULT}>{durationLabel(valueMs)}</span>
       <div className="ml-auto flex shrink-0 gap-2">
-        <button type="button" aria-label={`decrease ${label}`} disabled={disabled} onClick={() => onChange(Math.max(STEP, valueMs - STEP))} className={btn}>
+        <button type="button" aria-label={`decrease ${label}`} disabled={disabled} onClick={() => onChange(maxMs !== undefined && valueMs > maxMs ? maxMs : Math.max(STEP, valueMs - STEP))} className={btn}>
           <Icons.minus size={icon} className="[stroke-width:2.2]" />
         </button>
-        <button type="button" aria-label={`increase ${label}`} disabled={disabled} onClick={() => onChange(valueMs + STEP)} className={btn}>
+        <button type="button" aria-label={`increase ${label}`} disabled={disabled || (maxMs !== undefined && valueMs + STEP > maxMs)} onClick={() => onChange(valueMs + STEP)} className={btn}>
           <Icons.plus size={icon} className="[stroke-width:2.2]" />
         </button>
       </div>

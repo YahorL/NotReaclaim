@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import * as z from 'zod';
-import { computeSpentMs, isFrozenTaskRow, isPinnedRow } from '@notreclaim/core';
+import { computeSpentMs, exceedsMaxPieces, isFrozenTaskRow, isPinnedRow } from '@notreclaim/core';
 import { NotFoundError, type CategoryRepository, type ScheduledBlock, type Settings, type Task } from '@notreclaim/db';
 import { prefetchAccessToken, type PrefetchedToken } from '../google-writeback.js';
 import { endRunningPiecesUnderLock } from '../running-pieces.js';
@@ -8,7 +8,7 @@ import { deleteWithMirroredEvents } from '../owner-delete.js';
 import { removeUnadoptedEventsDetached } from '../unadopted-events.js';
 import type { AppDeps } from '../app.js';
 import { dataChanged } from '../events.js';
-import { CHUNK_ORDER, type createTaskSchema, type updateTaskSchema } from '../schemas.js';
+import { CHUNK_ORDER, TOO_MANY_PIECES, type createTaskSchema, type updateTaskSchema } from '../schemas.js';
 import type { ServiceContext } from './context.js';
 
 export type CreateTaskBody = z.infer<typeof createTaskSchema>;
@@ -73,6 +73,9 @@ export async function createTask(
   ctx: ServiceContext, userId: string, body: CreateTaskBody,
 ): Promise<{ task: Task; replan: Promise<void> }> {
   const { deps } = ctx;
+  // Here, not in the schema: the MCP tools build their body from minutes and settings defaults and
+  // come through this service too, and a PATCH checks the same rule on the merged row (below).
+  if (exceedsMaxPieces(body.durationMs, body.minChunkMs)) throw new z.ZodError([{ code: 'custom', ...TOO_MANY_PIECES }]);
   await assertOwnCategory(deps.repos.categories, userId, body.categoryId);
   const task = await deps.repos.tasks.create(userId, {
     ...body,
@@ -84,7 +87,9 @@ export async function createTask(
 }
 
 /**
- * Applies a partial update. The chunk order is checked against the merged values; a status
+ * Applies a partial update. The chunk order (when min or max is sent) and the piece limit (when the
+ * duration or min is sent) are checked against the merged values, so a row stored before either
+ * rule stays editable in every other field; a status
  * change sets or clears `completedAt`; a status that leaves the plan clears the task's pause after
  * Stop and ends its running pieces under the lock. The replan starts only after that section has returned.
  */
@@ -95,11 +100,16 @@ export async function updateTask(
   const now = deps.now();
   const { dueBy: dueByStr, notBefore: nbStr, ...rest } = body;
   await assertOwnCategory(deps.repos.categories, userId, rest.categoryId);
-  if (rest.minChunkMs !== undefined || rest.maxChunkMs !== undefined) {
+  const touchesOrder = rest.minChunkMs !== undefined || rest.maxChunkMs !== undefined;
+  const touchesPieces = rest.durationMs !== undefined || rest.minChunkMs !== undefined;
+  if (touchesOrder || touchesPieces) {
     const stored = await deps.repos.tasks.findById(userId, id);
     if (!stored) throw new NotFoundError(`Task ${id} not found`);
-    if ((rest.minChunkMs ?? stored.minChunkMs) > (rest.maxChunkMs ?? stored.maxChunkMs)) {
+    if (touchesOrder && (rest.minChunkMs ?? stored.minChunkMs) > (rest.maxChunkMs ?? stored.maxChunkMs)) {
       throw new z.ZodError([{ code: 'custom', ...CHUNK_ORDER }]);
+    }
+    if (touchesPieces && exceedsMaxPieces(rest.durationMs ?? stored.durationMs, rest.minChunkMs ?? stored.minChunkMs)) {
+      throw new z.ZodError([{ code: 'custom', ...TOO_MANY_PIECES }]);
     }
   }
   const data = {

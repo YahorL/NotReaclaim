@@ -9,6 +9,7 @@ import { useZoneChange } from '../settings/useTimezone';
 import { isActiveTask } from '../priorities/priorityBucket';
 import { endedSlotRefusal } from './endedSlot';
 import { useRerenderAt } from '../lib/useRerenderAt';
+import { MAX_TITLE_LENGTH } from '../lib/limits';
 
 export interface CreatePopoverProps {
   dayStartMs: number;
@@ -189,6 +190,7 @@ export function CreatePopover({ dayStartMs, startMin, topPct, onClose, align = '
         <input
           autoFocus
           data-testid="create-title"
+          maxLength={MAX_TITLE_LENGTH}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}

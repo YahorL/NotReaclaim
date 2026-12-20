@@ -20,6 +20,7 @@ import { CHECKBOX, INPUT } from '../forms/controls';
 import { usePrefersReducedMotion } from '../../theme/usePrefersReducedMotion';
 import { useToast } from './ToastProvider';
 import { useRecentlyCreated } from './RecentlyCreated';
+import { MAX_CATEGORY_NAME_LENGTH, MAX_CHUNK_MS, MAX_TASK_DURATION_MS, MAX_TITLE_LENGTH } from '../lib/limits';
 
 /** Mon–Fri 09:00–17:00: the week a brand-new account gets (server `DEFAULT_WORKING_HOURS` in packages/server/src/auth/user-defaults.ts). */
 const FALLBACK_WORKING_HOURS = [1, 2, 3, 4, 5].map((weekday) => ({ weekday, startMinute: 540, endMinute: 1020 }));
@@ -213,6 +214,7 @@ export function NewTaskModal({ onClose, now = () => Date.now(), opener }: NewTas
               ref={nameRef}
               autoFocus
               autoComplete="off"
+              maxLength={MAX_TITLE_LENGTH}
               value={form.title}
               onChange={(e) => { setTitleTouched(true); set('title', e.target.value); }}
               onKeyDown={onNameKeyDown}
@@ -227,7 +229,8 @@ export function NewTaskModal({ onClose, now = () => Date.now(), opener }: NewTas
 
         <div data-testid="duration-priority-row" className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <FieldBox label="Duration">
-            <div className="pt-1.5"><DurationStepper label="duration" valueMs={form.durationMs} onChange={(ms) => set('durationMs', ms)} /></div>
+            <div className="pt-1.5"><DurationStepper label="duration" maxMs={MAX_TASK_DURATION_MS} valueMs={form.durationMs} onChange={(ms) => set('durationMs', ms)} /></div>
+            {errors.durationMs && <p data-testid="err-durationMs" className={FIELD_ERROR}>{errors.durationMs}</p>}
           </FieldBox>
           <div className="flex min-w-0 flex-col gap-2 px-0.5 py-2.5">
             <span aria-hidden="true" className="text-[13px] font-medium text-fg-2">Priority</span>
@@ -254,10 +257,11 @@ export function NewTaskModal({ onClose, now = () => Date.now(), opener }: NewTas
         {form.split && (
           <div data-testid="chunk-row" className="grid animate-expand grid-cols-1 gap-3 sm:grid-cols-2">
             <FieldBox label="Min duration">
-              <div className="pt-1.5"><DurationStepper label="min" valueMs={form.minChunkMs} onChange={(ms) => set('minChunkMs', ms)} /></div>
+              <div className="pt-1.5"><DurationStepper label="min" maxMs={MAX_CHUNK_MS} valueMs={form.minChunkMs} onChange={(ms) => set('minChunkMs', ms)} /></div>
+              {errors.minChunkMs && <p data-testid="err-minChunkMs" className={FIELD_ERROR}>{errors.minChunkMs}</p>}
             </FieldBox>
             <FieldBox label="Max duration">
-              <div className="pt-1.5"><DurationStepper label="max" valueMs={form.maxChunkMs} onChange={(ms) => set('maxChunkMs', ms)} /></div>
+              <div className="pt-1.5"><DurationStepper label="max" maxMs={MAX_CHUNK_MS} valueMs={form.maxChunkMs} onChange={(ms) => set('maxChunkMs', ms)} /></div>
               {errors.maxChunkMs && <p data-testid="err-maxChunkMs" className={FIELD_ERROR}>{errors.maxChunkMs}</p>}
             </FieldBox>
           </div>
@@ -288,6 +292,7 @@ export function NewTaskModal({ onClose, now = () => Date.now(), opener }: NewTas
                 data-testid="new-category-name"
                 aria-label="New category name"
                 autoFocus
+                maxLength={MAX_CATEGORY_NAME_LENGTH}
                 value={newCatName}
                 onChange={(e) => setNewCatName(e.target.value)}
                 onKeyDown={onCategoryKeyDown}

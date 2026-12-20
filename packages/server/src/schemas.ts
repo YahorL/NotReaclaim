@@ -1,5 +1,9 @@
 import * as z from 'zod';
-import { isValidTimezone, MAX_HORIZON_DAYS } from '@notreclaim/core';
+import {
+  isValidTimezone, MAX_CATEGORY_NAME_LENGTH, MAX_CHUNK_MS, MAX_ELIGIBLE_DAYS, MAX_HABIT_CHUNK_MS, MAX_HABIT_PER_PERIOD,
+  MAX_HORIZON_DAYS, MAX_PRIORITY, MAX_TASK_DURATION_MS, MAX_TASK_PIECES,
+  MAX_TITLE_LENGTH, MAX_WEEKLY_WINDOWS, MIN_DEFAULT_CHUNK_MS, MIN_HABIT_CHUNK_MS, MIN_PRIORITY,
+} from '@notreclaim/core';
 
 /**
  * A UTC ISO datetime (`Z`, no offset) as the API has always taken it: seconds and any fraction
@@ -14,6 +18,23 @@ const isoDatetime = () => z.string().check((ctx) => {
     ctx.issues.push({ code: 'invalid_format', format: 'datetime', pattern: UTC_DATETIME.source, input: ctx.value, continue: true });
   }
 });
+
+// Input limits (core limits.ts). Each is a function so every field builds its own schema and its own
+// message object: zod 4 rewrites a params object it is handed, so none may be shared. Every bound
+// also keeps a whole number inside its 32-bit Int column, where a larger one was a Prisma 500.
+const MS_PER_MINUTE = 60_000;
+const MS_PER_DAY = 24 * 60 * MS_PER_MINUTE;
+/** A title: tasks, habits, subtasks and calendar events. */
+const titleSchema = () => z.string().min(1).max(MAX_TITLE_LENGTH, { message: `must be at most ${MAX_TITLE_LENGTH} characters` });
+/** A priority, tasks and habits alike: the board's four columns, 1 critical .. 4 low. */
+const prioritySchema = () => z.number().int()
+  .min(MIN_PRIORITY, { message: `must be between ${MIN_PRIORITY} and ${MAX_PRIORITY}` })
+  .max(MAX_PRIORITY, { message: `must be between ${MIN_PRIORITY} and ${MAX_PRIORITY}` });
+/** A chunk size (task min/max, settings defaults), at most MAX_CHUNK_MS. */
+const chunkMsSchema = () => z.number().int().max(MAX_CHUNK_MS, { message: `must be at most ${MAX_CHUNK_MS / MS_PER_DAY} days` });
+/** Weekly windows (working hours, category hours): at most MAX_WEEKLY_WINDOWS rows. */
+const weeklyWindowsSchema = () => z.array(workingHourEntrySchema)
+  .max(MAX_WEEKLY_WINDOWS, { message: `must be at most ${MAX_WEEKLY_WINDOWS} windows` });
 
 export const idParamSchema = z.object({ id: z.string().min(1) });
 
@@ -46,15 +67,26 @@ export const consentQuerySchema = z.object({ invite: z.string().min(1).optional(
 // Messages on a field path read after the field name: the 400 body says "minChunkMs: must not…".
 export const CHUNK_ORDER = { message: 'must not exceed maxChunkMs', path: ['minChunkMs'] };
 
+// The task service's merged check (services/tasks.ts), for create and for a PATCH that touches the
+// duration or the min chunk: a task is cut into at most MAX_TASK_PIECES pieces. No field path and
+// no field names: the same words read right over HTTP (ms fields) and MCP (minute fields).
+export const TOO_MANY_PIECES = {
+  message: `a task is cut into at most ${MAX_TASK_PIECES} pieces: use a longer minimum chunk or a shorter task`,
+  path: [] as string[],
+};
+
 const taskFieldsSchema = z.object({
-  title: z.string().min(1),
-  priority: z.number().int(),
-  durationMs: z.number().int().positive(),
+  title: titleSchema(),
+  // A row stored outside 1..4 keeps working: a PATCH that does not send priority leaves it alone.
+  priority: prioritySchema(),
+  durationMs: z.number().int().positive().max(MAX_TASK_DURATION_MS, { message: `must be at most ${MAX_TASK_DURATION_MS / MS_PER_DAY} days` }),
   dueBy: isoDatetime().nullable().optional(),
-  minChunkMs: z.number().int().positive(),
-  maxChunkMs: z.number().int().positive(),
+  // No floor beyond positive: an unsplit task has min = max = duration, and MCP allows 1-minute chunks.
+  minChunkMs: chunkMsSchema().positive(),
+  maxChunkMs: chunkMsSchema().positive(),
   categoryId: z.string().nullable().optional(),
   notBefore: isoDatetime().nullable().optional(),
+  // Any finite number (a Float column; z.number() refuses Infinity/NaN).
   sortOrder: z.number().optional(),
 });
 export const createTaskSchema = taskFieldsSchema.refine((b) => b.minChunkMs <= b.maxChunkMs, refineParams(CHUNK_ORDER));
@@ -79,11 +111,17 @@ export const preferredWindowInOrder = (start: number | null | undefined, end: nu
   start == null || end == null || start < end;
 
 const habitFieldsSchema = z.object({
-  title: z.string().min(1),
-  priority: z.number().int(),
-  chunkMs: z.number().int().positive(),
-  perPeriod: z.number().int().positive(),
-  eligibleDays: z.array(z.number().int().min(0).max(6)),
+  title: titleSchema(),
+  // The four levels tasks use: 1 critical .. 4 low.
+  priority: prioritySchema(),
+  chunkMs: z.number().int()
+    .min(MIN_HABIT_CHUNK_MS, { message: `must be at least ${MIN_HABIT_CHUNK_MS / MS_PER_MINUTE} minutes` })
+    .max(MAX_HABIT_CHUNK_MS, { message: `must be at most ${MAX_HABIT_CHUNK_MS / (60 * MS_PER_MINUTE)} hours` }),
+  // At most once a day, so more than 7 a week never places more. A row stored above it plans as 7 (core planningPerPeriod).
+  perPeriod: z.number().int().positive().max(MAX_HABIT_PER_PERIOD, { message: `must be at most ${MAX_HABIT_PER_PERIOD} times per week` }),
+  eligibleDays: z.array(z.number().int().min(0).max(6))
+    .max(MAX_ELIGIBLE_DAYS, { message: `must be at most ${MAX_ELIGIBLE_DAYS} days` })
+    .refine((days) => new Set(days).size === days.length, { message: 'must not repeat a day' }),
   periodType: z.enum(['week']).optional(),
   preferredStartMinute: minuteOfDaySchema.nullable().optional(),
   preferredEndMinute: minuteOfDaySchema.nullable().optional(),
@@ -114,12 +152,12 @@ const bufferMsSchema = z.number().int().nonnegative().max(24 * 60 * 60_000, { me
 const settingsFieldsSchema = z.object({
   timezone: z.string().refine(isValidTimezone, { message: 'must be a valid IANA time zone' }),
   // An empty week is allowed here (unlike category windows): it means "no working hours".
-  workingHours: z.array(workingHourEntrySchema),
+  workingHours: weeklyWindowsSchema(),
   // Capped: planning cost grows with the horizon (a huge one stalled every user's replans and
   // passed year 9999). A row stored before the cap plans as the cap (core planningHorizonDays).
   horizonDays: z.number().int().positive().max(MAX_HORIZON_DAYS, { message: `must be at most ${MAX_HORIZON_DAYS} days` }).optional(),
-  defaultMinChunkMs: z.number().int().positive(),
-  defaultMaxChunkMs: z.number().int().positive(),
+  defaultMinChunkMs: chunkMsSchema().min(MIN_DEFAULT_CHUNK_MS, { message: `must be at least ${MIN_DEFAULT_CHUNK_MS / MS_PER_MINUTE} minutes` }),
+  defaultMaxChunkMs: chunkMsSchema().positive(),
   meetingBufferMs: bufferMsSchema.optional(),
   taskBufferMs: bufferMsSchema.optional(),
   requireStartToTrack: z.boolean().optional(),
@@ -141,14 +179,14 @@ export const patchSettingsSchema = settingsFieldsSchema.partial().refine(
 );
 
 export const createCategorySchema = z.object({
-  name: z.string().min(1),
-  windows: z.array(workingHourEntrySchema).min(1),
+  name: z.string().min(1).max(MAX_CATEGORY_NAME_LENGTH, { message: `must be at most ${MAX_CATEGORY_NAME_LENGTH} characters` }),
+  windows: weeklyWindowsSchema().min(1),
   color: hexColorSchema,
 });
 
 export const updateCategorySchema = z.object({
-  name: z.string().min(1).optional(),
-  windows: z.array(workingHourEntrySchema).min(1).nullable().optional(),
+  name: z.string().min(1).max(MAX_CATEGORY_NAME_LENGTH, { message: `must be at most ${MAX_CATEGORY_NAME_LENGTH} characters` }).optional(),
+  windows: weeklyWindowsSchema().min(1).nullable().optional(),
   color: hexColorSchema,
 }).refine(
   (b) => b.name !== undefined || b.windows !== undefined || b.color !== undefined,
@@ -157,10 +195,10 @@ export const updateCategorySchema = z.object({
 
 export const createSubtaskSchema = z.object({
   taskId: z.string().min(1),
-  title: z.string().min(1),
+  title: titleSchema(),
 });
 export const updateSubtaskSchema = z.object({
-  title: z.string().min(1).optional(),
+  title: titleSchema().optional(),
   done: z.boolean().optional(),
   sortOrder: z.number().optional(),
 }).refine(
@@ -175,7 +213,7 @@ export const rangeQuerySchema = z.object({
 
 export const createCalendarEventSchema = z
   .object({
-    title: z.string().min(1),
+    title: titleSchema(),
     startsAt: isoDatetime(),
     endsAt: isoDatetime(),
     // 'blocked' = local busy time (relax/personal): busy in the engine, never sent to Google.
@@ -185,7 +223,7 @@ export const createCalendarEventSchema = z
 
 export const updateCalendarEventSchema = z
   .object({
-    title: z.string().min(1).optional(),
+    title: titleSchema().optional(),
     startsAt: isoDatetime().optional(),
     endsAt: isoDatetime().optional(),
   })

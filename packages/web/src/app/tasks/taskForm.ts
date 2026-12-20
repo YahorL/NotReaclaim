@@ -1,5 +1,7 @@
 import type { CreateTaskInput, Task, UpdateTaskInput } from '../../api/types';
 import { isoToZonedInput, zonedDayAtInput, zonedInputToIso } from '../lib/datetimeLocal';
+import { formatDurationShort } from '../lib/duration';
+import { MAX_CHUNK_MS, MAX_TASK_DURATION_MS, MAX_TASK_PIECES, MAX_TITLE_LENGTH, TITLE_TOO_LONG, exceedsMaxPieces, titleLength } from '../lib/limits';
 
 /**
  * The fields shared by the task edit drawer and the new-task modal. The date fields are wall-clock
@@ -34,17 +36,37 @@ export function dateFieldToIso(local: string, zone: string): string | null | und
   return zonedInputToIso(local, zone) ?? undefined;
 }
 
+/** The smallest min chunk that keeps a task of `durationMs` within MAX_TASK_PIECES pieces, as a label (whole minutes, rounded up). */
+export function minChunkForPiecesLabel(durationMs: number): string {
+  return formatDurationShort(Math.ceil(durationMs / MAX_TASK_PIECES / 60_000) * 60_000);
+}
+
+/** The fields the limits (lib/limits.ts) read, as the server holds them. */
+export type StoredTaskSizes = Pick<TaskFormState, 'title' | 'durationMs' | 'minChunkMs' | 'maxChunkMs'>;
+
 /**
- * Shared validation. `checkChunkOrder` gates the min ≤ max rule: the create form only applies it
- * when splitting, because unsplit chunks collapse to the duration. Both date fields are checked in
- * `zone`, the zone the payload builders convert them in.
+ * Shared validation. `checkChunkOrder` gates the min ≤ max rule and the piece limit: the create
+ * form only applies them when splitting, because unsplit chunks collapse to the duration. Both date
+ * fields are checked in `zone`, the zone the payload builders convert them in. `stored` (the edit
+ * drawer): a value the server already holds past a limit is not held to it while unchanged — the
+ * save leaves it out (`withoutUnchangedOverLimit`) — only once edited.
  */
-function validateFields(s: TaskFormState, checkChunkOrder: boolean, zone: string): { ok: boolean; errors: TaskFormErrors } {
+function validateFields(
+  s: TaskFormState, checkChunkOrder: boolean, zone: string, stored?: StoredTaskSizes,
+): { ok: boolean; errors: TaskFormErrors } {
   const errors: TaskFormErrors = {};
+  const edited = (k: keyof StoredTaskSizes) => stored === undefined || s[k] !== stored[k];
   if (!s.title.trim()) errors.title = 'Title is required';
+  else if (titleLength(s.title) > MAX_TITLE_LENGTH && edited('title')) errors.title = TITLE_TOO_LONG;
   if (!(s.durationMs > 0)) errors.durationMs = 'Duration must be positive';
+  else if (s.durationMs > MAX_TASK_DURATION_MS && edited('durationMs')) errors.durationMs = 'Duration can be at most 7 days';
   if (!(s.minChunkMs > 0)) errors.minChunkMs = 'Min chunk must be positive';
+  else if (checkChunkOrder && s.minChunkMs > MAX_CHUNK_MS && edited('minChunkMs')) errors.minChunkMs = 'Min chunk can be at most 7 days';
+  else if (checkChunkOrder && s.durationMs > 0 && exceedsMaxPieces(s.durationMs, s.minChunkMs) && (edited('durationMs') || edited('minChunkMs'))) {
+    errors.minChunkMs = `Min chunk must be at least ${minChunkForPiecesLabel(s.durationMs)} for this duration (at most ${MAX_TASK_PIECES} pieces)`;
+  }
   if (!(s.maxChunkMs > 0)) errors.maxChunkMs = 'Max chunk must be positive';
+  else if (checkChunkOrder && s.maxChunkMs > MAX_CHUNK_MS && edited('maxChunkMs')) errors.maxChunkMs = 'Max chunk can be at most 7 days';
   else if (checkChunkOrder && s.minChunkMs > s.maxChunkMs) errors.maxChunkMs = 'Max chunk must be ≥ min chunk';
   if (dateFieldToIso(s.dueByLocal, zone) === undefined) errors.dueByLocal = 'Enter a valid due date or leave it empty';
   if (dateFieldToIso(s.notBeforeLocal, zone) === undefined) errors.notBeforeLocal = 'Enter a valid date or leave it empty';
@@ -98,8 +120,46 @@ export function toFormState(t: Task, zone: string): TaskFormState {
   };
 }
 
-export function validateTaskForm(s: TaskFormState, zone: string): { ok: boolean; errors: TaskFormErrors } {
-  return validateFields(s, true, zone);
+/** `stored`: the task as loaded — values it holds past a limit are checked only once edited. */
+export function validateTaskForm(s: TaskFormState, zone: string, stored?: StoredTaskSizes): { ok: boolean; errors: TaskFormErrors } {
+  return validateFields(s, true, zone, stored);
+}
+
+/** What the drawer shows under a field the server holds past a limit while it is unchanged (it is not sent). */
+export interface StoredOverLimit {
+  title: boolean;
+  durationMs: boolean;
+  minChunkMs: boolean;
+  maxChunkMs: boolean;
+  /** ceil(duration / min) > MAX_TASK_PIECES with both unchanged: planning uses a larger min chunk. */
+  pieces: boolean;
+}
+
+export function storedOverLimit(s: TaskFormState, stored: StoredTaskSizes): StoredOverLimit {
+  const same = (k: keyof StoredTaskSizes) => s[k] === stored[k];
+  return {
+    title: same('title') && titleLength(stored.title) > MAX_TITLE_LENGTH,
+    durationMs: same('durationMs') && stored.durationMs > MAX_TASK_DURATION_MS,
+    minChunkMs: same('minChunkMs') && stored.minChunkMs > MAX_CHUNK_MS,
+    maxChunkMs: same('maxChunkMs') && stored.maxChunkMs > MAX_CHUNK_MS,
+    pieces: same('durationMs') && same('minChunkMs') && stored.minChunkMs > 0 && exceedsMaxPieces(stored.durationMs, stored.minChunkMs),
+  };
+}
+
+/**
+ * The drawer's PATCH without the values the server holds past a limit and the user left unchanged:
+ * sent again they would be refused, and the server keeps them anyway, so every other field still
+ * saves. An unchanged duration and min chunk that together make more than MAX_TASK_PIECES pieces
+ * both stay out (the server checks that rule only when one of them is sent).
+ */
+export function withoutUnchangedOverLimit(patch: UpdateTaskInput, s: TaskFormState, stored: StoredTaskSizes): UpdateTaskInput {
+  const over = storedOverLimit(s, stored);
+  const out = { ...patch };
+  if (over.title) delete out.title;
+  if (over.durationMs || over.pieces) delete out.durationMs;
+  if (over.minChunkMs || over.pieces) delete out.minChunkMs;
+  if (over.maxChunkMs) delete out.maxChunkMs;
+  return out;
 }
 
 /**
@@ -180,11 +240,14 @@ export function defaultDueLocal(now: number, zone: string, notBeforeMs?: number)
 type ChunkFields = Pick<TaskFormState, 'minChunkMs' | 'maxChunkMs'>;
 type ChunkDefaults = { defaultMinChunkMs: number; defaultMaxChunkMs: number };
 
-/** The chunk sizes a new task starts with: the user's settings defaults, else a built-in 30 / 120 min. */
+/**
+ * The chunk sizes a new task starts with: the user's settings defaults, else a built-in 30 / 120 min.
+ * A default stored above MAX_CHUNK_MS (before the limit) seeds as the limit, which the server takes.
+ */
 export function chunkSeed(settings?: ChunkDefaults | null): ChunkFields {
   return {
-    minChunkMs: settings?.defaultMinChunkMs ?? 30 * 60_000,
-    maxChunkMs: settings?.defaultMaxChunkMs ?? 120 * 60_000,
+    minChunkMs: Math.min(settings?.defaultMinChunkMs ?? 30 * 60_000, MAX_CHUNK_MS),
+    maxChunkMs: Math.min(settings?.defaultMaxChunkMs ?? 120 * 60_000, MAX_CHUNK_MS),
   };
 }
 

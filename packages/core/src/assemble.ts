@@ -26,6 +26,7 @@ import { currentWeekStart, edgeTierEnd, expandHabit, horizonEdgeDay, withoutEdge
 import { SettingsRequiredError } from './errors.js';
 import { computeSpentMs, coversTaskTime, isFrozenTaskRow, isPinnedRow } from './spent.js';
 import { isHeldRow } from './hold.js';
+import { planningChunks, planningPerPeriod } from './limits.js';
 
 /** The repository surface the scheduling layer reads from (DI seam). */
 export interface SchedulingRepositories {
@@ -303,7 +304,9 @@ export async function assembleScheduleInput(
   // closed, tasks keep off it too (those due on it excepted), so that when it opens the habits and
   // the task pieces are placed there together, once — a habit landing on pieces already planned
   // there would push them along.
-  const allHabits = await repos.habits.listByUser(userId);
+  // A weekly target stored above MAX_HABIT_PER_PERIOD plans as that (the row keeps its value): every
+  // read below — the engine's perPeriod, the shortfall and each week's need — sees the clamped one.
+  const allHabits = (await repos.habits.listByUser(userId)).map((h) => ({ ...h, perPeriod: planningPerPeriod(h.perPeriod) }));
   // "Not here" (2026-12-01): a task's pieces never overlap a range removed with × again (other work
   // may use it); a habit skips the eligible day such an occurrence was on.
   const notHere = repos.notHere ? await repos.notHere.listLive(userId, new Date(now)) : [];
@@ -339,7 +342,12 @@ export async function assembleScheduleInput(
     if (!SCHEDULABLE_TASK_STATUSES.includes(t.status)) continue;
     // An undated task's engine deadline is the horizon end, a placement bound only: it is marked so
     // it sorts after the dated ones at equal priority and order (FlexibleTask.undated).
-    const flexible = { ...toFlexibleTask(t, horizonEnd.getTime()), ...(t.dueBy == null ? { undated: true } : {}) };
+    // Chunk sizes that would cut the task into more than MAX_TASK_PIECES pieces (a row saved before the
+    // limit) plan as the clamped ones (`planningChunks`); the row keeps its values.
+    const flexible = {
+      ...toFlexibleTask(t, horizonEnd.getTime()), ...planningChunks(t.durationMs, t.minChunkMs, t.maxChunkMs),
+      ...(t.dueBy == null ? { undated: true } : {}),
+    };
     const spent = computeSpentMs(t.id, blocks, settings.requireStartToTrack, now);
     let remaining = flexible.durationMs - (taskCoverageMs.get(t.id) ?? 0) - spent;
     // Held: keep what is planned, add nothing (see heldTaskIds).

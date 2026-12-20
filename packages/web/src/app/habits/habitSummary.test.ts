@@ -9,6 +9,10 @@ const habit = (over: Partial<Habit> = {}): Habit => ({
 });
 
 describe('habitSummary', () => {
+  it('a times-per-week stored above 7 books 7, as planning uses it', () => {
+    expect(habitSummary([habit({ chunkMs: 60 * 60_000, perPeriod: 1000 })]).weeklyMs).toBe(7 * 3_600_000);
+  });
+
   it('counts active and paused habits and books chunk × times-per-week of the active ones only', () => {
     const s = habitSummary([
       habit({ chunkMs: 30 * 60_000, perPeriod: 7 }),          // 3.5h

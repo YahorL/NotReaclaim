@@ -1,6 +1,12 @@
 export { SettingsRequiredError } from './errors.js';
 export { MAX_HORIZON_DAYS, MS_PER_DAY, QUARTER_HOUR_MS, horizonEndMs, isValidTimezone, planningHorizonDays, round15 } from './time-windows.js';
 export type { SchedulingRepositories } from './assemble.js';
+export {
+  MAX_TITLE_LENGTH, MAX_CATEGORY_NAME_LENGTH, MAX_TASK_DURATION_MS, MAX_CHUNK_MS, MAX_TASK_PIECES, MIN_DEFAULT_CHUNK_MS,
+  MAX_HABIT_PER_PERIOD, MIN_HABIT_CHUNK_MS, MAX_HABIT_CHUNK_MS, MIN_PRIORITY, MAX_PRIORITY,
+  MAX_WEEKLY_WINDOWS, MAX_ELIGIBLE_DAYS,
+  exceedsMaxPieces, planningChunks, planningPerPeriod,
+} from './limits.js';
 export { computeDesiredSchedule } from './compute.js';
 export type { ComputeHooks } from './compute.js';
 export { applyDesiredSchedule, planLocally, isRowScopedDbError, MirrorEventGone, emptyOutcome } from './apply.js';

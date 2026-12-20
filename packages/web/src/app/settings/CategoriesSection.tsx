@@ -10,6 +10,7 @@ import { WeeklyHoursEditor } from './WeeklyHoursEditor';
 import { validateCategoryForm } from './categoryForm';
 import { type DayState, windowsToDays, daysToWindows, patchDay, weeklyHoursTotal, weeklyHoursLabel } from './weeklyHours';
 import { checkInkOn } from '../lib/contrast';
+import { MAX_CATEGORY_NAME_LENGTH } from '../lib/limits';
 
 // Category colours are user data (stored hex), so they stay inline; the names are for screen readers.
 const COLOR_PALETTE: { hex: string; name: string }[] = [
@@ -146,6 +147,7 @@ function CategoryRow({ category }: { category: Category }) {
           ref={nameRef}
           aria-label="Category name"
           data-testid={`cat-name-${category.id}`}
+          maxLength={MAX_CATEGORY_NAME_LENGTH}
           value={localName}
           onChange={(e) => setLocalName(e.target.value)}
           onBlur={handleNameCommit}
@@ -227,6 +229,7 @@ export function CategoriesSection() {
             data-testid="cat-name-input"
             aria-label="Category name"
             autoFocus
+            maxLength={MAX_CATEGORY_NAME_LENGTH}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Category name…"
