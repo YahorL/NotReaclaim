@@ -16,7 +16,7 @@ import type {
 } from '@notreclaim/db';
 import type { McpConfig, RegistrationMode } from './config.js';
 import type { GoogleClient, TokenService, ReconcileResult } from '@notreclaim/google';
-import { mapDomainError } from './errors.js';
+import { isAbortedUpload, mapDomainError } from './errors.js';
 import { registerAuthRoutes } from './auth-routes.js';
 import { registerConnectedAppsRoutes } from './connected-apps-routes.js';
 import { registerTaskRoutes } from './task-routes.js';
@@ -173,7 +173,12 @@ export function buildApp(
     }
   });
 
-  app.setErrorHandler((error, _request, reply) => {
+  app.setErrorHandler((error, request, reply) => {
+    if (isAbortedUpload(error, request.raw)) {
+      // Nobody is left to read this answer; it only ends the request.
+      request.log.info('client went away during its upload');
+      return reply.code(400).send({ code: 'bad_request', message: 'The request body did not arrive completely' });
+    }
     const mapped = mapDomainError(error);
     if (mapped.status === 500) app.log.error(error);
     // A failed Google call (502): the reply carries a generic line only, so the detail (status,

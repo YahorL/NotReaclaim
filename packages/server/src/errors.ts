@@ -43,6 +43,16 @@ const UNREADABLE_BODY = [
   [errorCodes.FST_ERR_CTP_INVALID_MEDIA_TYPE, { status: 415, code: 'unsupported_media_type', message: "The request body's content type is not supported" }],
 ] as const;
 
+/**
+ * True when the client went away before its whole body arrived. Node reports that as a plain
+ * `Error('aborted')`, code ECONNRESET — the same error an upstream call of ours that is cut off
+ * gives — so the request itself decides: a route handler only runs once the body is complete.
+ */
+export function isAbortedUpload(error: unknown, raw: { complete: boolean; destroyed: boolean }): boolean {
+  return error instanceof Error && error.message === 'aborted' && (error as NodeJS.ErrnoException).code === 'ECONNRESET'
+    && raw.destroyed && !raw.complete;
+}
+
 /** Map any thrown value to an HTTP status + safe code/message. */
 export function mapDomainError(error: unknown): MappedError {
   const unreadable = UNREADABLE_BODY.find(([type]) => error instanceof type);
