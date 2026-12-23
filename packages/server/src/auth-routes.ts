@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import cookie from '@fastify/cookie';
 import { ConflictError } from '@notreclaim/db';
+import { GoogleApiError, GoogleAuthError } from '@notreclaim/google';
 import type { AppDeps } from './app.js';
 import { authCallbackQuerySchema, consentQuerySchema, registerSchema, loginSchema, setPasswordSchema, changeEmailSchema } from './schemas.js';
 import { hashPassword, verifyPassword } from './auth/password.js';
@@ -25,7 +26,10 @@ const DENIAL_MESSAGES = {
 } as const;
 type Denial = keyof typeof DENIAL_MESSAGES;
 
-/** 400s for a Google callback without a code (JSON clients; the web client gets the code). */
+/**
+ * For a Google callback without a code (400), or whose code could not be exchanged (400 when Google
+ * refused it, 502 when Google could not be used); the web client gets the code, not the status.
+ */
 const GOOGLE_REFUSAL_MESSAGES = {
   access_denied: 'Google sign-in was cancelled',
   google_error: 'Google did not complete the sign-in',
@@ -172,8 +176,17 @@ function registerGoogleSignIn(app: FastifyInstance, deps: AppDeps, inviteAccepte
       if (!state || nonce === undefined || !safeEqual(nonce, state.n) || !usedNonces.consume(state.n, deps.now())) {
         return deny('invalid_state');
       }
-      const { email: googleEmail, emailVerified, googleUserId, encryptedRefreshToken } =
-        await deps.google.tokens.exchangeCodeForLink(code, deps.config.googleRedirectUri);
+      let exchanged: Awaited<ReturnType<typeof deps.google.tokens.exchangeCodeForLink>>;
+      try {
+        exchanged = await deps.google.tokens.exchangeCodeForLink(code, deps.config.googleRedirectUri);
+      } catch (err) {
+        const unusable = err instanceof GoogleApiError;
+        if (!unusable && !(err instanceof GoogleAuthError)) throw err;
+        // Safe to log whole: these carry no code, token or email (GoogleClient.exchangeCode).
+        request.log.warn({ err }, 'google sign-in: code exchange failed');
+        return deny('google_error', unusable ? 502 : 400);
+      }
+      const { email: googleEmail, emailVerified, googleUserId, encryptedRefreshToken } = exchanged;
       const email = normalizeEmail(googleEmail);
       /**
        * Stores this grant (the Google id and its refresh token) on `userId`. With `expect` it is a
