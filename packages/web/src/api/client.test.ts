@@ -34,6 +34,17 @@ describe('createApiClient', () => {
     expect(headers.Authorization).toBeUndefined();
   });
 
+  it('starts a Google sign-up with the invite code, encoded, when there is one', async () => {
+    const fetchMock = vi.fn(async (_url: string) => jsonResponse({ url: 'x' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createApiClient({ baseUrl: '', getToken: () => null });
+
+    await api.getConsentUrl('a&b c');
+    await api.getConsentUrl();
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/auth/google?invite=a%26b+c', '/auth/google']);
+  });
+
   it('maps a non-2xx {code,message} body to ApiError', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ code: 'not_found', message: 'Task x not found' }, 404)));
     const api = createApiClient({ baseUrl: '', getToken: () => 't' });

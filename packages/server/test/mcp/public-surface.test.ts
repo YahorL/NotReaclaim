@@ -432,4 +432,8 @@ describe('redactReq', () => {
     expect(redactReq(req('/ws')).url).toBe('/ws');
     expect(redactReq(req('/wsx?token=abc')).url).toBe('/wsx?token=abc');
   });
+
+  it('redacts the invite code a Google sign-up starts with', () => {
+    expect(redactReq(req('/auth/google?invite=CODE')).url).toBe('/auth/google?invite=[redacted]');
+  });
 });

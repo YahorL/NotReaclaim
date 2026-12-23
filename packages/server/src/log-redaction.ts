@@ -67,6 +67,7 @@ function redactParam(url: string, name: string): string {
  * - `/oauth/*`, `/auth/google/callback`, `/mcp` and `/mcp/*` (or a path that does not decode): query string
  *   (and `;` params) dropped.
  * - `/ws`: the `token` param (a 30-day session JWT) redacted.
+ * - `/auth/google`: the `invite` param (a code that may still be unspent) redacted.
  * Always on, independent of the MCP flag.
  */
 export function redactReq(req: { method: string; url: string; host?: string; ip?: string }): {
@@ -79,6 +80,7 @@ export function redactReq(req: { method: string; url: string; host?: string; ip?
   let url = req.url;
   if (path === undefined || carriesSecrets(path)) url = withoutQuery(req.url);
   else if (path === '/ws') url = redactParam(req.url, 'token');
+  else if (path === '/auth/google') url = redactParam(req.url, 'invite');
   // Logged as `hostname` with the port, as on Fastify 4: Fastify 5's `req.hostname` drops the
   // port, and `req.host` holds what `req.hostname` held.
   return { method: req.method, url, hostname: req.host, remoteAddress: req.ip };

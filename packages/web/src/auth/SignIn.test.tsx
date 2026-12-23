@@ -36,6 +36,17 @@ describe('SignIn', () => {
     expect(await screen.findByText(/invalid email or password/i)).toBeInTheDocument();
   });
 
+  it('says to wait or use Google when there were too many attempts', async () => {
+    const message = 'Too many sign-in attempts for this email. Try again in 10 minutes, or sign in with Google if it is connected to your account.';
+    const login = vi.fn(async () => { const { ApiError } = await import('../api/client'); throw new ApiError(429, 'too_many_attempts', message); });
+    renderWithProviders(<SignIn />, { api: fakeApiClient({ login }) });
+    fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'a@x.com' } });
+    fireEvent.change(screen.getByLabelText(/password/i), { target: { value: 'nope' } });
+    fireEvent.click(screen.getByRole('button', { name: /sign in$/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(screen.getByRole('button', { name: /sign in with google/i })).toBeEnabled();
+  });
+
   describe('a refused Google sign-in (/signin?error=… from AuthCallback)', () => {
     it.each([
       ['invalid_state', 'That sign-in expired or was started in another tab. Please try again.'],
