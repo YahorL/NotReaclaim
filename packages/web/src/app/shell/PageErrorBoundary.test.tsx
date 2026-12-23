@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen } from '@testing-library/react';
-import { Link, Route, Routes } from 'react-router';
+import { Link, Route, Routes, useSearchParams } from 'react-router';
 import { PageErrorBoundary } from './PageErrorBoundary';
 import { renderWithProviders } from '../../test/fakes';
 
@@ -50,6 +50,17 @@ describe('PageErrorBoundary', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Other page' }));
     expect(screen.getByText('all good')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('a query change on the same page does not remount it (Settings drops ?googleError= this way)', () => {
+    function Page() {
+      const [, setParams] = useSearchParams();
+      return <><input aria-label="draft" /><button onClick={() => setParams({ q: '1' })}>query</button></>;
+    }
+    renderWithProviders(<PageErrorBoundary><Page /></PageErrorBoundary>);
+    const draft = screen.getByLabelText('draft');
+    fireEvent.click(screen.getByRole('button', { name: 'query' }));
+    expect(screen.getByLabelText('draft')).toBe(draft);
   });
 
   it('Reload page reloads the document', () => {

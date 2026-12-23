@@ -223,6 +223,15 @@ describe('EventDrawer when the zone resolves after opening', () => {
     await waitFor(() => expect(updateCalendarEvent).toHaveBeenCalledWith('e9', { startsAt: '2026-01-07T14:00:00.000Z' }));
   });
 
+  it('a typed trailing space alone is not sent as a change', async () => {
+    const updateCalendarEvent = vi.fn(async () => appEvent());
+    renderWithProviders(<EventDrawer event={appEvent()} zone="UTC" onClose={vi.fn()} />, { api: api({ updateCalendarEvent }) });
+    fireEvent.change(screen.getByTestId('event-title'), { target: { value: 'Coffee ' } });
+    fireEvent.change(screen.getByTestId('event-end'), { target: { value: '2026-01-07T16:30' } });
+    fireEvent.click(screen.getByTestId('event-save'));
+    await waitFor(() => expect(updateCalendarEvent).toHaveBeenCalledWith('e9', { endsAt: '2026-01-07T16:30:00.000Z' }));
+  });
+
   it('an edit that only removes surrounding spaces is saved, not dropped', async () => {
     const updateCalendarEvent = vi.fn(async () => appEvent());
     renderWithProviders(<EventDrawer event={appEvent({ title: ' Coffee ' })} zone="UTC" onClose={vi.fn()} />, { api: api({ updateCalendarEvent }) });
