@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { screen, fireEvent, within } from '@testing-library/react';
+import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { App } from './App';
 import { renderWithProviders, fakeApiClient } from '../test/fakes';
 import { tokenStore } from '../auth/tokenStore';
@@ -89,6 +89,7 @@ describe('App routing', () => {
     expect(screen.getByTestId('sidebar')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: 'Go to the planner' }));
     expect(await screen.findByTestId('planner-grid-pane')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Your week planner' })).toHaveFocus());
   });
 
   it('sends an unknown address to sign-in when signed out', () => {
