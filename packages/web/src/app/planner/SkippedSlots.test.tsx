@@ -94,18 +94,34 @@ describe('SkippedSlots', () => {
   });
 
   it('a slot that has passed is not listed, and one passing while open disappears on its own', async () => {
-    // A clock the test moves: the entry's timer is real (useRerenderAt), the time it reads is not.
-    let clock = NOW;
-    const soon = slot('b4', 'Soon over', '2026-01-05T11:00:00.000Z', new Date(NOW + 300).toISOString());
-    const passed = slot('b5', 'Already over', '2026-01-05T11:00:00.000Z', '2026-01-05T12:00:00.000Z'); // ends exactly now
-    setup({ getNotHere: vi.fn(async () => [passed, soon, writeSpec]) }, { now: () => clock });
-    const list = await open();
-    expect(list).not.toHaveTextContent('Already over');
-    expect(list).toHaveTextContent('Soon over');
-    expect(await toggle()).toHaveTextContent('Skipped (2)');
-    clock = NOW + 301; // the timer set for "Soon over"'s end re-renders the row, which reads this
-    await waitFor(() => expect(screen.getByTestId('skipped-list')).not.toHaveTextContent('Soon over'), { timeout: 3000 });
-    expect(screen.getByRole('button', { name: /skipped/i })).toHaveTextContent('Skipped (1)');
+    // A clock the test moves, and fake timers for the timer the entry sets for its end
+    // (useRerenderAt). With a real timer this test raced it: on a loaded machine it fired before
+    // the clock was moved, re-rendered with the old time and was not set again, so the row stayed.
+    // No findBy/waitFor here: they would wait on a faked setTimeout.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let clock = NOW;
+      const soon = slot('b4', 'Soon over', '2026-01-05T11:00:00.000Z', new Date(NOW + 300).toISOString());
+      const passed = slot('b5', 'Already over', '2026-01-05T11:00:00.000Z', '2026-01-05T12:00:00.000Z'); // ends exactly now
+      setup({ getNotHere: vi.fn(async () => [passed, soon, writeSpec]) }, { now: () => clock });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); }); // the list lands; its row's timer is set now
+      const button = screen.getByRole('button', { name: /skipped/i });
+      fireEvent.click(button);
+      const list = screen.getByTestId('skipped-list');
+      expect(list).not.toHaveTextContent('Already over');
+      expect(list).toHaveTextContent('Soon over');
+      expect(button).toHaveTextContent('Skipped (2)');
+      clock = NOW + 301;
+      // Nothing re-reads the clock until that timer is due (it waits the 300 ms to the slot's end)...
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      expect(screen.getByTestId('skipped-list')).toHaveTextContent('Soon over');
+      // ...then the timer set for "Soon over"'s end re-renders the row, which reads the moved clock.
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(screen.getByTestId('skipped-list')).not.toHaveTextContent('Soon over');
+      expect(button).toHaveTextContent('Skipped (1)');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('every slot passed: no row at all', async () => {
