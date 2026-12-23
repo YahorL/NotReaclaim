@@ -17,7 +17,7 @@ const taskRow = (id: string, over: Partial<Task> = {}): Task => ({
 // A hand-placed task block that has not begun: unpinning it removes it (isOrphanOnUnpin).
 const blockRow = (over: Partial<ScheduledBlock> = {}): ScheduledBlock => ({
   id: 'b1', userId: 'u1', taskId: 't1', habitId: null, title: 'Task t1', startsAt: iso('14:00'), endsAt: iso('15:00'),
-  pinned: true, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null,
+  pinned: true, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null, stoppedAt: null,
   createdAt: new Date(0), updatedAt: new Date(0), ...over,
 });
 const flush = () => new Promise<void>((r) => setTimeout(r, 0));

@@ -23,7 +23,7 @@ function row(over: Partial<DbScheduledBlock>): DbScheduledBlock {
   return {
     id: 'A', userId: 'u1', taskId: 'a', habitId: null, title: 'A',
     startsAt: new Date(at('09:00')), endsAt: new Date(at('10:00')), pinned: false,
-    googleEventId: 'g-a', googleCalendarId: 'cal', engineKey: 'task:a:0', startedAt: null,
+    googleEventId: 'g-a', googleCalendarId: 'cal', engineKey: 'task:a:0', startedAt: null, stoppedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0), ...over,
   };
 }

@@ -17,6 +17,7 @@ export interface CreateScheduledBlockInput {
 /** A block's owner (task/habit) is fixed at creation. */
 export type UpdateScheduledBlockInput = Partial<Omit<CreateScheduledBlockInput, 'taskId' | 'habitId'>> & {
   startedAt?: Date | null;
+  stoppedAt?: Date | null;
 };
 
 export function createScheduledBlockRepository(prisma: PrismaClient) {

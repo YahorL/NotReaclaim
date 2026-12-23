@@ -174,7 +174,7 @@ export function fakeScheduledBlockRepo(seed: ScheduledBlock[] = [], clock: () =>
       assertStorableDates('scheduledBlocks.create', data);
       const row = {
         id: `block-${rows.length + 1}`, userId, taskId: null, habitId: null,
-        pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null,
+        pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null, stoppedAt: null,
         createdAt: new Date(0), updatedAt: new Date(0), ...data,
       } as ScheduledBlock;
       rows.push(row); return row;

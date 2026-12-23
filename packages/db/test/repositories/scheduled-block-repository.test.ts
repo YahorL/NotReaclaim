@@ -110,6 +110,17 @@ describe('ScheduledBlockRepository', () => {
     expect(updated.startedAt?.toISOString()).toBe('2026-01-01T10:07:00.000Z');
   });
 
+  it('stoppedAt starts null, is set and cleared by update', async () => {
+    const user = await users.create({ email: 'stopped@example.com' });
+    const task = await tasks.create(user.id, taskInput());
+    const block = await repo.create(user.id, blockInput(task.id));
+    expect(block.stoppedAt).toBeNull();
+    const stopped = await repo.update(user.id, block.id, { stoppedAt: new Date('2026-01-01T10:05:00.000Z') });
+    expect(stopped.stoppedAt?.toISOString()).toBe('2026-01-01T10:05:00.000Z');
+    expect((await repo.findById(user.id, block.id))?.stoppedAt?.toISOString()).toBe('2026-01-01T10:05:00.000Z');
+    expect((await repo.update(user.id, block.id, { stoppedAt: null })).stoppedAt).toBeNull();
+  });
+
   it('enforces unique (userId, engineKey) but allows multiple nulls', async () => {
     const user = await users.create({ email: 'key@example.com' });
     const task = await tasks.create(user.id, taskInput());

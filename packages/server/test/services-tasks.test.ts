@@ -13,7 +13,7 @@ const taskRow = (id: string, over: Partial<Task> = {}): Task => ({
 });
 const blockRow = (over: Partial<ScheduledBlock>): ScheduledBlock => ({
   id: 'b', userId: 'u1', taskId: 't1', habitId: null, title: 't1', startsAt: iso('09:00'), endsAt: iso('10:00'),
-  pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null,
+  pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null, stoppedAt: null,
   createdAt: new Date(0), updatedAt: new Date(0), ...over,
 });
 const settingsRow = (requireStartToTrack: boolean): Settings => ({

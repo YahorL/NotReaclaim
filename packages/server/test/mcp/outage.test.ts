@@ -74,7 +74,7 @@ describe('MCP write tools: the googleNote hint while planning is deferred', () =
   const block = (id: string, over: Partial<ScheduledBlock>): ScheduledBlock => ({
     id, userId: 'u1', taskId: 't1', habitId: null, title: 't1',
     startsAt: new Date('2026-12-01T14:00:00.000Z'), endsAt: new Date('2026-12-01T15:00:00.000Z'),
-    pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null,
+    pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null, stoppedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0), ...over,
   });
   const setup = (unreachableSince: number | null, brokenAt: Date | null = null) => {

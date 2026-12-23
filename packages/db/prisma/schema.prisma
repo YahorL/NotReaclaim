@@ -201,6 +201,10 @@ model ScheduledBlock {
   googleCalendarId String?
   engineKey        String?
   startedAt        DateTime? @db.Timestamptz
+  /// Set when the block was ended early (Stop, a hand-over, or its task leaving the plan): it is no
+  /// longer running, though its end can still lie some minutes ahead (Stop's 15-minute floor and
+  /// rounding). Cleared by Start on it, or by an edit that gives it a later end. Null = not stopped.
+  stoppedAt        DateTime? @db.Timestamptz
   createdAt        DateTime @default(now()) @db.Timestamptz
   updatedAt        DateTime @updatedAt @db.Timestamptz
 

@@ -24,7 +24,7 @@ const taskRow = (id: string, over: Partial<Task> & { subtasks?: Subtask[] } = {}
 }) as Task;
 const blockRow = (id: string, over: Partial<ScheduledBlock> = {}): ScheduledBlock => ({
   id, userId: 'u1', taskId: 't1', habitId: null, title: 't1', startsAt: ny('2026-11-28', '09:00'), endsAt: ny('2026-11-28', '10:00'),
-  pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null,
+  pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null, stoppedAt: null,
   createdAt: new Date(0), updatedAt: new Date(0), ...over,
 });
 const subtaskRow = (id: string, taskId: string, over: Partial<Subtask> = {}): Subtask => ({

@@ -127,7 +127,7 @@ export function makeBlock(over: Partial<ScheduledBlock> = {}): ScheduledBlock {
     googleEventId: null,
     googleCalendarId: null,
     engineKey: null,
-    startedAt: null,
+    startedAt: null, stoppedAt: null,
     createdAt: new Date(0),
     updatedAt: new Date(0),
     ...over,

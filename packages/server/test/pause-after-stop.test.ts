@@ -28,7 +28,7 @@ const task = (id: string, over: Partial<Task> = {}): Task => ({
 });
 const block = (id: string, taskId: string, from: string, to: string, over: Partial<ScheduledBlock> = {}): ScheduledBlock => ({
   id, userId: 'u1', taskId, habitId: null, title: taskId, startsAt: iso(from), endsAt: iso(to),
-  pinned: false, googleEventId: null, googleCalendarId: null, engineKey: `task:${taskId}:0`, startedAt: null,
+  pinned: false, googleEventId: null, googleCalendarId: null, engineKey: `task:${taskId}:0`, startedAt: null, stoppedAt: null,
   createdAt: new Date(0), updatedAt: new Date(0), ...over,
 });
 const started = (id: string, taskId: string, from: string, to: string, startedAt = from) =>

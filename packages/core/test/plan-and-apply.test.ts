@@ -32,7 +32,7 @@ function store(seed: DbScheduledBlock[] = []) {
       const r: DbScheduledBlock = {
         id: `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`, userId, taskId: d.taskId ?? null, habitId: d.habitId ?? null,
         title: d.title, startsAt: d.startsAt, endsAt: d.endsAt, pinned: d.pinned ?? false, engineKey: d.engineKey ?? null,
-        googleEventId: d.googleEventId ?? null, googleCalendarId: d.googleCalendarId ?? null, startedAt: null,
+        googleEventId: d.googleEventId ?? null, googleCalendarId: d.googleCalendarId ?? null, startedAt: null, stoppedAt: null,
         createdAt: new Date(clock.now), updatedAt: new Date(clock.now),
       };
       rows.push(r);
@@ -56,7 +56,7 @@ type Store = ReturnType<typeof store>;
 function mirrored(id: string, taskId: string, from: number, to: number, over: Partial<DbScheduledBlock> = {}): DbScheduledBlock {
   return {
     id, userId: 'u1', taskId, habitId: null, title: taskId.toUpperCase(), startsAt: new Date(from), endsAt: new Date(to),
-    pinned: false, googleEventId: `g-${id}`, googleCalendarId: 'cal', engineKey: `task:${taskId}:0`, startedAt: null,
+    pinned: false, googleEventId: `g-${id}`, googleCalendarId: 'cal', engineKey: `task:${taskId}:0`, startedAt: null, stoppedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0), ...over,
   };
 }

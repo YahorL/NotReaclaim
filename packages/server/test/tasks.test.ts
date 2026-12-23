@@ -284,7 +284,7 @@ describe('GET /tasks spentMs', () => {
   const finished: ScheduledBlock = {
     id: 'b1', userId: 'u1', taskId: 't1', habitId: null, title: 'T',
     startsAt: new Date('2026-01-04T09:00:00.000Z'), endsAt: new Date('2026-01-04T09:30:00.000Z'), // 30m, finished
-    pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null,
+    pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null, stoppedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0),
   };
   const settingsRow = (requireStartToTrack: boolean) => ({
@@ -434,7 +434,7 @@ describe('PATCH /tasks/:id taking a task out of the plan while one of its pieces
   });
   const blockRow = (over: Partial<ScheduledBlock>): ScheduledBlock => ({
     id: 'b', userId: 'u1', taskId: 't1', habitId: null, title: 't1', startsAt: iso('09:00'), endsAt: iso('10:00'),
-    pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null,
+    pinned: false, googleEventId: null, googleCalendarId: null, engineKey: null, startedAt: null, stoppedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0), ...over,
   });
   const settingsRow = (requireStartToTrack: boolean) => ({

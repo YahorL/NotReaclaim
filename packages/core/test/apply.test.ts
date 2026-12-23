@@ -12,7 +12,7 @@ function dbBlock(over: Partial<DbScheduledBlock> = {}): DbScheduledBlock {
   return {
     id: 'b1', userId: 'u1', taskId: 't1', habitId: null, title: 'A',
     startsAt: new Date('2026-01-05T09:00:00.000Z'), endsAt: new Date('2026-01-05T10:00:00.000Z'),
-    pinned: false, googleEventId: null, googleCalendarId: null, engineKey: 'task:t1:0', startedAt: null,
+    pinned: false, googleEventId: null, googleCalendarId: null, engineKey: 'task:t1:0', startedAt: null, stoppedAt: null,
     createdAt: new Date(0), updatedAt: new Date(0), ...over,
   };
 }

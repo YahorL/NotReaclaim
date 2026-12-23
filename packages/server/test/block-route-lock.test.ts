@@ -22,7 +22,7 @@ function block(over: Partial<ScheduledBlock> = {}): ScheduledBlock {
     id: 'b1', userId: 'u1', taskId: 't1', habitId: null, title: 'Focus',
     startsAt: T('2026-01-05T09:00:00.000Z'), endsAt: T('2026-01-05T09:30:00.000Z'),
     pinned: false, googleEventId: null, googleCalendarId: null, engineKey: 'task:t1:0',
-    startedAt: null, createdAt: new Date(0), updatedAt: new Date(0), ...over,
+    startedAt: null, stoppedAt: null, createdAt: new Date(0), updatedAt: new Date(0), ...over,
   };
 }
 function settings(over: Partial<Settings> = {}): Settings {

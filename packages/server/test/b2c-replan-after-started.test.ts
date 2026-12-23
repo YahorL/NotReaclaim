@@ -91,7 +91,7 @@ const user = {
 /** X Started at 09:00, running to 09:30, mirrored. */
 const started = (): ScheduledBlock => ({
   id: 's', userId: 'u1', taskId: 'X', habitId: null, title: 'X',
-  startsAt: new Date(at('09:00')), endsAt: new Date(at('09:30')), pinned: true, startedAt: new Date(at('09:00')),
+  startsAt: new Date(at('09:00')), endsAt: new Date(at('09:30')), pinned: true, startedAt: new Date(at('09:00')), stoppedAt: null,
   engineKey: 'task:X:0', googleEventId: 'g-s', googleCalendarId: 'cal-auto', createdAt: new Date(0), updatedAt: new Date(0),
 });
 

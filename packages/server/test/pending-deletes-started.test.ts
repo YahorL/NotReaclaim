@@ -22,7 +22,7 @@ const block = (id: string, over: Partial<ScheduledBlock> = {}): ScheduledBlock =
   id, userId: 'u1', taskId: 't1', habitId: null, title: 'Focus',
   startsAt: T('2026-01-05T09:00:00.000Z'), endsAt: T('2026-01-05T10:00:00.000Z'),
   pinned: true, googleEventId: `g-${id}`, googleCalendarId: 'cal-auto', engineKey: null,
-  startedAt: null, createdAt: new Date(0), updatedAt: new Date(0), ...over,
+  startedAt: null, stoppedAt: null, createdAt: new Date(0), updatedAt: new Date(0), ...over,
 });
 const task = (over: Partial<Task> = {}): Task => ({
   id: 't1', userId: 'u1', title: 'Focus', priority: 1, sortOrder: 0, durationMs: 3600000, dueBy: null, notBefore: null, pausedUntil: null,
