@@ -1328,15 +1328,19 @@ describe('Planner when the API fails', () => {
   beforeEach(() => { localStorage.removeItem('nr.plannerPanelHidden'); });
   const down = () => Promise.reject(new ApiError(502, 'error', 'Bad gateway'));
 
+  /** What a tab coming back to the foreground does: refetch everything on screen. */
+  const refetchOnFocus = () => act(() => { focusManager.setFocused(false); focusManager.setFocused(true); });
+  afterEach(() => { focusManager.setFocused(undefined); });
+
   /** An API that answers nothing until `up()`. */
-  function flakyApi() {
+  function flakyApi(tasks: Task[] = []) {
     let isUp = false;
     const gate = <T,>(value: T) => vi.fn(async () => (isUp ? value : down()));
     const api = makeApi({
       getSchedule: gate(blocks), getCalendarEvents: gate(events), getSchedulePreview: gate(preview),
-      listTasks: gate([]), listCategories: gate([]), listHabits: gate([]), getSettings: gate({ timezone: 'UTC' }),
+      listTasks: gate(tasks), listCategories: gate([]), listHabits: gate([]), getSettings: gate({ timezone: 'UTC' }),
     });
-    return { api, up: () => { isUp = true; } };
+    return { api, up: () => { isUp = true; }, goDown: () => { isUp = false; } };
   }
 
   it('says so and offers Retry instead of crashing', async () => {
@@ -1369,11 +1373,109 @@ describe('Planner when the API fails', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus());
   });
 
-  it('a page of days that fails to load after the first one does not crash either', async () => {
-    const getSchedule = vi.fn(async (from?: string) => (from?.startsWith('2026-01-14') ? down() : blocks));
-    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule }) });
+  it('focuses the grid only after a Retry press: a recovery on its own leaves focus alone', async () => {
+    const { api, up } = flakyApi();
+    renderWithProviders(<Planner now={() => NOW} />, { api });
+    await screen.findByRole('alert');
+    up();
+    refetchOnFocus();
     await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
-    fireEvent.click(screen.getByRole('button', { name: /^next$/i }));
-    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load the schedule.");
+    expect(document.body).toHaveFocus();
+  });
+
+  it('a Retry that lands after focus has moved elsewhere leaves it there', async () => {
+    const { api, up } = flakyApi();
+    renderWithProviders(<><Planner now={() => NOW} /><input aria-label="elsewhere" /></>, { api });
+    const button = await screen.findByRole('button', { name: 'Retry' });
+    up();
+    button.focus();
+    fireEvent.click(button);
+    screen.getByLabelText('elsewhere').focus();
+    await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
+    expect(screen.getByLabelText('elsewhere')).toHaveFocus();
+  });
+
+  describe('once the planner has loaded', () => {
+    const task: Task = {
+      id: 't1', userId: 'u1', title: 'Spec task', priority: 2, sortOrder: 0,
+      durationMs: 3_600_000, dueBy: '2026-01-10T17:00:00.000Z', minChunkMs: 1_800_000, maxChunkMs: 3_600_000,
+      categoryId: null, status: 'pending', completedAt: null, createdAt: '', updatedAt: '',
+    };
+    const REFRESH = "Couldn't refresh the schedule.";
+    const note = () => screen.getByTestId('planner-refresh-note');
+
+    /** A loaded planner whose API has since gone down, with a failed refetch behind it. */
+    async function loadedThenDown() {
+      const ctl = flakyApi([task]);
+      ctl.up();
+      renderWithProviders(<Planner now={() => NOW} />, { api: ctl.api });
+      await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
+      await screen.findByRole('button', { name: 'Edit Spec task' });
+      const grid = screen.getByTestId('block-layer');
+      return { ...ctl, grid, fail: async () => { ctl.goDown(); refetchOnFocus(); await waitFor(() => expect(note()).toHaveTextContent(REFRESH)); } };
+    }
+
+    it('a failed refetch keeps the grid and an open drawer with its typed text, and says so in a polite note', async () => {
+      const { grid, fail } = await loadedThenDown();
+      expect(note()).toBeEmptyDOMElement(); // the live region is there before its text
+      expect(note()).toHaveAttribute('role', 'status');
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Spec task' }));
+      const title = within(screen.getByTestId('task-drawer')).getByDisplayValue('Spec task');
+      title.focus();
+      fireEvent.change(title, { target: { value: 'Typed, not saved' } });
+      await fail();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByTestId('block-layer')).toBe(grid);
+      expect(within(grid).getByText('Write spec')).toBeInTheDocument();
+      expect(title).toBeInTheDocument();
+      expect(title).toHaveValue('Typed, not saved');
+      expect(title).toHaveFocus();
+    });
+
+    it('Retry in the note keeps an open drawer, and the note leaves with the next success', async () => {
+      const { up, grid, fail } = await loadedThenDown();
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Spec task' }));
+      await fail();
+      up();
+      const button = within(note()).getByRole('button', { name: 'Retry' });
+      fireEvent.pointerDown(button); // the drawer closes on a press outside it
+      button.focus();
+      fireEvent.click(button);
+      await waitFor(() => expect(note()).toBeEmptyDOMElement());
+      expect(screen.getByTestId('task-drawer')).toBeInTheDocument();
+      expect(screen.getByTestId('block-layer')).toBe(grid);
+      expect(screen.getByTestId('planner-grid-pane')).toHaveFocus();
+    });
+
+    it('the note clears by itself when a later refetch works', async () => {
+      const { up, fail } = await loadedThenDown();
+      await fail();
+      up();
+      refetchOnFocus();
+      await waitFor(() => expect(note()).toBeEmptyDOMElement());
+      expect(document.body).toHaveFocus();
+    });
+
+    it('a page of days that was never loaded says so, and the user can page back', async () => {
+      const getSchedule = vi.fn(async (from?: string) => (from?.startsWith('2026-01-14') ? down() : blocks));
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule }) });
+      await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
+      fireEvent.click(screen.getByRole('button', { name: /^next$/i }));
+      await waitFor(() => expect(note()).toHaveTextContent("Couldn't load these days."));
+      expect(within(note()).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /^previous$/i }));
+      await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
+      await waitFor(() => expect(note()).toBeEmptyDOMElement());
+    });
+  });
+
+  it('a failed preview alone does not hide the grid, nor claim that everything fits', async () => {
+    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedulePreview: vi.fn(down) }) });
+    await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('planner-refresh-note')).toHaveTextContent("Couldn't refresh the schedule."));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('unscheduled-warning')).toHaveTextContent("Couldn't check what fits");
+    expect(screen.queryByText(/everything fits/i)).toBeNull();
   });
 });

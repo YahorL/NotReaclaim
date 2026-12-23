@@ -396,6 +396,14 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
 
   const isLoading = schedule.isLoading || calendar.isLoading || preview.isLoading;
   const rangedLoading = schedule.isLoading || calendar.isLoading;
+  // The error card replaces the planner only when there is nothing to show: the days have never
+  // loaded on this visit. After that a failure keeps everything in place (the grid, an open drawer
+  // with typed text, a held drag) under a note; days paged to and never loaded show an empty grid
+  // with their own note, so its arrows still lead back.
+  const [everLoaded, setEverLoaded] = useState(false);
+  if (!everLoaded && schedule.data && calendar.data) setEverLoaded(true);
+  const daysFailed = schedule.isLoadingError || calendar.isLoadingError;
+  const showErrorCard = daysFailed && !everLoaded;
   const isError = schedule.isError || calendar.isError || preview.isError;
 
   // Retry asks again for everything on screen that failed, not only the three above: the tasks,
@@ -406,13 +414,13 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
     retriedRef.current = true;
     void qc.refetchQueries({ type: 'active', predicate: (q) => q.state.status === 'error' });
   };
-  // Retry swaps its own button for the grid (and back, if it fails again): keep focus on whichever
-  // is shown rather than on <body>.
+  // Retry takes its own button away (the card gives way to the grid, the note leaves): put focus on
+  // the grid, or on the card's button if it fails again, rather than leaving it on <body>.
   useEffect(() => {
     if (!retriedRef.current) return;
-    if (document.activeElement === document.body) (isError ? retryRef.current : gridRef.current)?.focus();
+    if (document.activeElement === document.body) (showErrorCard ? retryRef.current : gridRef.current)?.focus();
     if (!isError && !isLoading) retriedRef.current = false;
-  }, [isError, isLoading, gridRef]);
+  }, [isError, showErrorCard, isLoading, gridRef]);
 
   const panelProps = {
     tasks,
@@ -580,7 +588,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   ) : null;
 
   // Only after the last hook: returning before one crashed the page (React #300).
-  if (isError) {
+  if (showErrorCard) {
     return (
       <div className={compact ? 'p-2' : 'px-1'}>
         <div role="alert" className="glass flex flex-wrap items-center gap-3 rounded-panel px-4 py-3 text-[14px]">
@@ -611,6 +619,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
         <UnscheduledCard
           className={`min-w-0 flex-1 ${rise(0)}`}
           entries={unscheduledEntries}
+          unknown={preview.isLoadingError}
           compact={compact}
           onReplan={startReplan}
           replanPending={replan.isPending || minSpin}
@@ -631,6 +640,23 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
         {!compact && panelHidden && detailCard && (
           <div className="absolute bottom-4 right-4 z-20 w-[330px] rounded-panel shadow-lift">{detailCard}</div>
         )}
+        {/* Floats over the grid instead of pushing it down: a drag's drop rects are measured when it
+            starts, so a grid that moved mid-drag would drop the card at the wrong time. Always
+            mounted, so its text is announced when it appears. */}
+        <div
+          data-testid="planner-refresh-note"
+          role="status"
+          // An open drawer closes on a press outside it; Retry must not throw away what was typed there.
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute bottom-4 left-4 z-20 text-[13px] text-fg-2"
+        >
+          {isError && (
+            <div className="glass-dialog flex items-center gap-3 rounded-card py-2 pl-4 pr-2">
+              {daysFailed ? "Couldn't load these days." : "Couldn't refresh the schedule."}
+              <button type="button" onClick={retry} className="btn-glass rounded-pill px-3 py-1.5 font-medium text-fg coarse:py-2.5">Retry</button>
+            </div>
+          )}
+        </div>
         {isLoading && <div className="shrink-0 p-2 text-sm text-fg-2">Loading your days…</div>}
         <WeekGrid
           days={days}
