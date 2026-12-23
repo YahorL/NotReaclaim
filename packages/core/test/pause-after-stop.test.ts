@@ -18,7 +18,7 @@ import { applyDesiredSchedule, type ApplyCounts, type ScheduleMirror } from '../
 import { horizonEndMs } from '../src/time-windows.js';
 import { computeSpentMs } from '../src/spent.js';
 import {
-  isStoppable, startBlockPatch, stopBlockEndMs, stopPauseFor, stopPauseUntilMs, STOP_PAUSE_MS,
+  isStoppable, resumesStopped, startBlockPatch, stopBlockEndMs, stopPauseFor, stopPauseUntilMs, STOP_PAUSE_MS,
 } from '../src/block-timer.js';
 import { fakeRepos, makeSettings, makeTask, makeBlock, makeCategory } from './fakes.js';
 
@@ -164,6 +164,25 @@ describe('stopPauseUntilMs and isStoppable', () => {
     // Begun, never Started: running (and counting) in automatic tracking only.
     expect(isStoppable(b('09:00', '10:00'), at('09:30'), false)).toBe(true);
     expect(isStoppable(b('09:00', '10:00'), at('09:30'), true)).toBe(false);
+  });
+
+  it('a stopped block is not running, though its end is still ahead (both modes, Started or not)', () => {
+    const stopped = (startedAt: Date | null) => makeBlock({
+      taskId: 't1', startsAt: new Date(at('09:00')), endsAt: new Date(at('09:15')), startedAt, stoppedAt: new Date(at('09:05')),
+    });
+    for (const manual of [false, true]) {
+      expect(isStoppable(stopped(new Date(at('09:00'))), at('09:06'), manual)).toBe(false);
+      expect(isStoppable(stopped(null), at('09:06'), manual)).toBe(false);
+    }
+  });
+
+  it('a stopped block runs again once an edit gives it a later end; the same or an earlier end leaves it stopped', () => {
+    const b = (stoppedAt: Date | null) => makeBlock({ taskId: 't1', startsAt: new Date(at('09:00')), endsAt: new Date(at('09:15')), stoppedAt });
+    const stopped = b(new Date(at('09:05')));
+    expect(resumesStopped(stopped, at('09:45'))).toBe(true);
+    expect(resumesStopped(stopped, at('09:15'))).toBe(false);
+    expect(resumesStopped(stopped, at('09:10'))).toBe(false);
+    expect(resumesStopped(b(null), at('09:45'))).toBe(false);
   });
 });
 
@@ -487,4 +506,26 @@ describe('timelines: after Stop the rest of the task waits 30 minutes', () => {
     const preview = await w.preview(at('09:15'));
     expect(preview.unscheduled).toEqual([expect.objectContaining({ sourceType: 'task', sourceId: 'X', remainingMs: 45 * M })]);
   });
+});
+
+describe('ScheduledBlock.stoppedAt changes no plan: a stopped block is busy, covers its time and holds its task until its end', () => {
+  for (const manual of [false, true]) {
+    it(`${manual ? 'manual' : 'automatic'}: the same rows plan the same with and without the mark, before and after the end`, async () => {
+      const plan = async (stoppedAt: Date | null, now: string) => {
+        const row = makeBlock({
+          id: 's', taskId: 'X', engineKey: null, pinned: true, startedAt: new Date(at('09:00')), stoppedAt,
+          startsAt: new Date(at('09:00')), endsAt: new Date(at('09:15')),
+        });
+        const ahead = makeBlock({ id: 'n', taskId: 'X', engineKey: 'task:X:1', startsAt: new Date(at('09:45')), endsAt: new Date(at('10:45')) });
+        const repos = fakeRepos({
+          settings: weekdaySettings({ requireStartToTrack: manual }), blocks: [row, ahead],
+          tasks: [task('X', 2, { pausedUntil: new Date(at('09:45')) }), task('Y', 1, { priority: 3 })],
+        });
+        return computeDesiredSchedule(repos, 'u1', at(now));
+      };
+      for (const now of ['09:06', '09:14', '09:15', '09:20']) {
+        expect(await plan(new Date(at('09:05')), now)).toEqual(await plan(null, now));
+      }
+    });
+  }
 });

@@ -18,7 +18,9 @@ type Deps = Pick<AppDeps, 'repos' | 'google' | 'now'>;
  * The user's task blocks running at `now` that `isTarget` picks: start ≤ now < end, or Started
  * with a start still ahead — Start snaps to the NEAREST quarter, so a block Started at 09:08 runs
  * from 09:15 (at most 7.5 minutes ahead); it is running all the same (the web's rule is
- * `startedAt != null && endsAt > now`) and, having begun "in the future", it is short.
+ * `startedAt != null && endsAt > now`) and, having begun "in the future", it is short. A stopped block
+ * whose end is still ahead is a target too: it is not worked on, but it still takes up its time, so
+ * it must end where the next one begins (or both would count).
  */
 export async function runningTargets(deps: Deps, userId: string, now: number, isTarget: (b: ScheduledBlock) => boolean) {
   return (await deps.repos.scheduledBlocks.listByUserInRange(userId, new Date(now), new Date(now + SHORT_PIECE_MS + 1)))
@@ -72,7 +74,8 @@ export async function endRunningPiecesUnderLock(
 /**
  * Under the user lock: end the running task pieces `targets` (from runningTargets), as of `now`
  * (the arrival clock). A piece that ran at least SHORT_PIECE_MS gets Stop's write — end =
- * stopBlockEndMs, pinned (a Started one keeps its startedAt), so it is never re-planned, counts once it has ended, and the pinned pass
+ * stopBlockEndMs, pinned (a Started one keeps its startedAt), marked stopped (`stoppedAt`: its end can
+ * lie minutes ahead), so it is never re-planned, counts once it has ended, and the pinned pass
  * pushes the new end to Google even when it is already in the past. A shorter one is deleted with
  * its Google event (best effort, like DELETE /schedule/:id). With `startedBlock` (Start), a piece
  * that would run past the started block's new start ends there instead; a hand-placed (pinned)
@@ -133,7 +136,7 @@ export async function endRunningPieces(
   for (const { b, end } of plan) {
     if (typeof end === 'number') {
       try {
-        await deps.repos.scheduledBlocks.update(userId, b.id, { endsAt: new Date(end), pinned: true });
+        await deps.repos.scheduledBlocks.update(userId, b.id, { endsAt: new Date(end), pinned: true, stoppedAt: b.stoppedAt ?? new Date(now) });
       } catch (err) {
         // Gone since it was read (drift runs outside the user lock, or a cascade): nothing left to
         // end — the same as the delete below. Any other error still propagates.

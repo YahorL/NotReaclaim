@@ -274,7 +274,7 @@ export function registerReadTools(server: McpServer, ctx: ToolContext): void {
     title: 'Get the calendar',
     description:
       "The user's schedule between from and to, sorted by start: task blocks (pinned = placed by hand, started = its timer was " +
-      'started), habit blocks, calendar events (Google or app) and blocked time. ' +
+      'started, stopped: true = it was ended early and is no longer being worked on, even if its end is a few minutes ahead), habit blocks, calendar events (Google or app) and blocked time. ' +
       'unscheduled lists work NotReclaim could not fit (missingMinutes). ' +
       "from/to are ISO 8601 (YYYY-MM-DD or YYYY-MM-DDTHH:MM); without an offset they are wall time in the user's timezone. " +
       'A date-only from starts at 00:00 that day; a date-only to includes that whole day. ' +

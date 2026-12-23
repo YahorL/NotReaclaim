@@ -25,7 +25,8 @@ export interface StartBlockPatch {
  * most `now` and the block's own start bounds it, the clamp never empties a block.
  * `from` replaces round15(now) as the candidate start in both branches (see exactStartMs); the
  * clamp then applies to it the same way, so the start is the later of the two.
- * `keepBegun` (automatic tracking): a block that has begun keeps its times (stamp and pin only).
+ * `keepBegun` (automatic tracking, or a stopped block Started again: its time already counts): a
+ * block that has begun keeps its times (stamp and pin only).
  */
 export function startBlockPatch(
   startsAtMs: number, endsAtMs: number, now: number, recentEnds: number[] = [], from: number = round15(now),
@@ -88,14 +89,25 @@ const PAUSE_GRID_MS = 5 * MINUTE_MS;
  *   may begin up to 7.5 minutes ahead; one dragged ahead is "running" too);
  * - in automatic tracking also a block that has begun and not ended, Started or not (it counts by
  *   itself). In manual tracking such a block never counts, so there is nothing to stop.
- * A block still to come, or already ended (ending exactly now included), is not.
+ * A block still to come, or already ended (ending exactly now included), is not; nor is a stopped
+ * one (`stoppedAt`), whose end can still lie some minutes ahead (stopBlockEndMs): planning keeps
+ * treating those minutes as the block's, but the user is not working on it any more.
  */
 export function isStoppable(
-  b: { taskId: string | null; startsAt: Date; endsAt: Date; startedAt: Date | null }, now: number,
+  b: { taskId: string | null; startsAt: Date; endsAt: Date; startedAt: Date | null; stoppedAt: Date | null }, now: number,
   requireStartToTrack: boolean,
 ): boolean {
-  if (b.taskId == null || b.endsAt.getTime() <= now) return false;
+  if (b.taskId == null || b.stoppedAt != null || b.endsAt.getTime() <= now) return false;
   return b.startedAt != null || (!requireStartToTrack && b.startsAt.getTime() <= now);
+}
+
+/**
+ * Whether giving a block the end `newEndMs` (a drag, a resize, an edit in Google) puts a stopped
+ * one back to work, so its `stoppedAt` is cleared: only a LATER end does. Correcting the record of
+ * a stopped block (a shorter one, or one moved earlier) leaves it stopped.
+ */
+export function resumesStopped(b: { stoppedAt: Date | null; endsAt: Date }, newEndMs: number): boolean {
+  return b.stoppedAt != null && newEndMs > b.endsAt.getTime();
 }
 
 /** Stop pauses only when pressed MORE than this before the block's planned end (owner decision 2026-12-07). */

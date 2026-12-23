@@ -20,8 +20,9 @@ import { announceBlockWrite as emitBlockWrite, createPinnedBlock, updateBlock } 
  */
 const END_OF_TIME = new Date('9999-12-31T23:59:59.999Z');
 
-/** A Started block still running or ahead (the web's "running Started block" rule). */
-const isRunningStarted = (row: ScheduledBlock, now: number) => row.startedAt != null && row.endsAt.getTime() > now;
+/** A Started block still running or ahead, and not stopped (the web's "running Started block" rule). */
+const isRunningStarted = (row: ScheduledBlock, now: number) =>
+  row.startedAt != null && row.stoppedAt == null && row.endsAt.getTime() > now;
 
 /** At most this many live "not here" markers per user; the oldest are dropped first. */
 export const NOT_HERE_MAX_PER_USER = 200;
@@ -132,7 +133,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
    * both modes the block is never moved back over a block that has just ended and counts (see
    * recentEnds; a block deleted here is running, never among them). Start also ends the task's pause
    * after Stop, if any (both modes). 404 for an unknown block, 400 for a non-task one or one that has
-   * already ended (ENDED_START_MESSAGE; nothing written — a pause stays).
+   * already ended (ENDED_START_MESSAGE; nothing written — a pause stays). A stopped block whose end is
+   * still ahead is put back to work (`stoppedAt` cleared), its begun time kept.
    */
   app.post('/schedule/:id/start', guard, async (request, reply) => {
     const now = deps.now();
@@ -163,10 +165,10 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       // and minutes (it has been counting since then); a Started block still running is left
       // exactly as it is (a second press changes nothing). Manual tracking keeps pulling the start
       // to round15(now): un-started time never counted there.
-      const alreadyStarted = automatic && row.startedAt != null && row.endsAt.getTime() > now;
+      const alreadyStarted = automatic && isRunningStarted(row, now);
       let patch: UpdateScheduledBlockInput = alreadyStarted
         ? { pinned: true }
-        : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, undefined, automatic);
+        : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, undefined, automatic || row.stoppedAt != null);
       if (!automatic) {
         // Manual tracking (decision 2026-11-30): a Started block still running ends at the hand-over
         // (no 15-minute Stop-floor overlap); begun under 7.5 minutes ago it is removed, as in
@@ -212,7 +214,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       // back on it. Written only when a pause is still ahead (one already over is left as it is).
       const task = await deps.repos.tasks.findById(userId, row.taskId);
       if (task?.pausedUntil != null && task.pausedUntil.getTime() > now) await deps.repos.tasks.update(userId, row.taskId, { pausedUntil: null });
-      return deps.repos.scheduledBlocks.update(userId, row.id, patch);
+      return deps.repos.scheduledBlocks.update(userId, row.id, { ...patch, stoppedAt: null });
     });
     let block = await attempt(null);
     // A piece to delete got a Google event while this waited: come back once with a token.
@@ -228,7 +230,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
 
   /**
    * Stop (pause after Stop, decisions 2026-12-05/06/07): ends a RUNNING task block at round15(now)
-   * (never before start + 15 min, never after its end) and pins it; and the rest of its task waits
+   * (never before start + 15 min, never after its end), pins it and marks it stopped (`stoppedAt`:
+   * its end can still lie some minutes ahead, and it is not running until then); and the rest of its task waits
    * — the task's `pausedUntil` is set to 30 minutes after the press or the new end, whichever is
    * later (core stopPauseUntilMs), so the replan places nothing of it before then. Other tasks are
    * not paused. No pause when pressed 5 minutes or less before the block's planned end, when the
@@ -236,8 +239,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
    * case an earlier pause is cleared too. The
    * answer is the block plus `taskPausedUntil`: the pause THIS Stop set, or null — what the web's
    * "paused" toast follows. All under the lock, from the arrival clock. A block that is not running
-   * by the tracking mode's rule (core isStoppable: still to come, already ended, or in manual
-   * tracking never Started) is refused with 400 and nothing is written; 404 for an unknown block,
+   * by the tracking mode's rule (core isStoppable: still to come, already ended, already stopped, or in
+   * manual tracking never Started) is refused with 400 and nothing is written; 404 for an unknown block,
    * 400 for a non-task one.
    */
   app.post('/schedule/:id/stop', guard, async (request, reply) => {
@@ -263,7 +266,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
         // Planning's horizon (no settings row: no planning, so no horizon limit).
         horizonEndMs: settings ? horizonEndMs(now, planningHorizonDays(settings.horizonDays)) : Number.POSITIVE_INFINITY,
       });
-      const stopped = await deps.repos.scheduledBlocks.update(userId, row.id, { endsAt: new Date(end), pinned: true });
+      const stopped = await deps.repos.scheduledBlocks.update(userId, row.id, { endsAt: new Date(end), pinned: true, stoppedAt: new Date(now) });
       if (!task || !decision) return { stopped, pausedUntil: null };
       const { untilMs, toPlanMs } = decision;
       if (untilMs != null) {
@@ -286,8 +289,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     const { userId } = request;
     // No reconcile here for a block still to come: deleting it clears it from the planner and the
     // task's time comes back at the next re-plan (until "not here", part 2 of the Started-tiles
-    // design). A Started block that is running or ahead is refused (Stop it). A PAST task block
-    // is removed from the record (decision 2026-11-30): the task's remaining time grows, so the
+    // design). A Started block that is running or ahead is refused (Stop it). A PAST task block, or a
+    // stopped one whose end is still ahead, is removed from the record (decision 2026-11-30): the task's remaining time grows, so the
     // replan below plans it again at once, after the delete and the announcement. Skipping reconcile
     // does mean nothing else will ever sweep the mirrored event, so remove it here —
     // best-effort, exactly like the calendar routes: a Google failure must not block the
@@ -301,7 +304,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
     const peek = await deps.repos.scheduledBlocks.findById(userId, id);
     if (!peek) throw new NotFoundError(`ScheduledBlock ${id} not found`);
     const onFailure = { fields: { blockId: id }, message: 'google write-back failed: block event not removed remotely' };
-    // Whether the row this request deleted was a PAST task block (read under the lock): removing
+    // Whether the row this request deleted was a PAST or stopped task block (read under the lock): removing
     // it from the record changes the task's remaining time, so it is planned again at once.
     let deletedPast = false;
     // "Not here" (decision 2026-11-30, built 2026-12-01): the marker recorded for a FUTURE task block
@@ -323,12 +326,12 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       const now = deps.now();
       if (isRunningStarted(row, now)) throw new BadRequestError(RUNNING_DELETE_MESSAGE);
       if (isMirrored(row) && !token) return 'needs-token';
-      deletedPast = row.taskId != null && row.endsAt.getTime() <= now;
+      deletedPast = row.taskId != null && (row.stoppedAt != null || row.endsAt.getTime() <= now);
       // Drift (which runs outside the lock) removing it after the read above still counts as deleted.
       await removeBlockAndEvent(app, deps, userId, row, token, onFailure);
       // Recorded after the row's own delete: a crash between the two only loses the marker (the
       // time then comes back at the next replan, as before "not here").
-      if (row.startsAt.getTime() > now && (row.taskId != null || row.habitId != null)) {
+      if (!deletedPast && row.startsAt.getTime() > now && (row.taskId != null || row.habitId != null)) {
         removedFuture = true;
         const range = { startsAt: row.startsAt, endsAt: row.endsAt };
         const owner = row.taskId != null ? { taskId: row.taskId } : { habitId: row.habitId! };

@@ -146,7 +146,7 @@ describe('block services', () => {
       expect(h.emitted.map((e) => e.type)).toEqual(['data.changed', 'schedule.updated']);
     });
 
-    it('updateBlock: a plain drag is a blind update under the lock, announced once, then the replan', async () => {
+    it('updateBlock: a plain drag reads the row once, under the lock (no peek), is announced once, then the replan', async () => {
       const getAccessToken = vi.fn(async () => 'at');
       const h = setup({ blocks: [blockRow({ googleEventId: 'ev1', googleCalendarId: 'cal' })], getAccessToken });
       const findById = vi.spyOn(h.scheduledBlocks, 'findById');
@@ -154,7 +154,7 @@ describe('block services', () => {
 
       expect(result).toEqual({ kind: 'updated', block: expect.objectContaining({ id: 'b1', startsAt: iso('10:00'), pinned: true }) });
       expect(h.calls).toEqual(['lock']);
-      expect(findById).not.toHaveBeenCalled(); // no peek, no locked re-read
+      expect(findById).toHaveBeenCalledTimes(1); // the locked read (a stopped block's end); no peek
       expect(getAccessToken).not.toHaveBeenCalled();
       expect(dataChanged(h.emitted)).toEqual([SCHEDULE_AND_TASKS]);
       await replan;

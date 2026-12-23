@@ -9,7 +9,11 @@ import { formatTime, type TimeView } from './time.js';
 
 const MINUTE_MS = 60_000;
 
-/** A stored task or habit block. `started` = Started (its timer was pressed). */
+/**
+ * A stored task or habit block. `started` = Started (its timer was pressed); `stopped` = ended early,
+ * so not being worked on any more even while its end is still some minutes ahead. Present only when
+ * true: calendar answers are cut by size (LIST_CHAR_BUDGET), and most blocks are not stopped.
+ */
 export interface BlockView {
   id: string;
   kind: 'task' | 'habit';
@@ -20,6 +24,7 @@ export interface BlockView {
   end: TimeView;
   pinned: boolean;
   started: boolean;
+  stopped?: true;
 }
 
 export interface TaskView {
@@ -56,6 +61,7 @@ export function toBlockView(b: ScheduledBlock, zone: string): BlockView {
     end: formatTime(b.endsAt.getTime(), zone),
     pinned: b.pinned,
     started: b.startedAt != null,
+    ...(b.stoppedAt != null ? { stopped: true as const } : {}),
   };
 }
 

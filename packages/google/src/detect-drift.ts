@@ -1,5 +1,5 @@
 import type { ScheduledBlock, ScheduledBlockRepository } from '@notreclaim/db';
-import { isPinnedRow, type MirrorEventState, type MirrorSnapshot } from '@notreclaim/core';
+import { isPinnedRow, resumesStopped, type MirrorEventState, type MirrorSnapshot } from '@notreclaim/core';
 import type { GoogleClient } from './client.js';
 import { collectPages } from './pagination.js';
 
@@ -97,6 +97,7 @@ export async function detectDrift(
       endsAt: new Date(state.end),
       pinned: true,
       engineKey: null,
+      ...(resumesStopped(block, state.end) ? { stoppedAt: null } : {}),
     });
     pinned += 1;
   }

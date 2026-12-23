@@ -1,4 +1,4 @@
-import { isDiscardableUnstarted } from '@notreclaim/core';
+import { isDiscardableUnstarted, resumesStopped } from '@notreclaim/core';
 import { NotFoundError, type ScheduledBlock, type TaskWithSubtasks } from '@notreclaim/db';
 import type { AppDeps } from '../app.js';
 import { isOrphanOnUnpin, removeBlockAndEvent } from '../block-removal.js';
@@ -103,12 +103,13 @@ export async function createPinnedBlock(
 }
 
 /**
- * Updates a block. An object patch without `pinned: false` is a blind update under the lock
- * (no read, no token lookup; 404 from the update). Otherwise the row is re-read under the lock
+ * Updates a block. An object patch without `pinned: false` never looks up a token, and without a new
+ * end it is a blind update under the lock (no read; 404 from the update). Otherwise the row is re-read under the lock
  * (404 if gone) and the patch — the function form computed from that row and the arrival clock,
  * where it may throw (e.g. BadRequestError) to write nothing — is applied to it. A patch whose
  * new end is at or before now also reads the row: a move or resize the manual-mode sweep would
- * discard is refused (ENDED_SLOT_MESSAGE, refuseSweptSlot), nothing written.
+ * discard is refused (ENDED_SLOT_MESSAGE, refuseSweptSlot), nothing written. A later end puts a
+ * stopped block back to work (core resumesStopped).
  *
  * Unpin fix: when the patch unpins a hand-placed task block that was never Started and has not
  * begun (isOrphanOnUnpin, clocked at arrival), the row is removed with its Google event instead
@@ -133,7 +134,7 @@ export async function updateBlock(
   const { app, deps } = ctx;
   const now = deps.now();
   // Only a patch that is a function, unpins, or ends the block at or before now (the manual-mode
-  // sweep check below) needs the row; any other is a blind update.
+  // sweep check below) needs the unlocked peek; any other goes straight to the lock.
   const endsInPast = (p: BlockPatch) => p.endsAt != null && p.endsAt.getTime() <= now;
   const blind = typeof patch === 'function' || patch.pinned === false || endsInPast(patch) ? null : patch;
   const dataFor = (row: ScheduledBlock) => (typeof patch === 'function' ? patch(row, now) : patch);
@@ -143,7 +144,7 @@ export async function updateBlock(
   // The row an unpin removed (for its possible unadopted event, after the lock).
   const removedRow: { row?: ScheduledBlock } = {};
   const attempt = (token: PrefetchedToken | null) => deps.withUserLock(userId, async (): Promise<UpdateBlockResult | 'needs-token'> => {
-    if (blind) return { kind: 'updated', block: await deps.repos.scheduledBlocks.update(userId, id, blind) };
+    if (blind && !blind.endsAt) return { kind: 'updated', block: await deps.repos.scheduledBlocks.update(userId, id, blind) };
     const row = await deps.repos.scheduledBlocks.findById(userId, id);
     if (!row) throw new NotFoundError(`ScheduledBlock ${id} not found`);
     const data = dataFor(row);
@@ -159,7 +160,8 @@ export async function updateBlock(
       removedRow.row = row;
       return { kind: 'removed', id: row.id };
     }
-    return { kind: 'updated', block: await deps.repos.scheduledBlocks.update(userId, row.id, data) };
+    const resumes = data.endsAt != null && resumesStopped(row, data.endsAt.getTime());
+    return { kind: 'updated', block: await deps.repos.scheduledBlocks.update(userId, row.id, { ...data, ...(resumes ? { stoppedAt: null } : {}) }) };
   });
 
   let token: PrefetchedToken | null = null;

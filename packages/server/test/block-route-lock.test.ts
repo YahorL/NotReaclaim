@@ -178,7 +178,7 @@ describe('block routes wait for a replan that holds the user lock, then apply on
     await held.release(() => h.raw.delete('u1', 'b1'));
     const reply = await res;
     expect(reply.statusCode).toBe(404);
-    expect(h.calls.filter((c) => c.startsWith('update') || c.startsWith('create'))).toEqual(method === 'PATCH' ? ['update b1'] : []);
+    expect(h.calls.filter((c) => c.startsWith('update') || c.startsWith('create'))).toEqual([]);
     expect(h.reconcileCalls).toEqual([]);
     expect(h.emitted.filter((e) => e.type === 'data.changed')).toEqual([]);
   });

@@ -188,6 +188,21 @@ describe('detectDrift', () => {
     expect(googleNewer.all()[0]!.startsAt.toISOString()).toBe('2026-01-05T09:00:00.000Z');
   });
 
+  it('a Google edit that gives a stopped block a later end puts it back to work; one that does not leaves it stopped', async () => {
+    const stoppedAt = new Date('2026-01-05T09:05:00.000Z');
+    const run = async (end: string) => {
+      const store = fakeScheduledBlockStore([makeScheduledBlock({ id: 'b1', googleEventId: 'g1', engineKey: null, pinned: true,
+        startedAt: new Date('2026-01-05T09:00:00.000Z'), stoppedAt,
+        startsAt: new Date('2026-01-05T09:00:00.000Z'), endsAt: new Date('2026-01-05T09:15:00.000Z'), updatedAt: new Date('2026-01-05T09:05:00.000Z') })]);
+      const client = new FakeGoogleClient();
+      client.listQueue = [{ events: [gEvent('g1', '2026-01-05T09:00:00.000Z', end, 'confirmed', '2026-01-05T09:06:00.000Z')] }];
+      expect(await detectDrift({ client, scheduledBlocks: store }, 'u1', 'cal-auto', 'access', NOW, HORIZON_END)).toMatchObject({ pinned: 1 });
+      return store.all()[0]!;
+    };
+    expect(await run('2026-01-05T09:45:00.000Z')).toMatchObject({ endsAt: new Date('2026-01-05T09:45:00.000Z'), stoppedAt: null });
+    expect(await run('2026-01-05T09:10:00.000Z')).toMatchObject({ endsAt: new Date('2026-01-05T09:10:00.000Z'), stoppedAt });
+  });
+
   it('still pulls a PINNED block when the Google event was edited more recently', async () => {
     const store = fakeScheduledBlockStore([
       makeScheduledBlock({ id: 'b1', googleEventId: 'g1', engineKey: null, pinned: true,

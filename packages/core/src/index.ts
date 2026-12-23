@@ -19,4 +19,4 @@ export type {
 } from './apply.js';
 export { computeSpentMs, coversTaskTime, isDiscardableUnstarted, isFrozenTaskRow, isPinnedRow } from './spent.js';
 export type { TrackingMode } from './spent.js';
-export { exactStartMs, isStoppable, startBlockPatch, stopBlockEndMs, stopPauseFor, stopPauseUntilMs, STOP_PAUSE_LEAD_MS, STOP_PAUSE_MS } from './block-timer.js';
+export { exactStartMs, isStoppable, resumesStopped, startBlockPatch, stopBlockEndMs, stopPauseFor, stopPauseUntilMs, STOP_PAUSE_LEAD_MS, STOP_PAUSE_MS } from './block-timer.js';
