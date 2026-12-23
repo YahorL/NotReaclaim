@@ -145,8 +145,10 @@ The CLI also has:
   not ended: their requests fail until the session token expires.
 - `create-invite [--email <invitee>] [--by <issuer email>] [--max-uses <n>] [--expires <date>]` —
   `--email` binds the code to that invitee; without it the code works only for a Google sign-up,
-  since a password sign-up needs an invite made for its exact address. `--by` names the issuing
-  user (default: the oldest admin).
+  since a password sign-up needs an invite made for its exact address. No code works while
+  `REGISTRATION_MODE=closed`. `--by` names the issuing user (default: the oldest admin). Prefer
+  `--email` together with `--expires`: a code used with Google can be read from the browser's
+  history (see "Going public later"), and one without an email works for whoever reads it.
 
 Run it with `help` for usage; a bad invocation prints usage and exits 2.
 
@@ -194,11 +196,21 @@ Full details + the "no test gate" caveat: `docs/deploy/auto-deploy.md`.
 - **Going public later** (`REGISTRATION_MODE=open`):
   - Done (2026-12-22, `docs/superpowers/specs/2026-12-22-google-proven-signup-design.md`): nobody
     can register under an address of their choosing any more — Google proves it, or, for a
-    password sign-up, an invite you made for that address vouches for it; password sign-in is limited to 10 attempts per
-    15 minutes per address; the unverified change-email route is gone.
-  - Still open in the app: no self-service password reset (you reset it with `set-password`), no
-    per-IP limits (the server sees only the proxy's address), and `POST /auth/register` tells
-    whether an address has an account (`email_taken`).
+    password sign-up, an invite you made for that address vouches for it; password
+    sign-in is limited to 10 attempts per 15 minutes per address; the unverified change-email route is gone.
+  - Still open in the app:
+    - No self-service password reset (you reset it with `set-password`).
+    - No per-IP limits (the server sees only the proxy's address).
+    - Anyone can block password sign-in for an address, 15 minutes at a time. `set-password` does
+      not lift the block; it ends with the 15 minutes or a server restart.
+    - Whether an address has an account can be found out: `POST /auth/register` says so
+      (`email_taken`), and `POST /auth/login` answers slower for an address with a password.
+    - Setting a new password in Settings does not ask for the current one, and no password change
+      (Settings or `set-password`) ends existing sessions, which last up to 30 days.
+    - An invite code used with Google is readable in the accounts.google.com URL, so it can stay in
+      that browser's history. Issue codes with `--email` and `--expires`. Caddy may also log the
+      code in the request address when the server is down (not verified).
+    - An accepted invite is spent even if creating the account then fails; issue a new one.
   - Accounts registered before 2026-12-22 were never checked: look through them before opening up.
   - Then switch `tailscale serve` → `tailscale funnel`, and have the Google consent screen in
     production (needs verification + CASA for Calendar scopes).

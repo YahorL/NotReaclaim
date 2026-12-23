@@ -52,6 +52,7 @@ Notes
   Google** there.
 - Google is also how a new account proves its email address: signing up with Google needs an
   invite only in `invite` mode, while signing up with a password always needs an invite made for
-  that exact address (`create-invite --email`). NotReclaim sends no email of its own.
+  that exact address (`create-invite --email`). In `closed` mode nobody signs up either way, with
+  or without an invite. NotReclaim sends no email of its own.
 - Going public (REGISTRATION_MODE=open, many users) requires moving the consent screen to
   **In production** and passing Google verification (incl. a CASA assessment for Calendar).

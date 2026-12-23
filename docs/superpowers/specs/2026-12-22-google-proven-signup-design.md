@@ -41,12 +41,12 @@ Production runs `REGISTRATION_MODE=closed`. Existing users sign in as before; th
 - **In memory, per app instance.** A restart clears the counts. It uses the limiter the MCP surface already had, now `packages/server/src/rate-limit.ts`; MCP behaviour is unchanged.
 - **Bounded memory.** Keys are SHA-256 hashes, so their size is fixed. At most 100,000 addresses are counted (some 20 MB). At the cap, a new address pushes out the oldest window. An attacker can use that to clear a count, at 100,000 requests for every 10 further guesses. Refusing new addresses at the cap would be worse: one flood would block password sign-in for everybody.
 
-**Accepted trade-off:** anyone can block password sign-in for an address for 15 minutes at a time. Google sign-in keeps working for a connected account, and sessions already signed in are unaffected.
+**Accepted trade-off:** anyone can block password sign-in for an address for 15 minutes at a time. Google sign-in keeps working for a connected account, and sessions already signed in are unaffected. `admin set-password` does not lift a block: the CLI is another process and the counts are in the server's memory. It ends with the window or a server restart.
 
 ## Web
 
-- **Register:** the invite code comes first because both ways use it, then "Sign up with Google" as the main button, then the password form under a line saying it needs an invite made for the address. The code travels to Google in the signed state, as the server already supported (`GET /auth/google?invite=`). The request log redacts it.
-- **Sign in:** the 429 message is shown where a wrong password is.
+- **Register:** the invite code comes first because both ways use it, then "Sign up with Google" as the main button, then the password form under a line saying that, when sign-ups are open, it needs an invite made for the address. Enter in the invite field starts the Google sign-up. The page does not know the registration mode, so the wording has to hold in all three. The code travels to Google in the signed state, as the server already supported (`GET /auth/google?invite=`). The request log redacts it.
+- **Sign in:** the 429 message is shown where a wrong password is. Both screens say so when Google could not be started.
 
 ## Non-goals
 
@@ -57,5 +57,8 @@ Production runs `REGISTRATION_MODE=closed`. Existing users sign in as before; th
 ## Known and left open
 
 - `POST /auth/register` answers `409 email_taken` before it looks at the invite, so outside `closed` mode it tells whether an address has an account.
-- `POST /auth/login` answers faster for an address without a password account, because no hash is checked. The status, body and limit are the same.
+- `POST /auth/login` answers faster for an address without a password account, because no hash is checked, so timing tells whether there is one. The status, body and limit are the same.
 - Accounts registered before this change were never checked.
+- **The invite code is readable on its way through Google.** The OAuth `state` is signed, not encrypted, so the code can be read from the accounts.google.com URL and can stay in that browser's history. An unspent code without an email is usable by whoever reads it. Issue invites bound to an address and with an expiry (`create-invite --email … --expires …`). The server's request log redacts the code, but Caddy may log the request address, code included, when the server is down (not verified).
+- **An accepted invite can be spent without an account.** The code is consumed before the account is created, so a create that then fails (the address or Google account taken meanwhile, a database error) costs one use. The admin issues a new one.
+- `POST /auth/set-password` does not ask for the current password, and changing a password (there or with the admin CLI) does not end existing sessions, which last up to 30 days.
