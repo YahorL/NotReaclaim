@@ -398,19 +398,21 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   const rangedLoading = schedule.isLoading || calendar.isLoading;
   const isError = schedule.isError || calendar.isError || preview.isError;
 
-  if (isError) {
-    return (
-      <div className="p-6">
-        <p className="mb-3 text-danger">Couldn't load the schedule.</p>
-        <button
-          onClick={() => { void schedule.refetch(); void calendar.refetch(); void preview.refetch(); }}
-          className="btn-glass h-10 rounded-pill px-4 text-[14px]"
-        >
-          Retry
-        </button>
-      </div>
-    );
-  }
+  // Retry asks again for everything on screen that failed, not only the three above: the tasks,
+  // habits and settings go down with them, and nothing else would refetch them.
+  const retryRef = useRef<HTMLButtonElement>(null);
+  const retriedRef = useRef(false);
+  const retry = () => {
+    retriedRef.current = true;
+    void qc.refetchQueries({ type: 'active', predicate: (q) => q.state.status === 'error' });
+  };
+  // Retry swaps its own button for the grid (and back, if it fails again): keep focus on whichever
+  // is shown rather than on <body>.
+  useEffect(() => {
+    if (!retriedRef.current) return;
+    if (document.activeElement === document.body) (isError ? retryRef.current : gridRef.current)?.focus();
+    if (!isError && !isLoading) retriedRef.current = false;
+  }, [isError, isLoading, gridRef]);
 
   const panelProps = {
     tasks,
@@ -576,6 +578,18 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       }}
     />
   ) : null;
+
+  // Only after the last hook: returning before one crashed the page (React #300).
+  if (isError) {
+    return (
+      <div className={compact ? 'p-2' : 'px-1'}>
+        <div role="alert" className="glass flex flex-wrap items-center gap-3 rounded-panel px-4 py-3 text-[14px]">
+          <span className="text-danger">Couldn't load the schedule.</span>
+          <button ref={retryRef} type="button" onClick={retry} className="btn-glass h-9 rounded-pill px-4 text-[13px] font-medium">Retry</button>
+        </div>
+      </div>
+    );
+  }
 
   // `h-full` hands the shell's content height down the flex chain so the hours-scroll can size
   // itself from real layout instead of a hard-coded chrome constant. AppShell's shell-content

@@ -1323,3 +1323,57 @@ describe('Planner: a tile moved to end at or before now (manual tracking)', () =
     await waitFor(() => expect(tileOf('Past piece').style.top).toBe(topBefore), { timeout: HOLD_TIMEOUT_MS + 1500 });
   });
 });
+
+describe('Planner when the API fails', () => {
+  beforeEach(() => { localStorage.removeItem('nr.plannerPanelHidden'); });
+  const down = () => Promise.reject(new ApiError(502, 'error', 'Bad gateway'));
+
+  /** An API that answers nothing until `up()`. */
+  function flakyApi() {
+    let isUp = false;
+    const gate = <T,>(value: T) => vi.fn(async () => (isUp ? value : down()));
+    const api = makeApi({
+      getSchedule: gate(blocks), getCalendarEvents: gate(events), getSchedulePreview: gate(preview),
+      listTasks: gate([]), listCategories: gate([]), listHabits: gate([]), getSettings: gate({ timezone: 'UTC' }),
+    });
+    return { api, up: () => { isUp = true; } };
+  }
+
+  it('says so and offers Retry instead of crashing', async () => {
+    renderWithProviders(<Planner now={() => NOW} />, { api: flakyApi().api });
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load the schedule.");
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+
+  it('Retry brings the planner back, refetching everything that failed (tasks and settings too), and focuses the grid', async () => {
+    const { api, up } = flakyApi();
+    renderWithProviders(<Planner now={() => NOW} />, { api });
+    const button = await screen.findByRole('button', { name: 'Retry' });
+    await waitFor(() => { for (const q of [api.listTasks, api.listHabits, api.getSettings]) expect(q).toHaveBeenCalledTimes(1); });
+    up();
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
+    expect(screen.queryByRole('alert')).toBeNull();
+    for (const q of [api.listTasks, api.listHabits, api.getSettings]) expect(vi.mocked(q).mock.calls.length).toBeGreaterThan(1);
+    expect(screen.getByTestId('planner-grid-pane')).toHaveFocus();
+  });
+
+  it('a Retry that fails again shows the error again with focus on Retry', async () => {
+    const { api } = flakyApi();
+    renderWithProviders(<Planner now={() => NOW} />, { api });
+    const button = await screen.findByRole('button', { name: 'Retry' });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(api.getSchedulePreview).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus());
+  });
+
+  it('a page of days that fails to load after the first one does not crash either', async () => {
+    const getSchedule = vi.fn(async (from?: string) => (from?.startsWith('2026-01-14') ? down() : blocks));
+    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule }) });
+    await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /^next$/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load the schedule.");
+  });
+});
