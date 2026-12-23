@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { App } from './App';
+import { AppErrorBoundary } from './shell/PageErrorBoundary';
 import { renderWithProviders, fakeApiClient } from '../test/fakes';
 import { tokenStore } from '../auth/tokenStore';
 import { act } from '@testing-library/react';
@@ -75,11 +76,22 @@ describe('App routing', () => {
     tokenStore.set({ token: 'jwt', userId: 'u1' });
     // A habit the page cannot render: its row reads eligibleDays.length.
     const api = { ...authedApi(), listHabits: async () => [{ id: 'h1', title: 'x', status: 'active', chunkMs: 1, perPeriod: 1, eligibleDays: null }] } as never;
-    renderWithProviders(<App />, { initialEntries: ['/habits'], api });
+    renderWithProviders(<AppErrorBoundary><App /></AppErrorBoundary>, { initialEntries: ['/habits'], api });
     expect(await screen.findByText("Something went wrong and this page can't be shown.")).toBeInTheDocument();
     fireEvent.click(within(screen.getByTestId('sidebar')).getByRole('link', { name: 'Priorities' }));
     expect(await screen.findByPlaceholderText('Search tasks…')).toBeInTheDocument();
     vi.restoreAllMocks();
+  });
+
+  it('a crash in the shell itself shows the outer message', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    tokenStore.set({ token: 'jwt', userId: 'u1' });
+    // A task the top bar cannot count: it reads its status. The Habits page does not use tasks.
+    const api = { ...authedApi(), listTasks: async () => [null] } as never;
+    renderWithProviders(<AppErrorBoundary><App /></AppErrorBoundary>, { initialEntries: ['/habits'], api });
+    expect(await screen.findByText("Something went wrong and NotReclaim can't be shown.")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reload page' })).toHaveFocus();
+    expect(screen.queryByTestId('sidebar')).toBeNull();
   });
 
   it.each(['/nope', '/habits/nope', '/auth/nope'])('says "Page not found" inside the shell at %s, with a link to the planner', async (path) => {
