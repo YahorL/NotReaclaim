@@ -369,7 +369,7 @@ describe('GET /oauth/google/callback', () => {
     const built = setup({ logStream: logs.stream });
     const { nonce, state } = await startFlow(built);
     await callback(built, { code: 'SECRETCODE', state }, nonce);
-    built.setIdentity(Object.assign(new Error('invalid_grant'), { config: { data: 'code=SECRETCODE' } }));
+    built.setIdentity(Object.assign(new Error('refused SECRETCODE'), { config: { data: 'code=SECRETCODE' } }));
     const failed = await callback(built, { code: 'SECRETCODE', state }, nonce);
     expectErrorPage(failed);
     expect(logs.text()).toContain('/oauth/google/callback');
