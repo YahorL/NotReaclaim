@@ -3,7 +3,6 @@ import { Writable } from 'node:stream';
 import { connect } from 'node:net';
 import { WebSocket } from 'ws';
 import { buildTestApp, tokenFor, TEST_MCP_PUBLIC_URL } from '../fakes.js';
-import { createRateLimiter } from '../../src/mcp/rate-limit.js';
 import { PUBLIC_PATHS } from '../../src/mcp/host-gate.js';
 import { redactReq } from '../../src/log-redaction.js';
 
@@ -432,25 +431,5 @@ describe('redactReq', () => {
     expect(redactReq(req('/ws;token=abc')).url).toBe('/ws;token=[redacted]');
     expect(redactReq(req('/ws')).url).toBe('/ws');
     expect(redactReq(req('/wsx?token=abc')).url).toBe('/wsx?token=abc');
-  });
-});
-
-describe('createRateLimiter', () => {
-  it('is a fixed-window counter per key that resets and prunes stale keys', () => {
-    let t = 0;
-    const limiter = createRateLimiter({ limit: 2, windowMs: 1_000, now: () => t });
-    expect([limiter.hit('a'), limiter.hit('a'), limiter.hit('a')]).toEqual([true, true, false]);
-    expect(limiter.hit('b')).toBe(true);
-    t = 999;
-    expect(limiter.hit('a')).toBe(false);
-    t = 1_000;
-    expect(limiter.hit('a')).toBe(true); // a fresh window; 'b' ended, so it is pruned
-    expect(limiter.size()).toBe(1);
-    t = 1_500;
-    limiter.hit('b');
-    expect(limiter.size()).toBe(2);
-    t = 5_000;
-    limiter.hit('c');
-    expect(limiter.size()).toBe(1);
   });
 });

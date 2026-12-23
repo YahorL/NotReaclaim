@@ -6,7 +6,7 @@ import type { ServiceContext } from '../services/context.js';
 import { classifyPath, withoutQuery } from '../log-redaction.js';
 import { firstHeaderValue, forwardingHeaders, isPublicPath, isPublicRequest } from './host-gate.js';
 import { authorizationServerMetadata, protectedResourceMetadata } from './metadata.js';
-import { createRateLimiter } from './rate-limit.js';
+import { createRateLimiter } from '../rate-limit.js';
 import { createCimdResolver } from './oauth/cimd.js';
 import { registerAuthorizeRoutes } from './oauth/authorize-routes.js';
 import { registerTokenRoute } from './oauth/token-route.js';

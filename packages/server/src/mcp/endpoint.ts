@@ -5,7 +5,7 @@ import type { McpConfig } from '../config.js';
 import type { ServiceContext } from '../services/context.js';
 import { makeMcpAuth } from './bearer.js';
 import { DEFAULT_REPLAN_WAIT_MS } from './context.js';
-import { createRateLimiter } from './rate-limit.js';
+import { createRateLimiter } from '../rate-limit.js';
 import { createMcpServer } from './server.js';
 
 /** Bearer failures counted (for logging only; always answered 401) per client IP or one global key: 30 a minute. */
