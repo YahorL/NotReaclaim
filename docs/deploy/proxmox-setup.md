@@ -144,8 +144,9 @@ The CLI also has:
   https://myaccount.google.com/permissions). Sessions the user is already signed in with are
   not ended: their requests fail until the session token expires.
 - `create-invite [--email <invitee>] [--by <issuer email>] [--max-uses <n>] [--expires <date>]` —
-  `--email` binds the code to that invitee, `--by` names the issuing user (default: the oldest
-  admin).
+  `--email` binds the code to that invitee; without it the code works only for a Google sign-up,
+  since a password sign-up needs an invite made for its exact address. `--by` names the issuing
+  user (default: the oldest admin).
 
 Run it with `help` for usage; a bad invocation prints usage and exits 2.
 
@@ -190,9 +191,16 @@ Full details + the "no test gate" caveat: `docs/deploy/auto-deploy.md`.
   the failing stage.
 - **`*.ts.net` as a Google redirect** is a real HTTPS host and Google accepts it. If Google
   ever rejects it, fall back to Tailscale Funnel + a custom domain.
-- **Going public later** (`REGISTRATION_MODE=open`): do the still-open hardening first
-  (login rate-limiting, email verification + self-service password reset, change-email re-auth),
-  switch `tailscale serve` → `tailscale funnel`, and move the Google consent screen to
-  production (needs verification + CASA for Calendar scopes).
+- **Going public later** (`REGISTRATION_MODE=open`):
+  - Done (2026-12-22, `docs/superpowers/specs/2026-12-22-google-proven-signup-design.md`): nobody
+    can register under an address of their choosing any more — Google proves it, or, for a
+    password sign-up, an invite you made for that address vouches for it; password sign-in is limited to 10 attempts per
+    15 minutes per address; the unverified change-email route is gone.
+  - Still open in the app: no self-service password reset (you reset it with `set-password`), no
+    per-IP limits (the server sees only the proxy's address), and `POST /auth/register` tells
+    whether an address has an account (`email_taken`).
+  - Accounts registered before 2026-12-22 were never checked: look through them before opening up.
+  - Then switch `tailscale serve` → `tailscale funnel`, and have the Google consent screen in
+    production (needs verification + CASA for Calendar scopes).
 - **Backups:** the only stateful thing is the `db-data` volume. Back it up with
   `docker compose exec db pg_dump -U notreclaim notreclaim > backup.sql`.
