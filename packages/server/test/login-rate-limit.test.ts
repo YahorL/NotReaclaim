@@ -1,13 +1,14 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
+import { hash } from '@node-rs/argon2';
 import type { User } from '@notreclaim/db';
-import { hashPassword } from '../src/auth/password.js';
 import { buildTestApp, googleCallback, startGoogleFlow, tokenFor } from './fakes.js';
 
 const PASSWORD = 'longenough1';
 const MINUTE = 60_000;
 
 let passwordHash: string;
-beforeAll(async () => { passwordHash = await hashPassword(PASSWORD); });
+// The cheapest argon2 cost (a hash carries its own): these tests check many passwords.
+beforeAll(async () => { passwordHash = await hash(PASSWORD, { memoryCost: 8, timeCost: 1, parallelism: 1 }); });
 
 function setup() {
   let t = Date.parse('2026-12-22T10:00:00Z');

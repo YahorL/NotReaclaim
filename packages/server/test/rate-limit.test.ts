@@ -20,6 +20,14 @@ describe('createRateLimiter', () => {
     expect(limiter.size()).toBe(1);
   });
 
+  it('reads no clock until the first hit', () => {
+    let reads = 0;
+    const limiter = createRateLimiter({ limit: 1, windowMs: 1_000, now: () => { reads += 1; return 0; } });
+    expect(reads).toBe(0);
+    limiter.hit('a');
+    expect(reads).toBe(1);
+  });
+
   it('counts down to the end of the window for a key over the limit, and answers 0 for any other', () => {
     let t = 0;
     const limiter = createRateLimiter({ limit: 2, windowMs: 1_000, now: () => t });

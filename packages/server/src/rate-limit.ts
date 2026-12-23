@@ -18,9 +18,10 @@ export interface RateLimiter {
 export function createRateLimiter(opts: { limit: number; windowMs: number; maxKeys?: number; now: () => number }): RateLimiter {
   // In order of window start: a new window is always (re)inserted at the end.
   const windows = new Map<string, { start: number; count: number }>();
-  let lastPrune = opts.now();
+  let lastPrune: number | undefined; // from the first hit: creating a limiter reads no clock
 
   function prune(t: number): void {
+    lastPrune ??= t;
     if (t - lastPrune < opts.windowMs) return;
     lastPrune = t;
     for (const [key, w] of windows) if (t - w.start >= opts.windowMs) windows.delete(key);
