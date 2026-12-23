@@ -138,6 +138,7 @@ describe('EventDrawer', () => {
   it('disables Save when the title is empty', () => {
     renderWithProviders(<EventDrawer event={appEvent()} zone="UTC" onClose={vi.fn()} />, { api: api() });
     fireEvent.change(screen.getByTestId('event-title'), { target: { value: '   ' } });
+    expect(screen.getByTestId('err-title')).toHaveTextContent('Title is required');
     expect(screen.getByTestId('event-save')).toBeDisabled();
   });
 
@@ -221,5 +222,12 @@ describe('EventDrawer when the zone resolves after opening', () => {
     fireEvent.click(screen.getByTestId('event-save'));
     await waitFor(() => expect(updateCalendarEvent).toHaveBeenCalledWith('e9', { startsAt: '2026-01-07T14:00:00.000Z' }));
   });
-});
 
+  it('an edit that only removes surrounding spaces is saved, not dropped', async () => {
+    const updateCalendarEvent = vi.fn(async () => appEvent());
+    renderWithProviders(<EventDrawer event={appEvent({ title: ' Coffee ' })} zone="UTC" onClose={vi.fn()} />, { api: api({ updateCalendarEvent }) });
+    fireEvent.change(screen.getByTestId('event-title'), { target: { value: 'Coffee' } });
+    fireEvent.click(screen.getByTestId('event-save'));
+    await waitFor(() => expect(updateCalendarEvent).toHaveBeenCalledWith('e9', { title: 'Coffee' }));
+  });
+});
