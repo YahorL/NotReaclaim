@@ -670,13 +670,25 @@ describe('Planner Re-plan drop-in', () => {
     const { api, replan } = replanApi([]);
     renderWithProviders(<Planner now={() => NOW} />, { api });
     await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
-    const t0 = Date.now();
-    fireEvent.click(screen.getByTestId('replan-button'));
-    await waitFor(() => expect(replan).toHaveBeenCalledTimes(1));
-    expect(screen.getByTestId('replan-button')).toHaveTextContent('Re-planning…');
-    expect(screen.getByTestId('replan-button')).toBeDisabled();
-    await waitFor(() => expect(screen.getByTestId('replan-button')).toHaveTextContent(/^Re-plan$/));
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(REPLAN_MIN_SPIN_MS - 20);
+    // Fake timers from the click on: the minimum spin is a 600 ms timer, and with real time a
+    // loaded machine could let it run out before waitFor saw the replan called. No waitFor below:
+    // it would wait on a faked setTimeout. Each round lets TanStack Query hand an answer over (on a
+    // setTimeout(0)) and React render what it queued (when the act ends).
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const round = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      fireEvent.click(screen.getByTestId('replan-button'));
+      for (let i = 0; i < 5; i++) await round(10); // the replan answers at once; its schedule refetch lands
+      expect(replan).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('replan-button')).toHaveTextContent('Re-planning…');
+      expect(screen.getByTestId('replan-button')).toBeDisabled();
+      await round(REPLAN_MIN_SPIN_MS - 50 - 1); // 1 ms short of the minimum spin
+      expect(screen.getByTestId('replan-button')).toHaveTextContent('Re-planning…');
+      await round(1);
+      expect(screen.getByTestId('replan-button')).toHaveTextContent(/^Re-plan$/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('under reduced motion nothing drops in (the blocks simply appear)', async () => {
