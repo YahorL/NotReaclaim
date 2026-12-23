@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { createHash, createHmac } from 'node:crypto';
 import { Writable } from 'node:stream';
 import type { User } from '@notreclaim/db';
+import { GoogleApiError, GoogleAuthError, GoogleTimeoutError } from '@notreclaim/google';
 import { buildTestApp, TEST_MCP_PUBLIC_URL, type TestAppOptions } from '../fakes.js';
 import { newSecret, safeEqual, sha256Hex } from '../../src/crypto.js';
 import { verifyPkce } from '../../src/mcp/oauth/crypto.js';
@@ -281,6 +282,24 @@ describe('GET /oauth/google/callback', () => {
     }
   });
 
+  it('Google unusable during the exchange → its own error page (502); the log says why', async () => {
+    const logs = captureLogs();
+    const built = setup({ logStream: logs.stream });
+    const { nonce, state } = await startFlow(built);
+    for (const err of [new GoogleTimeoutError(15_000), new GoogleApiError(503, 'sign-in request failed')]) {
+      built.setIdentity(err);
+      const res = await callback(built, { code: 'c', state }, nonce);
+      expectErrorPage(res, 502);
+      expect(res.body).toContain('Google could not be reached.');
+      expect(logs.text()).toContain(err.message);
+    }
+    built.setIdentity(new GoogleAuthError('Google refused the sign-in code (HTTP 400, invalid_grant)'));
+    const refused = await callback(built, { code: 'c', state }, nonce);
+    expectErrorPage(refused);
+    expect(refused.body).toContain('Google sign-in was cancelled or failed.');
+    expect(logs.text()).toContain('HTTP 400, invalid_grant');
+  });
+
   it.each(['closed', 'invite', 'open'] as const)('unknown Google id → error page and no user created (%s)', async (registrationMode) => {
     const built = setup({ registrationMode, identity: { googleUserId: 'g-unknown', email: 'new@example.com', emailVerified: true } });
     const { nonce, state } = await startFlow(built);
@@ -350,7 +369,7 @@ describe('GET /oauth/google/callback', () => {
     const built = setup({ logStream: logs.stream });
     const { nonce, state } = await startFlow(built);
     await callback(built, { code: 'SECRETCODE', state }, nonce);
-    built.setIdentity(Object.assign(new Error('invalid_grant'), { config: { data: 'code=SECRETCODE' } }));
+    built.setIdentity(Object.assign(new Error('refused SECRETCODE'), { config: { data: 'code=SECRETCODE' } }));
     const failed = await callback(built, { code: 'SECRETCODE', state }, nonce);
     expectErrorPage(failed);
     expect(logs.text()).toContain('/oauth/google/callback');

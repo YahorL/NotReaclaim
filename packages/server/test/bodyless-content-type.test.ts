@@ -44,15 +44,15 @@ describe('a JSON content-type on a bodyless DELETE / OPTIONS', () => {
   it('Content-Length 0 with the header is still parsed and refused, as on Fastify 4; the task stays', async () => {
     const { app, auth, id } = await withTask();
     const del = await app.inject({ method: 'DELETE', url: `/tasks/${id}`, headers: { ...auth, ...JSON_CT, 'content-length': '0' } });
-    expect(del.statusCode).toBe(500);
+    expect(del.statusCode).toBe(400);
     expect((await app.inject({ method: 'GET', url: `/tasks/${id}`, headers: auth })).statusCode).toBe(200);
   });
 
   it('a POST with the header and no body is untouched (still refused)', async () => {
     const { app, auth } = await withTask();
     const res = await app.inject({ method: 'POST', url: '/tasks', headers: { ...auth, ...JSON_CT } });
-    expect(res.statusCode).toBe(500);
-    expect(res.json()).toEqual({ code: 'internal_error', message: 'Internal Server Error' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ code: 'bad_request', message: 'The request body is empty' });
   });
 
   it('over a real socket: DELETE /tasks/:id with the header, no Content-Length, no body → 204', async () => {

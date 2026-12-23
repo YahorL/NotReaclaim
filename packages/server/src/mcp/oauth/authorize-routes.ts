@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { GoogleApiError, GoogleAuthError } from '@notreclaim/google';
 import type { AppDeps } from '../../app.js';
 import type { McpConfig } from '../../config.js';
 import { CimdError, type ClientMetadata } from './cimd.js';
@@ -13,6 +14,7 @@ const NOT_LINKED =
   'This Google account is not linked to a NotReclaim user. Sign in to NotReclaim on your tailnet and link Google in Settings first.';
 const EXPIRED = 'This sign-in has expired or was started in another browser. Start again from your app.';
 const GOOGLE_FAILED = 'Google sign-in was cancelled or failed. Start again from your app.';
+const GOOGLE_UNUSABLE = 'Google could not be reached. Wait a minute, then start again from your app.';
 /** A PKCE S256 challenge is base64url(SHA-256): exactly 43 characters. */
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 /** The client's state rides inside the tx, which travels as Google's `state` in a URL. */
@@ -143,9 +145,11 @@ export function registerAuthorizeRoutes(
     try {
       ({ googleUserId } = await deps.google.client.exchangeIdentityCode(code, callbackUrl));
     } catch (err) {
-      // Only the name: a Google client error can carry its request config, which holds the code.
-      request.log.warn({ errName: err instanceof Error ? err.name : typeof err }, 'google identity exchange failed');
-      throw new PageError(GOOGLE_FAILED);
+      // The Google client's own errors carry no code, token or email; of anything else, only the name.
+      const unusable = err instanceof GoogleApiError;
+      const reason = unusable || err instanceof GoogleAuthError ? err.message : undefined;
+      request.log.warn({ errName: err instanceof Error ? err.name : typeof err, reason }, 'google identity exchange failed');
+      throw unusable ? new PageError(GOOGLE_UNUSABLE, 502) : new PageError(GOOGLE_FAILED);
     }
     const user = await deps.repos.users.findByGoogleId(googleUserId);
     if (!user) throw new PageError(NOT_LINKED, 403);

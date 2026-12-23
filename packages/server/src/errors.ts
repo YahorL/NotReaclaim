@@ -1,3 +1,4 @@
+import { errorCodes } from 'fastify';
 import * as z from 'zod';
 import { NotFoundError, ConflictError } from '@notreclaim/db';
 import { SettingsRequiredError } from '@notreclaim/core';
@@ -29,8 +30,33 @@ function validationMessage(issues: readonly z.core.$ZodIssue[]): string {
   return issues.map((i) => (i.path.length > 0 ? `${i.path.join('.')}: ${i.message}` : i.message)).join('; ');
 }
 
+/**
+ * A request body Fastify could not read, refused before the route handler runs: the client's
+ * mistake. Matched by Fastify's own error classes, never by a `statusCode` or `status` on the error:
+ * a failed upstream call can carry a 4xx too, and that one is not about our client's request.
+ */
+const UNREADABLE_BODY = [
+  [errorCodes.FST_ERR_CTP_INVALID_JSON_BODY, { status: 400, code: 'bad_request', message: 'The request body is not valid JSON' }],
+  [errorCodes.FST_ERR_CTP_EMPTY_JSON_BODY, { status: 400, code: 'bad_request', message: 'The request body is empty' }],
+  [errorCodes.FST_ERR_CTP_INVALID_CONTENT_LENGTH, { status: 400, code: 'bad_request', message: 'The request body does not match its Content-Length' }],
+  [errorCodes.FST_ERR_CTP_BODY_TOO_LARGE, { status: 413, code: 'payload_too_large', message: 'The request body is too large' }],
+  [errorCodes.FST_ERR_CTP_INVALID_MEDIA_TYPE, { status: 415, code: 'unsupported_media_type', message: "The request body's content type is not supported" }],
+] as const;
+
+/**
+ * True when the client went away before its whole body arrived. Node reports that as a plain
+ * `Error('aborted')`, code ECONNRESET — the same error an upstream call of ours that is cut off
+ * gives — so the request itself decides: a route handler only runs once the body is complete.
+ */
+export function isAbortedUpload(error: unknown, raw: { complete: boolean; destroyed: boolean }): boolean {
+  return error instanceof Error && error.message === 'aborted' && (error as NodeJS.ErrnoException).code === 'ECONNRESET'
+    && raw.destroyed && !raw.complete;
+}
+
 /** Map any thrown value to an HTTP status + safe code/message. */
 export function mapDomainError(error: unknown): MappedError {
+  const unreadable = UNREADABLE_BODY.find(([type]) => error instanceof type);
+  if (unreadable) return { ...unreadable[1] };
   if (error instanceof z.ZodError) {
     return { status: 400, code: 'validation_error', message: validationMessage(error.issues) };
   }

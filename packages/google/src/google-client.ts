@@ -15,9 +15,10 @@ const SCOPES = ['openid', 'email', 'https://www.googleapis.com/auth/calendar'];
 const IDENTITY_SCOPES = ['openid', 'email'];
 const CALENDAR_API = 'https://www.googleapis.com/calendar/v3';
 /**
- * Every attempt at a Google request is cut off after this long. A Calendar request makes one
- * attempt; an OAuth request (google-auth-library) retries a timed-out attempt twice, so a hung
- * token or certificate endpoint takes about three times this (see createGoogleClient).
+ * Every attempt at a Google request is cut off after this long. A Calendar request and the
+ * exchange of a sign-in code make one attempt; the other OAuth requests (google-auth-library:
+ * token refresh, id_token certificates) retry a timed-out attempt twice, so a hung endpoint takes
+ * about three times this (see createGoogleClient).
  */
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -63,6 +64,59 @@ function isRevokedGrant(error: unknown): boolean {
   const httpStatus = response?.status ?? status;
   if (httpStatus !== 400 && httpStatus !== 401) return false;
   return oauthErrorCode(response?.data) === 'invalid_grant';
+}
+
+/** The library's error for a request it made (a GaxiosError): the only kind that carries the request's config. */
+const isFailedRequest = (error: unknown) => typeof error === 'object' && error !== null && 'config' in error;
+
+/** A sign-in request got an answer that says nothing about the code: Google is struggling, ask again later. */
+const isTransientStatus = (status: number) => status === 408 || status === 429 || status >= 500;
+
+/**
+ * What a failed sign-in request (the code exchange, the id_token certificates) becomes. The
+ * library's own error never leaves this module, not even as a `cause`: it holds the request (the
+ * code, the client secret) and Google's answer, so a log line of it can carry tokens and the
+ * user's email. Ours keep the HTTP status, Google's one-word OAuth error or the network code.
+ * - No answer: GoogleTimeoutError / GoogleNetworkError. An answer that Google is struggling, or
+ *   any refusal of the certificates: GoogleApiError. So a GoogleApiError means "Google could not
+ *   be used", and the sign-in may work later.
+ * - Any other answer to the code exchange (`invalid_grant`: an expired, reused or made-up code; a
+ *   wrong client secret), or an error of no known kind: GoogleAuthError.
+ */
+function signInRequestError(error: unknown, step: 'code' | 'certificates', timeoutMs: number): GoogleApiError | GoogleAuthError {
+  const { response, code } = (error ?? {}) as { response?: { status: number; data?: unknown }; code?: unknown };
+  if (response) {
+    const word = oauthErrorCode(response.data);
+    const oauthError = word !== undefined && /^[a-z_]{1,40}$/.test(word) ? word : undefined;
+    if (step === 'certificates' || isTransientStatus(response.status)) {
+      return new GoogleApiError(response.status, `sign-in request failed${oauthError ? ` (${oauthError})` : ''}`, oauthError);
+    }
+    return new GoogleAuthError(`Google refused the sign-in code (HTTP ${response.status}${oauthError ? `, ${oauthError}` : ''})`);
+  }
+  if (code === 'TimeoutError') return new GoogleTimeoutError(timeoutMs);
+  // Sent, but no usable answer: DNS, TLS, a lost connection, a body that cannot be decompressed. The
+  // code says which; only one shaped like a system error code is kept.
+  if (isFailedRequest(error)) {
+    return new GoogleNetworkError(typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,59}$/.test(code) ? code : 'unknown cause');
+  }
+  return new GoogleAuthError(`Google sign-in failed (${error instanceof Error ? error.name : typeof error})`);
+}
+
+/**
+ * Why google-auth-library's verifyIdToken refused an id_token: the opening words of its messages,
+ * the only part that is safe to keep — the rest quotes the JWT or its claims (email, Google id).
+ */
+const ID_TOKEN_REFUSALS = [
+  'Wrong number of segments in token', "Can't parse token envelope", "Can't parse token payload", 'No pem found for envelope',
+  'Invalid token signature', 'No issue time in token', 'No expiration time in token', 'Expiration time too far in future',
+  'Token used too early', 'Token used too late', 'Invalid issuer', 'Wrong recipient',
+];
+
+function idTokenError(error: unknown, timeoutMs: number): GoogleApiError | GoogleAuthError {
+  if (isFailedRequest(error)) return signInRequestError(error, 'certificates', timeoutMs);
+  const message = error instanceof Error ? error.message : '';
+  const reason = ID_TOKEN_REFUSALS.find((r) => message.startsWith(r)) ?? 'unknown reason';
+  return new GoogleAuthError(`Google's id_token was refused: ${reason}`);
 }
 
 function mapEvent(item: RawGoogleEvent): GoogleEvent {
@@ -201,17 +255,45 @@ export function createGoogleClient(config: GoogleClientConfig): GoogleClient {
   const timeoutMs = config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   // The OAuth calls (refresh, code exchange, id-token certs) go through google-auth-library's
   // own transport (gaxios), which applies `timeout` to each ATTEMPT and retries: a timed-out or
-  // unanswered attempt twice more, a 429/5xx three times more, with backoff. So a hung token or
-  // certificate endpoint fails after about 3 × timeoutMs (≈ 45 s at the default), not timeoutMs.
+  // unanswered attempt twice more, a 429/5xx three times more, with backoff. So a hung refresh or
+  // certificate request fails after about 3 × timeoutMs (≈ 45 s at the default), not timeoutMs.
   // A timed-out refresh surfaces as a plain (transient) GoogleAuthError — it has no invalid_grant
   // response, so it is never taken for a revocation.
-  const oauth = (redirectUri?: string) =>
+  const oauth = (redirectUri?: string, transport: { retryConfig?: { retry: number } } = {}) =>
     new OAuth2Client({
       clientId: config.clientId,
       clientSecret: config.clientSecret,
       redirectUri,
-      transporterOptions: { timeout: timeoutMs },
+      transporterOptions: { timeout: timeoutMs, ...transport },
     });
+
+  /**
+   * Trades a sign-in code for tokens, in ONE attempt: a code is single use, so when only the
+   * answer was lost a retry is refused (`invalid_grant`), which would report a network problem as a
+   * bad code — and the server may then revoke the tokens it gave out (RFC 6749 §4.1.2).
+   */
+  const redeemCode = async (code: string, redirectUri: string) => {
+    try {
+      // The library hands on whatever JSON a 200 carried, `null` included; the callers check the fields.
+      return (await oauth(redirectUri, { retryConfig: { retry: 0 } }).getToken(code)).tokens ?? {};
+    } catch (error) {
+      throw signInRequestError(error, 'code', timeoutMs);
+    }
+  };
+
+  /** Who a verified id_token says signed in. */
+  const identityOf = async (idToken: string): Promise<GoogleIdentity> => {
+    let payload;
+    try {
+      payload = (await oauth().verifyIdToken({ idToken, audience: config.clientId })).getPayload();
+    } catch (error) {
+      throw idTokenError(error, timeoutMs);
+    }
+    if (!payload?.sub || !payload.email) {
+      throw new GoogleAuthError('Missing identity in id_token');
+    }
+    return { googleUserId: payload.sub, email: payload.email, emailVerified: payload.email_verified === true };
+  };
   const call = (accessToken: string, url: string | URL, init?: { method?: string; json?: unknown }, handled?: number[]) =>
     calendarFetch(timeoutMs, accessToken, url, init, handled);
 
@@ -226,23 +308,15 @@ export function createGoogleClient(config: GoogleClientConfig): GoogleClient {
     },
 
     async exchangeCode(code, redirectUri): Promise<GoogleTokens> {
-      const client = oauth(redirectUri);
-      const { tokens } = await client.getToken(code);
+      const tokens = await redeemCode(code, redirectUri);
       if (!tokens.refresh_token || !tokens.access_token || !tokens.id_token) {
         throw new GoogleAuthError('Incomplete token response from Google');
-      }
-      const ticket = await client.verifyIdToken({ idToken: tokens.id_token, audience: config.clientId });
-      const payload = ticket.getPayload();
-      if (!payload?.sub || !payload.email) {
-        throw new GoogleAuthError('Missing identity in id_token');
       }
       return {
         refreshToken: tokens.refresh_token,
         accessToken: tokens.access_token,
         expiresAt: tokens.expiry_date ?? 0,
-        googleUserId: payload.sub,
-        email: payload.email,
-        emailVerified: payload.email_verified === true,
+        ...(await identityOf(tokens.id_token)),
       };
     },
 
@@ -257,21 +331,11 @@ export function createGoogleClient(config: GoogleClientConfig): GoogleClient {
     },
 
     async exchangeIdentityCode(code, redirectUri): Promise<GoogleIdentity> {
-      const client = oauth(redirectUri);
-      const { tokens } = await client.getToken(code);
+      const tokens = await redeemCode(code, redirectUri);
       if (!tokens.id_token) {
         throw new GoogleAuthError('No id_token in the sign-in response from Google');
       }
-      const ticket = await client.verifyIdToken({ idToken: tokens.id_token, audience: config.clientId });
-      const payload = ticket.getPayload();
-      if (!payload?.sub || !payload.email) {
-        throw new GoogleAuthError('Missing identity in id_token');
-      }
-      return {
-        googleUserId: payload.sub,
-        email: payload.email,
-        emailVerified: payload.email_verified === true,
-      };
+      return identityOf(tokens.id_token);
     },
 
     async refreshAccessToken(refreshToken) {

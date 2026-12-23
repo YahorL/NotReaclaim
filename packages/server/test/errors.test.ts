@@ -6,6 +6,17 @@ import { GoogleNotConnectedError, GoogleApiError, GoogleAuthError, GoogleGrantRe
 import { BadRequestError, mapDomainError } from '../src/errors.js';
 
 describe('mapDomainError', () => {
+  it('takes no status from an error that only looks like a client error', () => {
+    // A failed upstream call (gaxios) and any other library error can carry a 4xx of their own.
+    for (const fields of [
+      { status: 400, response: { status: 400 } }, { statusCode: 404 }, { statusCode: 413, code: 'FST_ERR_CTP_BODY_TOO_LARGE' },
+    ]) {
+      expect(mapDomainError(Object.assign(new Error('upstream'), fields))).toEqual({
+        status: 500, code: 'internal_error', message: 'Internal Server Error',
+      });
+    }
+  });
+
   it('maps domain errors to HTTP statuses', () => {
     expect(mapDomainError(new NotFoundError('x')).status).toBe(404);
     expect(mapDomainError(new ConflictError('x')).status).toBe(409);

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { inspect } from 'node:util';
 
 // The identity-only sign-in goes through google-auth-library (consent URL, code exchange,
 // id-token verification), so the library is stubbed to capture exactly what is asked of it.
@@ -20,7 +21,7 @@ vi.mock('google-auth-library', () => ({
 }));
 
 import { createGoogleClient } from '../src/google-client.js';
-import { GoogleAuthError } from '../src/errors.js';
+import { GoogleAuthError, GoogleNetworkError } from '../src/errors.js';
 
 const client = createGoogleClient({ clientId: 'cid', clientSecret: 'secret' });
 const REDIRECT = 'https://mcp.example/oauth/google/callback';
@@ -63,9 +64,35 @@ describe('googleClient.exchangeIdentityCode', () => {
     expect(identity).toEqual({ googleUserId: 'g-42', email: 'owner@example.com', emailVerified: true });
     expect(getTokenMock).toHaveBeenCalledWith('the-code');
     expect(verifyIdTokenMock).toHaveBeenCalledWith({ idToken: 'x', audience: 'cid' });
-    expect(constructed.at(-1)?.redirectUri).toBe(REDIRECT);
+    expect(constructed[0]?.redirectUri).toBe(REDIRECT); // the client the code is exchanged with
     // Identity only: the access token is never installed as credentials, and nothing is refreshed.
     expect(setCredentialsMock).not.toHaveBeenCalled();
+  });
+
+  // A GaxiosError that has the request's config but no response: whatever the code, no answer came.
+  it.each([
+    ['EAI_FAIL', 'EAI_FAIL'], ['ENODATA', 'ENODATA'], ['EADDRNOTAVAIL', 'EADDRNOTAVAIL'],
+    ['ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_CERT_ALTNAME_INVALID'], ['Z_DATA_ERROR', 'Z_DATA_ERROR'],
+    [undefined, 'unknown cause'], [42, 'unknown cause'], ['4/the-code', 'unknown cause'], ['1234567890', 'unknown cause'],
+  ])('a request that got no answer (code %s) is a GoogleNetworkError that says "%s"', async (code, said) => {
+    const failure = () => Object.assign(new Error('4/the-code owner@example.com'), { config: { data: '4/the-code' }, code });
+    getTokenMock.mockRejectedValue(failure());
+    const exchange = await client.exchangeIdentityCode('4/the-code', REDIRECT).catch((e: unknown) => e);
+    getTokenMock.mockResolvedValue({ tokens: { id_token: 'x' } });
+    verifyIdTokenMock.mockRejectedValue(failure());
+    const certificates = await client.exchangeIdentityCode('4/the-code', REDIRECT).catch((e: unknown) => e);
+    for (const err of [exchange, certificates]) {
+      expect(err).toBeInstanceOf(GoogleNetworkError);
+      expect((err as Error).message).toBe(`Google API error 503: no answer: ${said}`);
+      expect(inspect(err, { depth: 20, showHidden: true })).not.toMatch(/the-code|owner@|1234567890/);
+    }
+  });
+
+  it('an error that is not a failed request is not taken for the network', async () => {
+    getTokenMock.mockRejectedValue(new TypeError('4/the-code'));
+    const err = await client.exchangeIdentityCode('4/the-code', REDIRECT).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GoogleAuthError);
+    expect((err as Error).message).toBe('Google sign-in failed (TypeError)');
   });
 
   it('reports an absent email_verified claim as unverified', async () => {
