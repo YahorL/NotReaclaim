@@ -505,6 +505,27 @@ describe('Planner block selection', () => {
       await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('planner-grid-pane')));
     });
 
+    it.each([
+      ['its end still ahead', '2026-01-07T11:50:00.000Z', '2026-01-07T12:05:00.000Z'],
+      ['its snapped start still ahead too', '2026-01-07T12:05:00.000Z', '2026-01-07T12:20:00.000Z'],
+    ])('a stopped block, %s: not running, no Stop, and × / Delete is "Remove from record" with the same confirmation', async (_label, startsAt, endsAt) => {
+      const stopped = { ...blocks[0]!, startsAt, endsAt, startedAt: '2026-01-07T11:52:00.000Z', stoppedAt: '2026-01-07T11:55:00.000Z', pinned: true };
+      const deleteScheduledBlock = vi.fn(async () => undefined);
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule: vi.fn(async () => [stopped]), deleteScheduledBlock }) });
+      await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
+      expect(tileOf('Write spec')).not.toHaveAttribute('data-running');
+      expect(within(tileOf('Write spec')!).getByRole('button', { name: /delete block/i, hidden: true })).toBeTruthy();
+      tap(tileOf('Write spec'));
+      expect(screen.queryByTestId('detail-stop')).toBeNull();
+      expect(screen.queryByTestId('detail-unpin')).toBeNull();
+      expect(screen.getByTestId('detail-chip')).toHaveTextContent('Task · Pinned');
+      expect(screen.getByTestId('detail-delete')).toHaveTextContent('Remove from record');
+      fireEvent.click(screen.getByTestId('detail-delete'));
+      expect(deleteScheduledBlock).not.toHaveBeenCalled();
+      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove from record' }));
+      await waitFor(() => expect(deleteScheduledBlock).toHaveBeenCalledWith('b1'));
+    });
+
     it('the tile × asks the same confirmation', async () => {
       const deleteScheduledBlock = vi.fn(async () => undefined);
       renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule: vi.fn(async () => past), deleteScheduledBlock }) });

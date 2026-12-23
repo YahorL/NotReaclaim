@@ -22,9 +22,11 @@ export function trackingModeOf(settings: Pick<Settings, 'requireStartToTrack'> |
  *   still the one you're working on. A block resized to end before now drops out.
  * - Automatic tracking also: any task block whose time has come (`startsAt <= now < endsAt`),
  *   whatever `pinned` / `startedAt` are — the server keeps such a piece in place and counts it.
+ * - Never a stopped block (`stoppedAt`): Stop can leave its end some minutes ahead, but you are not
+ *   working on it any more. The server refuses a Stop on it by the same rule (core isStoppable).
  */
 export function isRunningBlock(b: ScheduledBlock, nowMs: number, mode: TrackingMode): boolean {
-  if (b.taskId == null) return false;
+  if (b.taskId == null || b.stoppedAt != null) return false;
   const endMs = Date.parse(b.endsAt);
   if (b.startedAt != null && endMs > nowMs) return true;
   return mode === 'automatic' && Date.parse(b.startsAt) <= nowMs && nowMs < endMs;

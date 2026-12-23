@@ -53,6 +53,28 @@ describe('pickCurrentOrNext', () => {
   });
 });
 
+describe('a stopped block (stoppedAt) whose end is still ahead', () => {
+  const stopped = (over: Partial<ScheduledBlock> = {}) => block({ id: 'st', startsAt: '2026-06-11T11:55:00Z', endsAt: '2026-06-11T12:10:00Z', startedAt: '2026-06-11T11:55:00Z', stoppedAt: '2026-06-11T11:58:00Z', ...over });
+
+  it('is not running in either mode, Started or not; the next block shows instead', () => {
+    for (const mode of ['manual', 'automatic'] as const) {
+      expect(isRunningBlock(stopped(), NOW, mode)).toBe(false);
+      expect(isRunningBlock(stopped({ startedAt: null }), NOW, mode)).toBe(false);
+      expect(pickCurrentOrNext([stopped(), block()], NOW, mode)).toMatchObject({ running: null, nextBlock: { id: 'b1' }, startNext: null });
+    }
+  });
+
+  it('gives way to the block Started after it (manual tracking picks the one ending soonest)', () => {
+    const y = block({ id: 'y', startsAt: '2026-06-11T12:00:00Z', endsAt: '2026-06-11T13:00:00Z', startedAt: '2026-06-11T12:00:00Z' });
+    expect(pickCurrentOrNext([stopped(), y], NOW).running?.id).toBe('y');
+  });
+
+  it('a row without the field (an older server) or with null runs until its end, as before', () => {
+    expect(isRunningBlock(stopped({ stoppedAt: null }), NOW, 'manual')).toBe(true);
+    expect(isRunningBlock(stopped({ stoppedAt: undefined }), NOW, 'manual')).toBe(true);
+  });
+});
+
 describe('trackingModeOf', () => {
   it('automatic only when the settings say requireStartToTrack: false (as the server decides)', () => {
     expect(trackingModeOf({ requireStartToTrack: false })).toBe('automatic');

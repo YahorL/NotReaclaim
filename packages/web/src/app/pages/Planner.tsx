@@ -312,10 +312,11 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       if (!b) return null;
       const cls = classifyBlock(b);
       const endMs = Date.parse(b.endsAt);
+      const stopped = b.stoppedAt != null;
       return { key: selectedKey, kind: cls.kind, source: null, title: b.title, startMs: Date.parse(b.startsAt), endMs,
         pinned: cls.pinned, started: b.startedAt != null, running: isRunningBlock(b, nowMs, trackingMode), taskId: b.taskId, event: null,
-        past: b.taskId != null && endMs <= nowMs,
-        future: (b.taskId != null || b.habitId != null) && Date.parse(b.startsAt) > nowMs };
+        stopped, past: b.taskId != null && (stopped || endMs <= nowMs),
+        future: !stopped && (b.taskId != null || b.habitId != null) && Date.parse(b.startsAt) > nowMs };
     }
     const ev = (calendar.data ?? []).find((x) => `e:${x.id}` === selectedKey);
     if (!ev) return null;
@@ -463,8 +464,8 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
     updateBlock.mutate({ id, patch });
   };
 
-  // Decision 2026-11-30: deleting a PAST task block removes it from the record (its time is planned
-  // again), so it asks first; a block still to come is deleted at once (a running one has no ×).
+  // Decision 2026-11-30: deleting a PAST (or stopped) task block removes it from the record (its time
+  // is planned again), so it asks first; a block still to come is deleted at once (a running one has no ×).
   const [removeBlockId, setRemoveBlockId] = useState<string | null>(null);
   // Focus after the dialog: back to the control that opened it while it still exists (Cancel);
   // once the removal took it away with the tile or the card, the planner grid (review B, a11y).
@@ -478,7 +479,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   const removeBlock = removeBlockId ? labeledBlocks.find((b) => b.id === removeBlockId) ?? null : null;
   const requestDeleteBlock = (id: string): 'asked' | 'deleted' => {
     const b = labeledBlocks.find((x) => x.id === id);
-    if (b && b.taskId != null && Date.parse(b.endsAt) <= nowMs) {
+    if (b && b.taskId != null && (b.stoppedAt != null || Date.parse(b.endsAt) <= nowMs)) {
       removeOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setRemoveBlockId(id);
       return 'asked';

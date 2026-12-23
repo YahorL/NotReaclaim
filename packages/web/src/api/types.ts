@@ -115,6 +115,8 @@ export interface ScheduledBlock {
   pinned: boolean;
   engineKey: string | null;
   startedAt?: string | null;
+  /** Ended early (Stop, a hand-over, or its task completed): not running, though its end may still be ahead. */
+  stoppedAt?: string | null;
 }
 
 /**

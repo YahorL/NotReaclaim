@@ -57,6 +57,17 @@ describe('NextUpCard', () => {
     await waitFor(() => expect(updateTask).toHaveBeenCalledWith('t1', { pausedUntil: null }));
   });
 
+  it('an early Stop that leaves the end ahead: the card moves on to the next block as soon as the server answers', async () => {
+    const stopBlock = vi.fn(async () => ({ ...runningRow, endsAt: '2026-01-05T14:15:00.000Z', stoppedAt: '2026-01-05T14:00:00.000Z', pinned: true, taskPausedUntil: null }) as never);
+    let refetch = 0;
+    const api = fakeApiClient({ getSchedule: vi.fn(() => (refetch++ === 0 ? Promise.resolve([runningRow, block()]) : new Promise<ScheduledBlock[]>(() => {}))), stopBlock });
+    renderWithProviders(<NextUpCard now={() => NOW} />, { api });
+    fireEvent.click(await screen.findByTestId('stop-task'));
+    expect(await screen.findByTestId('next-task')).toHaveTextContent('Next thing');
+    expect(screen.queryByTestId('stop-task')).toBeNull();
+    expect(screen.getByTestId('next-up-card')).not.toHaveTextContent('Now');
+  });
+
   it('Stop that paused nothing (taskPausedUntil null: it did not shorten the block, or nothing is left) shows no "paused" toast', async () => {
     const stopBlock = vi.fn(async () => ({ ...stoppedRow, taskPausedUntil: null }) as never);
     const getSchedule = vi.fn(async () => [runningRow]);

@@ -17,7 +17,9 @@ export interface BlockDetail {
   started: boolean;
   /** Being worked on now by the tracking mode's rule (isRunningBlock) — Stop applies. */
   running: boolean;
-  /** A task block that has ended: its Delete removes it from the record (decision 2026-11-30). */
+  /** A task block ended early (`stoppedAt`): no longer in progress. */
+  stopped?: boolean;
+  /** A task block that has ended or was stopped: its Delete removes it from the record (decision 2026-11-30). */
   past?: boolean;
   /** A task block or habit occurrence still to come: its Delete is "Not here" (2026-12-01). */
   future?: boolean;
@@ -72,7 +74,7 @@ export function BlockDetailCard({
   detail, zone, task = null, autoFocus = false, onClose, onOpenTask, onOpenEvent, onOpenHabits, onUnpin, onStop, onDelete, inSheet = false, className = '',
 }: BlockDetailCardProps) {
   // A piece running without a Start (automatic tracking) is in progress too.
-  const v = blockVariant({ kind: detail.kind, source: detail.source, pinned: detail.pinned, started: detail.started || detail.running });
+  const v = blockVariant({ kind: detail.kind, source: detail.source, pinned: detail.pinned, started: detail.running || (detail.started && !detail.stopped) });
   const headingRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (autoFocus) headingRef.current?.focus({ preventScroll: true });

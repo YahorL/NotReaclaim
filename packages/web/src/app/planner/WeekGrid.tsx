@@ -226,6 +226,7 @@ interface Item {
   source: 'app' | 'google' | null;
   pinned: boolean;
   started: boolean;
+  stopped: boolean;
   startMs: number;
   endMs: number;
   startLabel: string;
@@ -274,13 +275,13 @@ function toItems(blocks: ScheduledBlock[], events: CalendarEvent[], zone: string
     const cls = classifyBlock(b);
     const startMs = Date.parse(b.startsAt);
     return { key: `b:${b.id}`, title: b.title, kind: cls.kind, source: null, pinned: cls.pinned,
-      started: b.startedAt != null, startMs, endMs: Date.parse(b.endsAt), startLabel: formatHm(startMs, zone),
+      started: b.startedAt != null, stopped: b.stoppedAt != null, startMs, endMs: Date.parse(b.endsAt), startLabel: formatHm(startMs, zone),
       blockId: b.id, event: null, taskId: b.taskId };
   });
   const fromEvents = events.map((e): Item => {
     const startMs = Date.parse(e.startsAt);
     return { key: `e:${e.id}`, title: e.title, kind: e.kind === 'blocked' ? 'blocked' : 'meeting', source: e.source,
-      pinned: false, started: false, startMs, endMs: Date.parse(e.endsAt), startLabel: formatHm(startMs, zone),
+      pinned: false, started: false, stopped: false, startMs, endMs: Date.parse(e.endsAt), startLabel: formatHm(startMs, zone),
       blockId: null, event: e, taskId: null };
   });
   // A stable base order (by key). The layer renders in TIME order (Tab order), but only applies
@@ -563,7 +564,7 @@ export function WeekGrid(props: WeekGridProps) {
                         onUnpin={it.pinned && !it.started ? () => onCommit(blockId, { pinned: false }) : undefined}
                         onDelete={onDeleteBlock && !runningKeys?.has(it.key) ? () => onDeleteBlock(blockId) : undefined}
                         // "Not here" (2026-12-01): × on a tile still to come plans its time elsewhere.
-                        deleteLabel={it.startMs > nowMs ? 'Not here — plan this elsewhere' : 'Delete block'}
+                        deleteLabel={it.startMs > nowMs && !it.stopped ? 'Not here — plan this elsewhere' : 'Delete block'}
                         onClick={(keyboard) => activate(it, keyboard)}
                         blockKey={it.key}
                         selected={selectedKey === it.key}
