@@ -36,6 +36,18 @@ describe('Register', () => {
     expect(getConsentUrl).toHaveBeenCalledWith('INV-1');
   });
 
+  it('starts the Google sign-up on Enter in the invite field', async () => {
+    vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+    const getConsentUrl = vi.fn(async () => ({ url: 'u' }));
+    renderWithProviders(<Register />, { api: fakeApiClient({ getConsentUrl }) });
+    const invite = screen.getByLabelText<HTMLInputElement>(/invite code/i);
+    fireEvent.change(invite, { target: { value: 'INV-1' } });
+    // jsdom does not turn Enter into a submit: Enter submits the field's form through its submit button.
+    expect(invite.form?.querySelector('[type=submit]')).toBe(screen.getByRole('button', { name: /sign up with google/i }));
+    fireEvent.submit(invite.form!);
+    await waitFor(() => expect(getConsentUrl).toHaveBeenCalledWith('INV-1'));
+  });
+
   it('signs up with Google without a code when none is entered', async () => {
     vi.spyOn(window.location, 'assign').mockImplementation(() => {});
     const getConsentUrl = vi.fn(async () => ({ url: 'u' }));
@@ -59,7 +71,7 @@ describe('Register', () => {
     const google = screen.getByRole('button', { name: /sign up with google/i });
     const password = screen.getByRole('button', { name: /create account/i });
     expect(google.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByText(/password\? that needs an invite made for your email address/i)).toBeInTheDocument();
+    expect(screen.getByText('Prefer a password? When sign-ups are open, that needs an invite made for your email address.')).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText(/invite code/i), { target: { value: 'INV-1' } });
     fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'a@x.com' } });

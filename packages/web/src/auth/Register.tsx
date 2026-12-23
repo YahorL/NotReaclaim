@@ -18,7 +18,8 @@ export function Register() {
   // Both ways to sign up use the code; it is usually pasted, so stray spaces go.
   const invite = inviteCode.trim() || undefined;
 
-  const onGoogle = async () => {
+  const onGoogle = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError(null); setGoogleError(false);
     try {
       const { url } = await api.getConsentUrl(invite);
@@ -44,10 +45,13 @@ export function Register() {
 
   return (
     <AuthCard title="Create your account">
-      <AuthField id="invite" label="Invite code (if you have one)" value={inviteCode} onChange={setInviteCode} />
-      <button type="button" onClick={onGoogle} className="btn-accent h-12 rounded-pill text-[15px] font-semibold">Sign up with Google</button>
-      {googleError && <p role="alert" className="text-sm text-danger">Couldn&apos;t start the Google sign-up. Please try again.</p>}
-      <p className="border-t border-line pt-4 text-[13px] text-fg-2">Prefer a password? That needs an invite made for your email address.</p>
+      {/* A form of its own, so Enter in the invite field starts the main way to sign up. */}
+      <form onSubmit={onGoogle} className="flex flex-col gap-4">
+        <AuthField id="invite" label="Invite code (if you have one)" value={inviteCode} onChange={setInviteCode} />
+        <button type="submit" className="btn-accent h-12 rounded-pill text-[15px] font-semibold">Sign up with Google</button>
+        {googleError && <p role="alert" className="text-sm text-danger">Couldn&apos;t start the Google sign-up. Please try again.</p>}
+      </form>
+      <p className="border-t border-line pt-4 text-[13px] text-fg-2">Prefer a password? When sign-ups are open, that needs an invite made for your email address.</p>
       <form onSubmit={onSubmit} className="flex flex-col gap-3">
         <AuthField id="email" label="Email" type="email" value={email} onChange={setEmail} autoComplete="email" required />
         <AuthField id="password" label="Password" type="password" value={password} onChange={setPassword} autoComplete="new-password" minLength={10} required />
