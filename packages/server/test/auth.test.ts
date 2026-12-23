@@ -424,10 +424,13 @@ describe('auth', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it('register is rejected in closed mode', async () => {
-    const { app } = buildTestApp({ registrationMode: 'closed', users: [] });
-    const res = await app.inject({ method: 'POST', url: '/auth/register', payload: { email: 'new@x.com', password: 'longenough1' } });
+  it('register is rejected in closed mode, even with an invite made for the address, which stays unspent', async () => {
+    const { app, users, invites } = buildTestApp({ registrationMode: 'closed', users: [], validInvites: [{ code: 'GOOD', email: 'new@x.com' }] });
+    const res = await app.inject({ method: 'POST', url: '/auth/register', payload: { email: 'new@x.com', password: 'longenough1', inviteCode: 'GOOD' } });
     expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({ code: 'registration_closed', message: 'Registration is closed' });
+    expect(invites.consumed).toEqual([]);
+    expect(await users.findByEmail('new@x.com')).toBeNull();
   });
 
   it.each(['invite', 'open'] as const)('register with an invite made for the address creates a user and default settings, and returns a token (%s)', async (registrationMode) => {
