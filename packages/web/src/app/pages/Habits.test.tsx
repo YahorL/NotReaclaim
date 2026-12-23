@@ -101,8 +101,8 @@ describe('Habits page', () => {
 describe('Habits page summary', () => {
   it('summarises active habits, hours booked per week and paused habits', async () => {
     const listHabits = vi.fn(async () => [
-      habit({ chunkMs: 1_800_000, perPeriod: 7 }),
-      habit({ id: 'h2', title: 'Read', chunkMs: 3_600_000, perPeriod: 7 }),
+      habit({ chunkMs: 1_800_000, perPeriod: 7, eligibleDays: [0, 1, 2, 3, 4, 5, 6] }),
+      habit({ id: 'h2', title: 'Read', chunkMs: 3_600_000, perPeriod: 7, eligibleDays: [0, 1, 2, 3, 4, 5, 6] }),
       habit({ id: 'h3', title: 'Clean', status: 'paused' }),
     ]);
     renderWithProviders(<Habits />, { api: makeApi({ listHabits }) });

@@ -5,12 +5,17 @@ import { MAX_HABIT_PER_PERIOD } from '../lib/limits';
 const HOUR_MS = 3_600_000;
 
 /**
- * The Habits summary strip: active / hours booked per week (Σ chunk × times-per-week, active only) / paused.
- * A times-per-week stored above MAX_HABIT_PER_PERIOD counts as that, as planning uses it.
+ * How many occurrences a week planning can place: the times per week, but at most one per eligible
+ * day (and MAX_HABIT_PER_PERIOD for a count stored above it).
  */
+export function plannedPerWeek(habit: Pick<Habit, 'perPeriod' | 'eligibleDays'>): number {
+  return Math.min(habit.perPeriod, MAX_HABIT_PER_PERIOD, new Set(habit.eligibleDays).size);
+}
+
+/** The Habits summary strip: active / hours booked per week (Σ chunk × planned occurrences, active only) / paused. */
 export function habitSummary(habits: Habit[]): { active: number; paused: number; weeklyMs: number; weeklyLabel: string } {
   const active = habits.filter((h) => h.status === 'active');
-  const weeklyMs = active.reduce((a, h) => a + h.chunkMs * Math.min(h.perPeriod, MAX_HABIT_PER_PERIOD), 0);
+  const weeklyMs = active.reduce((a, h) => a + h.chunkMs * plannedPerWeek(h), 0);
   return {
     active: active.length,
     paused: habits.length - active.length,

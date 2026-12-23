@@ -3,8 +3,7 @@ import type { Habit } from '../../api/types';
 import { formatDurationShort } from '../lib/duration';
 import { WEEKDAY_SHORT } from '../lib/weekdays';
 import { Icons } from '../shell/icons';
-import { daysText } from './habitSummary';
-import { MAX_HABIT_PER_PERIOD } from '../lib/limits';
+import { daysText, plannedPerWeek } from './habitSummary';
 
 export interface HabitRowProps {
   habit: Habit;
@@ -27,6 +26,7 @@ export function HabitRow({ habit, unscheduledCount = 0, onEdit, onToggleStatus, 
   const paused = habit.status === 'paused';
   const eligible = new Set(habit.eligibleDays);
   const days = daysText(habit.eligibleDays);
+  const planned = plannedPerWeek(habit);
   const daysForSr = days === 'any day' || days === 'no days'
     ? days
     : [...habit.eligibleDays].sort((a, b) => a - b).map((d) => WEEKDAY_SHORT[d]).join(', ');
@@ -56,7 +56,7 @@ export function HabitRow({ habit, unscheduledCount = 0, onEdit, onToggleStatus, 
             </span>
           )}
         </div>
-        <span className={`text-[13px] ${paused ? 'text-fg-3' : 'text-fg-2'}`}>{formatDurationShort(habit.chunkMs)} × {habit.perPeriod}/week{habit.perPeriod > MAX_HABIT_PER_PERIOD ? ` (planned as ${MAX_HABIT_PER_PERIOD})` : ''} · {days}</span>
+        <span className={`text-[13px] ${paused ? 'text-fg-3' : 'text-fg-2'}`}>{formatDurationShort(habit.chunkMs)} × {habit.perPeriod}/week{planned < habit.perPeriod ? ` (planned as ${planned})` : ''} · {days}</span>
       </div>
 
       {/* Read-only display of the eligible days (spec D16); the meta line above and the sr-only
