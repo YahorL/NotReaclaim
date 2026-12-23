@@ -192,7 +192,8 @@ describe('habit forms', () => {
   it('HabitDrawer: a habit stored past every limit saves another field; the over-limit values stay out of the PATCH', () => {
     const onSave = vi.fn();
     render(<HabitDrawer habit={habit({ title: 'x'.repeat(600), perPeriod: 1000, priority: 9, chunkMs: 2 * DAY, eligibleDays: [1, 1, 2] })} onSave={onSave} onCancel={vi.fn()} />);
-    expect(screen.getByTestId('hint-perPeriod')).toHaveTextContent('Planned as 7 times a week');
+    // One occurrence per eligible day (Mon, Tue), as the habit row says.
+    expect(screen.getByTestId('hint-perPeriod')).toHaveTextContent('Planned as 2 times a week');
     expect(screen.getByTestId('hint-priority')).toHaveTextContent('Saved as 9');
     expect(screen.getByTestId('hint-chunkMs')).toBeInTheDocument();
     expect(screen.getByTestId('hint-title')).toBeInTheDocument();

@@ -1,15 +1,11 @@
 import type { Habit } from '../../api/types';
 import { WEEKDAY_SHORT } from '../lib/weekdays';
-import { MAX_HABIT_PER_PERIOD } from '../lib/limits';
 
 const HOUR_MS = 3_600_000;
 
-/**
- * How many occurrences a week planning can place: the times per week, but at most one per eligible
- * day (and MAX_HABIT_PER_PERIOD for a count stored above it).
- */
+/** How many occurrences a week planning can place: the times per week, but at most one per eligible day. */
 export function plannedPerWeek(habit: Pick<Habit, 'perPeriod' | 'eligibleDays'>): number {
-  return Math.min(habit.perPeriod, MAX_HABIT_PER_PERIOD, new Set(habit.eligibleDays).size);
+  return Math.min(habit.perPeriod, new Set(habit.eligibleDays).size);
 }
 
 /** The Habits summary strip: active / hours booked per week (Σ chunk × planned occurrences, active only) / paused. */

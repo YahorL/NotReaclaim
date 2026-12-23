@@ -8,6 +8,7 @@ import { FIELD_CONTROL, FIELD_ERROR, FULL_ROW } from '../components/formStyles';
 import { useFormState } from '../components/useFormState';
 import { PriorityPicker } from '../components/PriorityPicker';
 import { MAX_HABIT_CHUNK_MS, MAX_HABIT_PER_PERIOD, MAX_TITLE_LENGTH, TITLE_STORED_TOO_LONG } from '../lib/limits';
+import { plannedPerWeek } from './habitSummary';
 import { type HabitFormState, toFormState, validateHabitForm, toUpdateInput, storedHabitOverLimit, withoutUnchangedOverLimit } from './habitForm';
 
 const DAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
@@ -34,6 +35,7 @@ export function HabitDrawer({ habit, onSave, onCancel, saving = false, error = n
   const [stored] = useState(() => toFormState(habit));
   const { ok, errors } = validateHabitForm(form, stored);
   const over = storedHabitOverLimit(form, stored);
+  const planned = plannedPerWeek(form);
   const toggleDay = (d: number) =>
     setForm((f) => ({ ...f, eligibleDays: f.eligibleDays.includes(d) ? f.eligibleDays.filter((x) => x !== d) : [...f.eligibleDays, d] }));
 
@@ -62,7 +64,7 @@ export function HabitDrawer({ habit, onSave, onCancel, saving = false, error = n
         </FormField>
         <FormField
           label="Times per week" error={errors.perPeriod} errorTestId="err-perPeriod" hintTestId="hint-perPeriod"
-          hint={over.perPeriod ? `Planned as ${MAX_HABIT_PER_PERIOD} times a week. Lower this to save a new value.` : undefined}
+          hint={over.perPeriod ? `Planned as ${planned} ${planned === 1 ? 'time' : 'times'} a week. Lower this to save a new value.` : undefined}
         >
           <input type="number" min={1} max={MAX_HABIT_PER_PERIOD} step={1} aria-label="Times per week" className={`${FIELD_CONTROL} appearance-none`} value={form.perPeriod} onChange={(e) => set('perPeriod', Number(e.target.value))} />
         </FormField>
