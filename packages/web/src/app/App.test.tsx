@@ -82,6 +82,25 @@ describe('App routing', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['/nope', '/habits/nope', '/auth/nope'])('says "Page not found" inside the shell at %s, with a link to the planner', async (path) => {
+    tokenStore.set({ token: 'jwt', userId: 'u1' });
+    renderWithProviders(<App />, { initialEntries: [path], api: authedApi() });
+    expect(screen.getByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('link', { name: 'Go to the planner' }));
+    expect(await screen.findByTestId('planner-grid-pane')).toBeInTheDocument();
+  });
+
+  it('sends an unknown address to sign-in when signed out', () => {
+    renderWithProviders(<App />, { initialEntries: ['/nope'] });
+    expect(screen.getByRole('button', { name: /sign in with google/i })).toBeInTheDocument();
+  });
+
+  it('the catch-all leaves /auth/callback alone', async () => {
+    renderWithProviders(<App />, { initialEntries: ['/auth/callback#error=access_denied'] });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Google sign-in was cancelled.');
+  });
+
   it('renders the Stats dashboard at /stats', async () => {
     tokenStore.set({ token: 'jwt', userId: 'u1' });
     const api = fakeApiClient({

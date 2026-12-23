@@ -11,6 +11,7 @@ import { Settings } from './pages/Settings';
 import { Stats } from './pages/Stats';
 import { Buffers } from './pages/Buffers';
 import { Hours } from './pages/Hours';
+import { NotFound } from './pages/NotFound';
 import { useThemeSync } from '../theme/useTheme';
 
 export function App() {
@@ -30,6 +31,7 @@ export function App() {
           <Route path="/buffers" element={<Buffers />} />
           <Route path="/hours" element={<Hours />} />
           <Route path="/tasks" element={<Navigate to="/priorities" replace />} />
+          <Route path="*" element={<NotFound />} />
         </Route>
       </Route>
     </Routes>
