@@ -37,7 +37,7 @@ import { GoogleApiError, GoogleAuthError, GoogleGrantRevokedError, GoogleNetwork
 const CLIENT_ID = 'cid.apps.example';
 const REDIRECT = 'https://app.example/auth/google/callback';
 
-type Reply = { status: number; body: string; contentType?: string } | 'hang' | 'reset';
+type Reply = { status: number; body: string; contentType?: string; encoding?: string } | 'hang' | 'reset';
 interface Seen { method: string; path: string; contentType?: string; form: Record<string, string> }
 
 /** One reply for every request to a path, or a list answered in turn (the last one repeats). */
@@ -76,7 +76,7 @@ beforeAll(async () => {
       if (reply === 'reset') return req.socket.destroy();
       // One request per connection, so no idle keep-alive socket left by an earlier answer can
       // swallow a later attempt and skew the attempt counts below.
-      res.writeHead(reply.status, { connection: 'close', ...(reply.contentType ? { 'content-type': reply.contentType } : {}) });
+      res.writeHead(reply.status, { connection: 'close', ...(reply.contentType ? { 'content-type': reply.contentType } : {}), ...(reply.encoding ? { 'content-encoding': reply.encoding } : {}) });
       res.end(reply.body);
     });
   });
@@ -245,6 +245,7 @@ describe('code exchange and id_token verification through the real google-auth-l
   // invalid_grant (RFC 6749 4.1.2 also asks for the tokens it gave out to be revoked), which would
   // report a network problem as a refused code. So the exchange makes one attempt.
   it.each([
+    ['408', json(408, { error: 'timeout' }), 408],
     ['429', json(429, { error: 'rate_limited' }), 429],
     ['503', json(503, { error: 'backend_error' }), 503],
   ])('a %s from the token endpoint is Google being unusable, and the code is not sent again', async (_label, reply, status) => {
@@ -261,6 +262,19 @@ describe('code exchange and id_token verification through the real google-auth-l
     expect(err).toBeInstanceOf(GoogleNetworkError);
     expect((err as Error).message).toBe('Google API error 503: no answer: ECONNRESET');
     expect(seen).toHaveLength(1);
+  });
+
+  it('an answer that cannot be decompressed is a GoogleNetworkError', async () => {
+    replies['/token'] = { status: 200, body: 'not gzip', contentType: 'application/json', encoding: 'gzip' };
+    for (const err of await bothFail()) {
+      expect(err).toBeInstanceOf(GoogleNetworkError);
+      expect((err as Error).message).toBe('Google API error 503: no answer: Z_DATA_ERROR');
+    }
+  });
+
+  it.each([['null', null], ['an empty object', {}], ['a string', 'x']])('a 200 whose JSON body is %s is a GoogleAuthError', async (_label, body) => {
+    replies['/token'] = json(200, body);
+    for (const err of await bothFail()) expect(err).toBeInstanceOf(GoogleAuthError);
   });
 
   it('a hung token endpoint is a GoogleTimeoutError after one timeout, and the code is not sent again', async () => {

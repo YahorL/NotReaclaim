@@ -34,9 +34,9 @@ export class GoogleApiError extends Error {
 
 /**
  * A Calendar API request, or a sign-in's code exchange, got no complete answer within the
- * client's timeout. It is a failed Google call like any other GoogleApiError (the server answers 502; a poll cycle logs it and
- * the next cycle retries) — never a revoked grant or an expired sync token. `status` is the
- * conventional 504 (gateway timeout); Google itself sent nothing.
+ * client's timeout. It is a failed Google call like any other GoogleApiError (the server answers
+ * 502; a poll cycle logs it and the next cycle retries) — never a revoked grant or an expired sync
+ * token. `status` is the conventional 504 (gateway timeout); Google itself sent nothing.
  */
 export class GoogleTimeoutError extends GoogleApiError {
   constructor(public readonly timeoutMs: number) {
@@ -47,10 +47,11 @@ export class GoogleTimeoutError extends GoogleApiError {
 
 /**
  * A Calendar API request, or a sign-in's code exchange, that never reached Google, or got no
- * answer: the network failed before a response (DNS, refused or reset connection). `cause` is
- * `fetch`'s bare TypeError, or for a sign-in only the network code. Raised only at the client boundary, so a TypeError thrown by our own code is never
- * taken for one. Like a timeout it is not an answer about one event: it says Google cannot be
- * reached right now (see isGoogleNoAnswer). `status` is the conventional 503; Google sent nothing.
+ * usable answer (DNS, TLS, a refused or reset connection, an unreadable body). `cause` is `fetch`'s
+ * own error, or for a sign-in only the network code. Raised only at the client boundary, so a
+ * TypeError thrown by our own code is never taken for one. Like a timeout it is not an answer
+ * about one event: it says Google cannot be reached right now (see isGoogleNoAnswer). `status` is
+ * the conventional 503.
  */
 export class GoogleNetworkError extends GoogleApiError {
   constructor(public readonly cause: unknown) {

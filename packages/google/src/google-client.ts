@@ -66,6 +66,9 @@ function isRevokedGrant(error: unknown): boolean {
   return oauthErrorCode(response?.data) === 'invalid_grant';
 }
 
+/** The library's error for a request it made (a GaxiosError): the only kind that carries the request's config. */
+const isFailedRequest = (error: unknown) => typeof error === 'object' && error !== null && 'config' in error;
+
 /** A sign-in request got an answer that says nothing about the code: Google is struggling, ask again later. */
 const isTransientStatus = (status: number) => status === 408 || status === 429 || status >= 500;
 
@@ -91,7 +94,11 @@ function signInRequestError(error: unknown, step: 'code' | 'certificates', timeo
     return new GoogleAuthError(`Google refused the sign-in code (HTTP ${response.status}${oauthError ? `, ${oauthError}` : ''})`);
   }
   if (code === 'TimeoutError') return new GoogleTimeoutError(timeoutMs);
-  if (typeof code === 'string' && (NETWORK_CODE.test(code) || code === 'ERR_STREAM_PREMATURE_CLOSE')) return new GoogleNetworkError(code);
+  // Sent, but no usable answer: DNS, TLS, a lost connection, a body that cannot be decompressed. The
+  // code says which; only one shaped like a system error code is kept.
+  if (isFailedRequest(error)) {
+    return new GoogleNetworkError(typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,59}$/.test(code) ? code : 'unknown cause');
+  }
   return new GoogleAuthError(`Google sign-in failed (${error instanceof Error ? error.name : typeof error})`);
 }
 
@@ -106,8 +113,7 @@ const ID_TOKEN_REFUSALS = [
 ];
 
 function idTokenError(error: unknown, timeoutMs: number): GoogleApiError | GoogleAuthError {
-  // Only a failed certificate request carries the request's config (a GaxiosError).
-  if (typeof error === 'object' && error !== null && 'config' in error) return signInRequestError(error, 'certificates', timeoutMs);
+  if (isFailedRequest(error)) return signInRequestError(error, 'certificates', timeoutMs);
   const message = error instanceof Error ? error.message : '';
   const reason = ID_TOKEN_REFUSALS.find((r) => message.startsWith(r)) ?? 'unknown reason';
   return new GoogleAuthError(`Google's id_token was refused: ${reason}`);
@@ -268,7 +274,8 @@ export function createGoogleClient(config: GoogleClientConfig): GoogleClient {
    */
   const redeemCode = async (code: string, redirectUri: string) => {
     try {
-      return (await oauth(redirectUri, { retryConfig: { retry: 0 } }).getToken(code)).tokens;
+      // The library hands on whatever JSON a 200 carried, `null` included; the callers check the fields.
+      return (await oauth(redirectUri, { retryConfig: { retry: 0 } }).getToken(code)).tokens ?? {};
     } catch (error) {
       throw signInRequestError(error, 'code', timeoutMs);
     }
