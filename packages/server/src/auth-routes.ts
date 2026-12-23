@@ -13,7 +13,8 @@ import {
   cookieValues, createUsedNonces, googleStateCookieName, googleStateCookieOptions, googleStateCookieSecure, readGoogleState,
   signGoogleState, GOOGLE_STATE_TTL_S, type GoogleState,
 } from './auth/google-state.js';
-import { newSecret, safeEqual } from './crypto.js';
+import { newSecret, safeEqual, sha256Hex } from './crypto.js';
+import { createRateLimiter } from './rate-limit.js';
 
 /** The Google callback's 403 denials; password registration shares `registration_closed`. */
 const DENIAL_MESSAGES = {
@@ -55,8 +56,28 @@ const BOUND_INVITE_MESSAGES = {
   invite: 'Signing up with a password needs a valid invite made for this email address. With Google you can also use an invite that is not tied to an address.',
 } as const;
 
+/** Password attempts per email address in a window; the count starts over on a successful login. */
+const LOGIN_ATTEMPT_LIMIT = 10;
+const LOGIN_ATTEMPT_WINDOW_MS = 15 * 60_000;
+/**
+ * Addresses counted at once (some 20 MB at most). A flood of made-up addresses beyond it pushes out
+ * the oldest counts, so an attacker pays 100,000 requests for every 10 further guesses at one
+ * address. Refusing new addresses instead would let the same flood block password sign-in for
+ * everybody.
+ */
+const LOGIN_ATTEMPT_MAX_EMAILS = 100_000;
+
 export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
   const guard = { onRequest: [app.authenticate] };
+
+  /**
+   * Per address, not per IP: behind Caddy every request comes from the proxy's address. The
+   * accepted price: anyone can block password sign-in for an address, 15 minutes at a time.
+   * Google sign-in and existing sessions are not affected.
+   */
+  const loginAttempts = createRateLimiter({
+    limit: LOGIN_ATTEMPT_LIMIT, windowMs: LOGIN_ATTEMPT_WINDOW_MS, maxKeys: LOGIN_ATTEMPT_MAX_EMAILS, now: deps.now,
+  });
 
   /**
    * The invite gate for a brand-new account from Google, which has proved its address: in invite
@@ -112,9 +133,24 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
     const email = normalizeEmail(body.email);
     const invalid = () => reply.code(401).send({ code: 'invalid_credentials', message: 'Invalid email or password' });
 
+    // Counted before anything is awaited, so parallel attempts cannot slip past the limit, and
+    // before the lookup, so an unknown address answers as a known one does. Hashed: an address may
+    // be as long as the request body allows.
+    const attemptKey = sha256Hex(email);
+    if (!loginAttempts.hit(attemptKey)) {
+      const seconds = Math.max(1, Math.ceil(loginAttempts.retryAfterMs(attemptKey) / 1000));
+      const minutes = Math.ceil(seconds / 60);
+      return reply.code(429).header('Retry-After', String(seconds)).send({
+        code: 'too_many_attempts',
+        message: `Too many sign-in attempts for this email. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}, `
+          + 'or sign in with Google if it is connected to your account.',
+      });
+    }
+
     const user = await deps.repos.users.findByEmail(email);
     if (!user || !user.passwordHash) return invalid();
     if (!(await verifyPassword(user.passwordHash, body.password))) return invalid();
+    loginAttempts.reset(attemptKey);
     return { token: signSession(app, user.id), userId: user.id };
   });
 
