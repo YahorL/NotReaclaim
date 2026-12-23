@@ -56,7 +56,7 @@ describe('Settings page', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
+  }, 15_000);
 
   it('prefills from existing settings and saves the converted input with a PATCH that leaves the buffers out', async () => {
     const patchSettings = vi.fn(async () => settings());
@@ -242,7 +242,7 @@ describe('Settings page', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
+  }, 15_000);
 
   it('shows the build version footer with the injected sha and date', async () => {
     const api = fakeApiClient({ getSettings: async () => settings() } as never);

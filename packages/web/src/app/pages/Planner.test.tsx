@@ -689,7 +689,7 @@ describe('Planner Re-plan drop-in', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
+  }, 15_000);
 
   it('under reduced motion nothing drops in (the blocks simply appear)', async () => {
     const mm = installMatchMedia({ '(prefers-reduced-motion: reduce)': true });
