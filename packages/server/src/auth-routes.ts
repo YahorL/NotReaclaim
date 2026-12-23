@@ -15,8 +15,7 @@ import {
 } from './auth/google-state.js';
 import { newSecret, safeEqual } from './crypto.js';
 
-
-/** 403 denials shared by password registration and the Google callback. */
+/** The Google callback's 403 denials; password registration shares `registration_closed`. */
 const DENIAL_MESSAGES = {
   email_unverified: 'Your Google email is not verified',
   invalid_invite: 'A valid invite code is required',
@@ -46,13 +45,24 @@ const LINK_REFUSAL_MESSAGES = {
 type LinkRefusal = keyof typeof LINK_REFUSAL_MESSAGES;
 const CALLBACK_MESSAGES = { ...DENIAL_MESSAGES, ...GOOGLE_REFUSAL_MESSAGES, ...LINK_REFUSAL_MESSAGES };
 
+/**
+ * The 403 for a password sign-up without an invite made for its address, by mode. One answer for
+ * no code, an unbound one, another address's, an expired, a used and an unknown one: it does not
+ * tell which, so a code cannot be probed here.
+ */
+const BOUND_INVITE_MESSAGES = {
+  open: 'Signing up with a password needs a valid invite made for this email address. You can sign up with Google without one.',
+  invite: 'Signing up with a password needs a valid invite made for this email address. With Google you can also use an invite that is not tied to an address.',
+} as const;
+
 export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
   const guard = { onRequest: [app.authenticate] };
 
   /**
-   * The invite gate for a brand-new account: in invite mode the code must be consumed for this
-   * email; other modes need none. Callers check `closed` (and duplicates) first, so a refused
-   * signup never burns a code.
+   * The invite gate for a brand-new account from Google, which has proved its address: in invite
+   * mode the code (bound or not) must be consumed for this email; other modes need none. The
+   * caller checks `closed` first, so a refused signup never burns a code. Password registration
+   * has its own, stricter gate.
    */
   const inviteAccepted = async (inviteCode: string | undefined, email: string): Promise<boolean> => {
     if (deps.config.registrationMode !== 'invite') return true;
@@ -75,14 +85,20 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
   app.post('/auth/register', async (request, reply) => {
     const body = registerSchema.parse(request.body);
     const email = normalizeEmail(body.email);
-    const deny = (code: Denial) => reply.code(403).send({ code, message: DENIAL_MESSAGES[code] });
+    const mode = deps.config.registrationMode;
 
-    if (deps.config.registrationMode === 'closed') return deny('registration_closed');
+    if (mode === 'closed') {
+      return reply.code(403).send({ code: 'registration_closed', message: DENIAL_MESSAGES.registration_closed });
+    }
     // Check duplicate before consuming an invite, so a dup doesn't burn a code.
     if (await deps.repos.users.findByEmail(email)) {
       return reply.code(409).send({ code: 'email_taken', message: 'That email is already registered' });
     }
-    if (!(await inviteAccepted(body.inviteCode, email))) return deny('invalid_invite');
+    // Nothing here proves the address belongs to whoever typed it, so in every mode an invite an
+    // admin made for exactly this address has to vouch for it.
+    const invited = body.inviteCode !== undefined
+      && await deps.repos.invites.tryConsume(body.inviteCode, email, new Date(deps.now()), { requireBoundEmail: true });
+    if (!invited) return reply.code(403).send({ code: 'bound_invite_required', message: BOUND_INVITE_MESSAGES[mode] });
 
     const passwordHash = await hashPassword(body.password);
     const user = await deps.repos.users.create({ email, passwordHash });
@@ -249,12 +265,13 @@ function registerGoogleSignIn(app: FastifyInstance, deps: AppDeps, inviteAccepte
       // Beyond here we link/create from the asserted email — only trust a Google-verified one.
       if (!emailVerified) return deny('email_unverified');
       // Branch 2: known email → link, ONLY to an account with no password and no Google link yet
-      // (an admin `create-user --google-only` account; owner decision 2026-12-19). NotReclaim never
-      // verifies the email an account registered or changed to, so linking a password account by
-      // email would hand the address owner's Google id and calendar token to whoever set that
-      // password. And a sign-in never moves a link: that is Settings' job, signed in. The link is
-      // a compare-and-set on both conditions (and on the email it matched), so a refused one
-      // changes nothing.
+      // (an admin `create-user --google-only` account; owner decision 2026-12-19). A password on
+      // the account does not show that its owner proved the address: an admin's invite vouches for
+      // it since 2026-12-22, but an account registered before then could have taken any address.
+      // Linking one by email could hand the address owner's Google id and calendar token to
+      // whoever set that password. And a sign-in never moves a link: that is Settings' job, signed
+      // in. The link is a compare-and-set on both conditions (and on the email it matched), so a
+      // refused one changes nothing.
       // INVARIANT: a row with no password and no Google link is only ever an admin-made
       // `--google-only` account nobody has signed into (see users.setGoogleLink). A future
       // "disconnect Google" / "remove password" feature must keep a password or end the account's
