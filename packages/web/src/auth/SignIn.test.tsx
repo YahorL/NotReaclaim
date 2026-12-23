@@ -16,6 +16,15 @@ describe('SignIn', () => {
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://accounts.google/consent'));
   });
 
+  it('says so when the Google sign-in cannot start', async () => {
+    const getConsentUrl = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
+    renderWithProviders(<SignIn />, { api: fakeApiClient({ getConsentUrl }), initialEntries: ['/signin?error=access_denied'] });
+    fireEvent.click(screen.getByRole('button', { name: /sign in with google/i }));
+    // Alone: it replaces the error of the attempt before.
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Couldn't start the Google sign-in. Please try again."));
+    expect(screen.getByRole('button', { name: /sign in with google/i })).toBeEnabled();
+  });
+
   it('logs in with email + password and stores the token', async () => {
     vi.spyOn(window.location, 'assign').mockImplementation(() => {});
     const login = vi.fn(async () => ({ token: 't', userId: 'u' }));

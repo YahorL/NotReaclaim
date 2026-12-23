@@ -13,11 +13,12 @@ export function SignIn() {
   const [password, setPassword] = useState('');
   const [searchParams] = useSearchParams();
   const [error, setError] = useState<string | null>(() => googleSignInErrorMessage(searchParams.get('error')));
+  const [googleError, setGoogleError] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const onPasswordSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true); setError(null);
+    setBusy(true); setError(null); setGoogleError(false);
     try {
       const { token, userId } = await api.login({ email, password });
       setAuth({ token, userId });
@@ -30,8 +31,13 @@ export function SignIn() {
   };
 
   const onGoogle = async () => {
-    const { url } = await api.getConsentUrl();
-    window.location.assign(url);
+    setError(null); setGoogleError(false);
+    try {
+      const { url } = await api.getConsentUrl();
+      window.location.assign(url);
+    } catch {
+      setGoogleError(true);
+    }
   };
 
   return (
@@ -43,6 +49,7 @@ export function SignIn() {
         <button type="submit" disabled={busy} className="btn-accent mt-1 h-12 rounded-pill text-[15px] font-semibold">Sign in</button>
       </form>
       <button type="button" onClick={onGoogle} className="btn-glass h-12 rounded-pill text-[15px] font-medium">Sign in with Google</button>
+      {googleError && <p role="alert" className="text-sm text-danger">Couldn&apos;t start the Google sign-in. Please try again.</p>}
       <p className="text-center text-sm text-fg-2">No account? <Link to="/register" className={AUTH_LINK}>Create one</Link></p>
     </AuthCard>
   );
