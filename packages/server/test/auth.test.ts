@@ -536,11 +536,11 @@ describe('auth', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it('change-email updates the account email', async () => {
-    const ctx = buildTestApp({ users: [{ id: 'u1', email: 'old@x.com', passwordHash: null, isAdmin: false, googleId: null, googleRefreshToken: null, autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0) } as never] });
+  it('has no route to change the account email (it took any address unverified)', async () => {
+    const ctx = buildTestApp();
     const token = await tokenFor(ctx.app, 'u1');
-    const res = await ctx.app.inject({ method: 'PATCH', url: '/auth/email', headers: { authorization: `Bearer ${token}` }, payload: { email: 'New@X.com' } });
-    expect(res.statusCode).toBe(200);
-    expect((await ctx.users.findById('u1'))?.email).toBe('new@x.com');
+    const res = await ctx.app.inject({ method: 'PATCH', url: '/auth/email', headers: { authorization: `Bearer ${token}` }, payload: { email: 'new@x.com' } });
+    expect(res.statusCode).toBe(404);
+    expect((await ctx.users.findById('u1'))?.email).toBe('a@example.com');
   });
 });

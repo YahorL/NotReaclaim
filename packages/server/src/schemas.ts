@@ -268,4 +268,3 @@ export const loginSchema = z.object({
   password: z.string().min(1),
 });
 export const setPasswordSchema = z.object({ password: passwordSchema });
-export const changeEmailSchema = z.object({ email: z.email() });

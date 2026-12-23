@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import cookie from '@fastify/cookie';
 import { ConflictError } from '@notreclaim/db';
 import type { AppDeps } from './app.js';
-import { authCallbackQuerySchema, consentQuerySchema, registerSchema, loginSchema, setPasswordSchema, changeEmailSchema } from './schemas.js';
+import { authCallbackQuerySchema, consentQuerySchema, registerSchema, loginSchema, setPasswordSchema } from './schemas.js';
 import { hashPassword, verifyPassword } from './auth/password.js';
 import { normalizeEmail } from './auth/email.js';
 import { ensureUserDefaults } from './auth/user-defaults.js';
@@ -122,12 +122,6 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AppDeps): void {
     const { password } = setPasswordSchema.parse(request.body);
     await deps.repos.users.update(request.userId, { passwordHash: await hashPassword(password) });
     return reply.code(204).send();
-  });
-
-  app.patch('/auth/email', guard, async (request) => {
-    const { email } = changeEmailSchema.parse(request.body);
-    const user = await deps.repos.users.update(request.userId, { email: normalizeEmail(email) });
-    return { id: user.id, email: user.email };
   });
 }
 
