@@ -16,7 +16,7 @@ Production runs `REGISTRATION_MODE=closed`. Existing users sign in as before; th
 
 | Approach | Verdict |
 |---|---|
-| **Google proves the address.** A Google sign-up already requires Google's `email_verified`. A password sign-up needs an invite an admin made for that address. | **Chosen.** Nothing new to run. |
+| **Google proves the address.** A Google sign-up already requires Google's `email_verified`. A password sign-up needs an invite an admin made for that address, which vouches for it but does not prove it. | **Chosen.** Nothing new to run. |
 | **Confirmation emails.** | Rejected for now: needs a mail provider and its credentials on the server, and sign-up would depend on mail being delivered. |
 
 ## Sign-up
@@ -27,7 +27,7 @@ Production runs `REGISTRATION_MODE=closed`. Existing users sign in as before; th
 | `invite` | any valid invite, bound to this address or not | an invite bound to this address |
 | `open` | no invite | an invite bound to this address |
 
-- **The invite is a voucher.** For a password sign-up the admin vouches that the address belongs to the person who gets the code. That is weaker than proof, so branch 2 of the Google sign-in keeps its rule: link by email only to an account with no password and no Google link.
+- **The invite is a voucher.** A bound invite does not prove the address: it relies on the admin having sent the code to the right person, and on nobody else having read it. So branch 2 of the Google sign-in keeps its rule: link by email only to an account with no password and no Google link.
 - **A refused code is never spent.** The bound-address condition is part of the single `UPDATE` in `tryConsume` (`requireBoundEmail`), so there is no gap between check and use, and an unbound code still works for a Google sign-up afterwards. The comparison ignores case; the admin CLI stores the address trimmed and in lower case.
 - **One refusal for every reason:** `403 bound_invite_required`, whether the code is missing, unbound, for another address, expired, used or unknown. The reasons are not told apart, so a code cannot be probed. The message states the rule and what Google sign-up needs in the current mode. It is a new code because `invalid_invite` keeps its meaning for the Google callback.
 - **Adding a password later** still works for an account made with Google (`POST /auth/set-password`).
@@ -59,6 +59,7 @@ Production runs `REGISTRATION_MODE=closed`. Existing users sign in as before; th
 - `POST /auth/register` answers `409 email_taken` before it looks at the invite, so outside `closed` mode it tells whether an address has an account.
 - `POST /auth/login` answers faster for an address without a password account, because no hash is checked, so timing tells whether there is one. The status, body and limit are the same.
 - Accounts registered before this change were never checked.
-- **The invite code is readable on its way through Google.** The OAuth `state` is signed, not encrypted, so the code can be read from the accounts.google.com URL and can stay in that browser's history. An unspent code without an email is usable by whoever reads it. Issue invites bound to an address and with an expiry (`create-invite --email … --expires …`). The server's request log redacts the code, but Caddy may log the request address, code included, when the server is down (not verified).
+- **The invite code is readable on its way through Google.** The OAuth `state` is signed, not encrypted, so the code can be read from the accounts.google.com URL and can stay in that browser's history. The server's request log redacts the code, but Caddy may log the request address, code included, when the server is down (not verified).
+- **A leaked invite is not safe, bound or not.** While sign-ups are not closed, anyone who reads an unspent bound code and knows the address can use `POST /auth/register` to make a password account under that address, if none exists yet. That shuts the real owner out of signing up. An unbound code only gives its reader an account under their own Google address. So send a code privately to its owner and always set a short `--expires`.
 - **An accepted invite can be spent without an account.** The code is consumed before the account is created, so a create that then fails (the address or Google account taken meanwhile, a database error) costs one use. The admin issues a new one.
 - `POST /auth/set-password` does not ask for the current password, and changing a password (there or with the admin CLI) does not end existing sessions, which last up to 30 days.

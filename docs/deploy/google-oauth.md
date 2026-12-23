@@ -44,7 +44,8 @@ Notes
   the verified Google email **only to an account with no password and no Google link yet** —
   what `admin create-user --google-only` makes, so that account's first Google sign-in links it.
   An account that has a password is never linked by sign-in (a password does not show that the
-  address was proved: accounts registered before 2026-12-22 could take any, and linking one could
+  address was proved: accounts registered before 2026-12-22 could take any, a later one relied
+  on its invite reaching the right person, and linking one could
   hand a stranger's Google calendar to whoever registered that address): its owner signs in
   with the password and uses **Connect Google** in Settings. The refused sign-in lands on the sign-in page with
   `?error=google_email_taken`. If the browser still holds a signed-in session it lands in
@@ -52,7 +53,9 @@ Notes
   Google** there.
 - Google is also how a new account proves its email address: signing up with Google needs an
   invite only in `invite` mode, while signing up with a password always needs an invite made for
-  that exact address (`create-invite --email`). In `closed` mode nobody signs up either way, with
+  that exact address (`create-invite --email`). Such an invite does not prove the address: whoever
+  reads the code and knows the address can register it, so send it privately with a short
+  `--expires`. In `closed` mode nobody signs up either way, with
   or without an invite. NotReclaim sends no email of its own.
 - Going public (REGISTRATION_MODE=open, many users) requires moving the consent screen to
   **In production** and passing Google verification (incl. a CASA assessment for Calendar).

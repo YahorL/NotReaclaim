@@ -146,9 +146,11 @@ The CLI also has:
 - `create-invite [--email <invitee>] [--by <issuer email>] [--max-uses <n>] [--expires <date>]` —
   `--email` binds the code to that invitee; without it the code works only for a Google sign-up,
   since a password sign-up needs an invite made for its exact address. No code works while
-  `REGISTRATION_MODE=closed`. `--by` names the issuing user (default: the oldest admin). Prefer
-  `--email` together with `--expires`: a code used with Google can be read from the browser's
-  history (see "Going public later"), and one without an email works for whoever reads it.
+  `REGISTRATION_MODE=closed`. `--by` names the issuing user (default: the oldest admin).
+  Send a code privately to its owner and always set a short `--expires`: neither kind is safe to
+  leak. Whoever reads an unspent `--email` code and knows the address can make a password account
+  under that address, if it has none yet, and so shut its owner out of signing up. Whoever reads
+  one without an email can only make an account under their own Google address.
 
 Run it with `help` for usage; a bad invocation prints usage and exits 2.
 
@@ -195,9 +197,10 @@ Full details + the "no test gate" caveat: `docs/deploy/auto-deploy.md`.
   ever rejects it, fall back to Tailscale Funnel + a custom domain.
 - **Going public later** (`REGISTRATION_MODE=open`):
   - Done (2026-12-22, `docs/superpowers/specs/2026-12-22-google-proven-signup-design.md`): nobody
-    can register under an address of their choosing any more — Google proves it, or, for a
-    password sign-up, an invite you made for that address vouches for it; password
-    sign-in is limited to 10 attempts per 15 minutes per address; the unverified change-email route is gone.
+    can register under just any address any more — Google proves it, or, for a password sign-up,
+    an invite you made for that address vouches for it (it proves nothing: it relies on the code
+    having reached the right person only); password sign-in is limited to 10 attempts per
+    15 minutes per address; the unverified change-email route is gone.
   - Still open in the app:
     - No self-service password reset (you reset it with `set-password`).
     - No per-IP limits (the server sees only the proxy's address).
@@ -208,8 +211,9 @@ Full details + the "no test gate" caveat: `docs/deploy/auto-deploy.md`.
     - Setting a new password in Settings does not ask for the current one, and no password change
       (Settings or `set-password`) ends existing sessions, which last up to 30 days.
     - An invite code used with Google is readable in the accounts.google.com URL, so it can stay in
-      that browser's history. Issue codes with `--email` and `--expires`. Caddy may also log the
-      code in the request address when the server is down (not verified).
+      that browser's history. Caddy may also log the code in the request address when the server is
+      down (not verified). `--email` does not make a leaked code safe (see `create-invite` in
+      step 7): send it privately and always set a short `--expires`.
     - An accepted invite is spent even if creating the account then fails; issue a new one.
   - Accounts registered before 2026-12-22 were never checked: look through them before opening up.
   - Then switch `tailscale serve` → `tailscale funnel`, and have the Google consent screen in
