@@ -22,7 +22,8 @@ export interface ApiClientConfig {
 }
 
 export interface ApiClient {
-  getConsentUrl(): Promise<{ url: string }>;
+  /** Where to sign in, or up, with Google; `inviteCode` is for a sign-up that needs one. */
+  getConsentUrl(inviteCode?: string): Promise<{ url: string }>;
   listTasks(status?: TaskStatus): Promise<Task[]>;
   createTask(body: CreateTaskInput): Promise<Task>;
   updateTask(id: string, patch: UpdateTaskInput): Promise<Task>;
@@ -107,7 +108,7 @@ export function createApiClient(config: ApiClientConfig): ApiClient {
   }
 
   return {
-    getConsentUrl: () => request('GET', '/auth/google'),
+    getConsentUrl: (inviteCode) => request('GET', `/auth/google${inviteCode ? `?${new URLSearchParams({ invite: inviteCode }).toString()}` : ''}`),
     listTasks: (status) => request('GET', `/tasks${status ? `?${new URLSearchParams({ status }).toString()}` : ''}`),
     createTask: (body) => request('POST', '/tasks', body),
     updateTask: (id, patch) => request('PATCH', `/tasks/${id}`, patch),

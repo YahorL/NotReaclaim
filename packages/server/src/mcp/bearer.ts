@@ -3,7 +3,7 @@ import type { AppDeps } from '../app.js';
 import type { McpConfig } from '../config.js';
 import { firstHeaderValue } from './host-gate.js';
 import { sha256Hex } from '../crypto.js';
-import type { RateLimiter } from './rate-limit.js';
+import type { RateLimiter } from '../rate-limit.js';
 
 /** `lastUsedAt` is written at most once per this long per grant. */
 const TOUCH_INTERVAL_MS = 60_000;

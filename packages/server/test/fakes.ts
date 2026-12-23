@@ -387,13 +387,27 @@ export function fakeUserRepo(seed: User[] = []) {
   };
 }
 
-export function fakeInviteRepo(opts: { valid?: Set<string> } = {}) {
+export interface FakeInvite {
+  code: string;
+  /** The address the code is bound to; unset = not bound. */
+  email?: string | null;
+  maxUses?: number;
+  expiresAt?: Date | null;
+}
+
+/** Same conditions as the repository's single UPDATE: one that is not met spends nothing. */
+export function fakeInviteRepo(seed: ReadonlyArray<FakeInvite> = []) {
   const consumed: string[] = [];
-  const valid = opts.valid ?? new Set<string>();
+  const rows = new Map(seed.map((i) => [i.code, { email: null, maxUses: 1, expiresAt: null, ...i, usedCount: 0 }]));
   return {
-    async tryConsume(code: string) {
-      if (!valid.has(code)) return false;
-      valid.delete(code); consumed.push(code); return true;
+    async tryConsume(code: string, email: string, now: Date, opts: { requireBoundEmail?: boolean } = {}) {
+      const row = rows.get(code);
+      if (!row || row.usedCount >= row.maxUses) return false;
+      if (row.expiresAt && row.expiresAt.getTime() <= now.getTime()) return false;
+      if (row.email == null ? opts.requireBoundEmail : row.email.toLowerCase() !== email.toLowerCase()) return false;
+      row.usedCount += 1;
+      consumed.push(code);
+      return true;
     },
     consumed,
   };
@@ -640,7 +654,8 @@ export interface TestAppOptions {
   patchEvent?: AppDeps['google']['client']['patchEvent'];
   users?: User[];
   registrationMode?: 'closed' | 'invite' | 'open';
-  validInvites?: string[];
+  /** Invite codes; a plain string is an unbound single-use one. */
+  validInvites?: Array<string | FakeInvite>;
   googleEmailVerified?: boolean;
   /**
    * Who the identity-only Google sign-in (MCP) says signed in; an Error makes the exchange throw
@@ -690,7 +705,7 @@ export function buildTestApp(opts: TestAppOptions = {}) {
     googleRefreshToken: 'enc', googleAuthBrokenAt: null, autoScheduledCalendarId: null,
     createdAt: new Date(0), updatedAt: new Date(0),
   } as User]);
-  const invites = fakeInviteRepo({ valid: new Set(opts.validInvites ?? []) });
+  const invites = fakeInviteRepo((opts.validInvites ?? []).map((i) => (typeof i === 'string' ? { code: i } : i)));
   const pendingDeletes = opts.pendingDeletes ?? fakePendingDeleteRepo();
   const notHere = opts.notHere ?? fakeNotHereRepo();
   const reconcileCalls: Array<{ userId: string; now: number }> = [];

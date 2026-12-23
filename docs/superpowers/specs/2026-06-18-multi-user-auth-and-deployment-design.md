@@ -2,6 +2,8 @@
 
 **Date:** 2026-06-18
 **Status:** Approved decisions captured; pending user review of this spec.
+**Updated 2026-12-22:** sign-up, `PATCH /auth/email` and the login limit changed; see
+`2026-12-22-google-proven-signup-design.md`. The affected parts are marked below.
 
 ## Goal
 
@@ -49,8 +51,9 @@ gate, deployment) plus small hardening — not a re-architecture.
    planner; only calendar sync is unavailable.
 2. **Two full auth methods, both built now.** Google OAuth and email+password are each a
    complete register+login path. A logged-in user can also **add the other credential** to
-   their existing account — a Google-registered user sets a password (and can edit their
-   email); a password user connects Google. Because the account is anchored to the UUID,
+   their existing account — a Google-registered user sets a password *(editing the email was
+   removed 2026-12-22)*; a password user connects Google. Because the account is anchored to
+   the UUID,
    adding a password later needs no migration.
 3. **Registration gate:** `REGISTRATION_MODE = closed | invite | open` (default `closed`),
    applied to **both** Google new-account creation and email+password registration. Owner
@@ -58,7 +61,8 @@ gate, deployment) plus small hardening — not a re-architecture.
    first "Sign in with Google" then **links by email** to that pre-created account (only a
    passwordless one: see branch 2 below).
 4. **Email flows deferred for v1:** no SMTP. Password resets via admin CLI. Add
-   self-service verification/reset later (before opening to the public).
+   self-service reset later. *(Updated 2026-12-22: Google proves the address instead of a
+   confirmation email.)*
 5. **Deploy:** Docker Compose on a Proxmox VM/LXC, exposed via **Tailscale Serve**
    (auto-HTTPS on `*.ts.net`, no port-forwarding).
 
@@ -113,6 +117,8 @@ tokens are not indefinite.
   - `invite`: require a valid, unexpired, non-exhausted `inviteCode` (and matching `email`
     if the code is email-bound); on success consume it (`usedCount++`).
   - `open`: create freely.
+  - *(Updated 2026-12-22.)* In `invite` **and** `open` mode a password sign-up needs an invite
+    bound to that exact address; anything else is `403 bound_invite_required` and spends no code.
   - Validate email format + uniqueness (case-insensitive); password length ≥ 10.
   - Create user with `passwordHash`; **create default Settings** (see below); sign and
     return `{ token, userId }`.
@@ -120,6 +126,7 @@ tokens are not indefinite.
   - Look up by email; `verifyPassword`. On failure return a **generic** `401`
     ("invalid email or password") to avoid user enumeration. On success return
     `{ token, userId }`.
+  - *(Added 2026-12-22.)* 10 attempts per 15 minutes per email, then `429 too_many_attempts`.
 - **Google flow, decoupled** (`/auth/google`, `/auth/google/callback`):
   - Initiate carries a signed `state`. If the request is **authenticated** (a logged-in
     user clicking "Connect Google"), `state` encodes their `userId` → callback **links**
@@ -129,7 +136,7 @@ tokens are not indefinite.
     2. else existing user with this **email** (from Google profile) → **link + login**,
        *(updated 2026-12-19, owner decision "only passwordless accounts")* **only when that
        account has no password and no Google link yet** (an admin `create-user --google-only`
-       account). NotReclaim never verifies the email an account registered or changed to, so
+       account). NotReclaim did not verify the email an account registered or changed to, so
        linking a password account by email let anyone pre-register a victim's address with a
        password and collect the victim's Google id and calendar token on their first Google
        sign-in. Otherwise the sign-in is refused with `google_email_taken` ("sign in with your
@@ -152,8 +159,8 @@ tokens are not indefinite.
 So a Google-registered user can later log in with email+password (and vice-versa):
 - `POST /auth/set-password` (authenticated) — body `{ password }`: sets/replaces
   `passwordHash` on the caller's account. Enables email+password login for a Google user.
-- `PATCH /auth/email` (authenticated) — body `{ email }`: change the account email
-  (validated, unique). Optional but cheap; lets a Google user pick a different login email.
+- ~~`PATCH /auth/email`~~ — removed 2026-12-22: it took any address unverified, and the web app
+  never called it.
 - "Connect Google" for a password user reuses the `/auth/google` flow with an authenticated
   `state` (the link branch above).
 
@@ -201,7 +208,6 @@ This replaces the dev-only `seed-dev.mjs` for production account creation.
   - **Connect Google** for password users (enables calendar sync).
   - **Add / change password** (calls `POST /auth/set-password`) so a Google-registered user
     can enable email+password login. Show whether a password is already set.
-  - **Change email** (calls `PATCH /auth/email`), optional.
 - **Identity + Logout**: show the signed-in email and a Logout control (sidebar/topbar);
   Logout clears `tokenStore` and routes to `/signin`.
 
@@ -254,11 +260,12 @@ Build artifacts: a `Dockerfile` for the server (Node) and a build stage for the 
 
 ## Out of scope (v1)
 
-- Email verification and self-service password reset (deferred; admin CLI resets).
+- Email sending: confirmation emails and self-service password reset (deferred; admin CLI resets).
+  *(2026-12-22: addresses are proved by Google or vouched for by a bound invite.)*
 - Public exposure via Tailscale Funnel / public domain + Google OAuth verification (the
   path to truly unlimited public signup; revisit when flipping `REGISTRATION_MODE=open`).
-- Rate limiting / brute-force protection on `/auth/login` — **note:** add basic
-  per-IP/email throttling before opening registration to the public.
+- Per-IP rate limiting: the server sees only the proxy's address. *(Per-email limiting of
+  `/auth/login` was added 2026-12-22.)*
 - Additional OAuth providers beyond Google.
 
 ## Testing strategy
@@ -267,7 +274,7 @@ Build artifacts: a `Dockerfile` for the server (Node) and a build stage for the 
   open→create); login success + generic failure; invite consumption; Google callback
   branches (existing googleId login, link-by-email, new-email gated by mode, authenticated
   link); `set-password` then email+password login succeeds for a previously Google-only
-  account; `PATCH /auth/email` uniqueness; `ensureUserDefaults` creates Settings exactly
+  account; `ensureUserDefaults` creates Settings exactly
   once; **cross-user isolation** (A cannot read/update B's task/habit/category/block/event
   by id).
 - **Web:** SignIn password path, Register form happy path + gated/invalid-invite messages,

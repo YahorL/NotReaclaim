@@ -16,10 +16,11 @@ describe('auth', () => {
     expect(res.json().userId).toBe('u1');
   });
 
-  // Branch 2 (owner decision 2026-12-19, "only passwordless accounts"): NotReclaim never verifies
-  // the email an account was registered (or PATCHed) with, so a sign-in links by email only to an
-  // account with no password and no Google link yet — else anyone could pre-register a victim's
-  // address with a password and collect their Google id and calendar token on first sign-in.
+  // Branch 2 (owner decision 2026-12-19, "only passwordless accounts"): a password
+  // on an account does not show that its owner proved the address (accounts registered before
+  // 2026-12-22 could take any), so a sign-in links by email only to an account with no password
+  // and no Google link yet — else whoever pre-registered a victim's address would collect their
+  // Google id and calendar token on first sign-in.
   describe('Google sign-in to an account found by email (branch 2)', () => {
     const user = (over: Record<string, unknown>) => ({
       id: 'u5', email: 'a@example.com', passwordHash: null, isAdmin: false, googleId: null, googleRefreshToken: null,
@@ -423,30 +424,79 @@ describe('auth', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it('register is rejected in closed mode', async () => {
-    const { app } = buildTestApp({ registrationMode: 'closed', users: [] });
-    const res = await app.inject({ method: 'POST', url: '/auth/register', payload: { email: 'new@x.com', password: 'longenough1' } });
+  it('register is rejected in closed mode, even with an invite made for the address, which stays unspent', async () => {
+    const { app, users, invites } = buildTestApp({ registrationMode: 'closed', users: [], validInvites: [{ code: 'GOOD', email: 'new@x.com' }] });
+    const res = await app.inject({ method: 'POST', url: '/auth/register', payload: { email: 'new@x.com', password: 'longenough1', inviteCode: 'GOOD' } });
     expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({ code: 'registration_closed', message: 'Registration is closed' });
+    expect(invites.consumed).toEqual([]);
+    expect(await users.findByEmail('new@x.com')).toBeNull();
   });
 
-  it('register creates a user, default settings, and returns a token in open mode', async () => {
-    const { app, users, settings } = buildTestApp({ registrationMode: 'open', users: [] });
-    const res = await app.inject({ method: 'POST', url: '/auth/register', payload: { email: 'New@X.com', password: 'longenough1' } });
+  it.each(['invite', 'open'] as const)('register with an invite made for the address creates a user and default settings, and returns a token (%s)', async (registrationMode) => {
+    const { app, users, settings, invites } = buildTestApp({ registrationMode, users: [], validInvites: [{ code: 'GOOD', email: 'new@x.com' }] });
+    const res = await app.inject({ method: 'POST', url: '/auth/register', payload: { email: 'New@X.com', password: 'longenough1', inviteCode: 'GOOD' } });
     expect(res.statusCode).toBe(200);
     expect(typeof res.json().token).toBe('string');
     const uid = res.json().userId;
     expect(await users.findByEmail('new@x.com')).toMatchObject({ id: uid }); // normalized
     expect(await settings.getByUserId(uid)).not.toBeNull();
+    expect(invites.consumed).toEqual(['GOOD']);
   });
 
-  it('register requires a valid invite in invite mode', async () => {
-    const bad = buildTestApp({ registrationMode: 'invite', users: [], validInvites: [] });
-    const r1 = await bad.app.inject({ method: 'POST', url: '/auth/register', payload: { email: 'a@x.com', password: 'longenough1', inviteCode: 'NOPE' } });
-    expect(r1.statusCode).toBe(403);
-    const good = buildTestApp({ registrationMode: 'invite', users: [], validInvites: ['GOOD'] });
-    const r2 = await good.app.inject({ method: 'POST', url: '/auth/register', payload: { email: 'a@x.com', password: 'longenough1', inviteCode: 'GOOD' } });
-    expect(r2.statusCode).toBe(200);
-    expect(good.invites.consumed).toContain('GOOD');
+  // Nobody proves an address by typing it, so a password sign-up needs an invite an admin made for
+  // that address (2026-12-22); Google sign-up proves the address itself.
+  describe('register without an invite made for the address', () => {
+    const register = (ctx: ReturnType<typeof buildTestApp>, inviteCode?: string, email = 'a@example.com') =>
+      ctx.app.inject({ method: 'POST', url: '/auth/register', payload: { email, password: 'longenough1', ...(inviteCode ? { inviteCode } : {}) } });
+
+    async function expectRefused(ctx: ReturnType<typeof buildTestApp>, res: Awaited<ReturnType<typeof register>>) {
+      expect(res.statusCode).toBe(403);
+      expect(res.json().code).toBe('bound_invite_required');
+      expect(ctx.invites.consumed).toEqual([]);
+      expect(await ctx.users.findByEmail('a@example.com')).toBeNull();
+    }
+
+    describe.each(['invite', 'open'] as const)('%s mode', (registrationMode) => {
+      it('refuses a missing code and an unknown one', async () => {
+        const ctx = buildTestApp({ registrationMode, users: [] });
+        await expectRefused(ctx, await register(ctx));
+        await expectRefused(ctx, await register(ctx, 'NOPE'));
+      });
+
+      it('refuses a code for another address without spending it', async () => {
+        const ctx = buildTestApp({ registrationMode, users: [], validInvites: [{ code: 'THEIRS', email: 'invited@x.com' }] });
+        await expectRefused(ctx, await register(ctx, 'THEIRS'));
+        expect((await register(ctx, 'THEIRS', 'Invited@X.com')).statusCode).toBe(200);
+      });
+
+      it('refuses an expired code', async () => {
+        const ctx = buildTestApp({ registrationMode, users: [], validInvites: [{ code: 'OLD', email: 'a@example.com', expiresAt: new Date(0) }] });
+        await expectRefused(ctx, await register(ctx, 'OLD'));
+      });
+    });
+
+    it('refuses an unbound code, which then still works for a Google sign-up', async () => {
+      const ctx = buildTestApp({ registrationMode: 'invite', users: [], validInvites: ['ANYONE'] });
+      await expectRefused(ctx, await register(ctx, 'ANYONE'));
+      const google = await googleCallback(ctx.app, await startGoogleFlow(ctx.app, { invite: 'ANYONE' }));
+      expect(google.statusCode).toBe(200);
+      expect(ctx.invites.consumed).toEqual(['ANYONE']);
+    });
+
+    it('says what Google sign-up needs in this mode', async () => {
+      const open = await register(buildTestApp({ registrationMode: 'open', users: [] }));
+      expect(open.json().message).toBe('Signing up with a password needs a valid invite made for this email address. You can sign up with Google without one.');
+      const invite = await register(buildTestApp({ registrationMode: 'invite', users: [] }));
+      expect(invite.json().message).toBe('Signing up with a password needs a valid invite made for this email address. With Google you can also use an invite that is not tied to an address.');
+    });
+
+    it('two registrations at once on a single-use code create one account', async () => {
+      const ctx = buildTestApp({ registrationMode: 'invite', users: [], validInvites: [{ code: 'ONCE', email: 'a@example.com' }] });
+      const results = await Promise.all([register(ctx, 'ONCE'), register(ctx, 'ONCE')]);
+      expect(results.map((r) => r.statusCode).sort()).toEqual([200, 403]);
+      expect(ctx.invites.consumed).toEqual(['ONCE']);
+    });
   });
 
   it('register rejects a duplicate email', async () => {
@@ -456,9 +506,9 @@ describe('auth', () => {
   });
 
   it('login succeeds with correct credentials and fails generically otherwise', async () => {
-    // Register first (open mode) so a passwordHash exists.
-    const ctx = buildTestApp({ registrationMode: 'open', users: [] });
-    await ctx.app.inject({ method: 'POST', url: '/auth/register', payload: { email: 'log@x.com', password: 'longenough1' } });
+    // Register first so a passwordHash exists.
+    const ctx = buildTestApp({ registrationMode: 'invite', users: [], validInvites: [{ code: 'LOG', email: 'log@x.com' }] });
+    await ctx.app.inject({ method: 'POST', url: '/auth/register', payload: { email: 'log@x.com', password: 'longenough1', inviteCode: 'LOG' } });
 
     const ok = await ctx.app.inject({ method: 'POST', url: '/auth/login', payload: { email: 'log@x.com', password: 'longenough1' } });
     expect(ok.statusCode).toBe(200);
@@ -489,11 +539,11 @@ describe('auth', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it('change-email updates the account email', async () => {
-    const ctx = buildTestApp({ users: [{ id: 'u1', email: 'old@x.com', passwordHash: null, isAdmin: false, googleId: null, googleRefreshToken: null, autoScheduledCalendarId: null, createdAt: new Date(0), updatedAt: new Date(0) } as never] });
+  it('has no route to change the account email (it took any address unverified)', async () => {
+    const ctx = buildTestApp();
     const token = await tokenFor(ctx.app, 'u1');
-    const res = await ctx.app.inject({ method: 'PATCH', url: '/auth/email', headers: { authorization: `Bearer ${token}` }, payload: { email: 'New@X.com' } });
-    expect(res.statusCode).toBe(200);
-    expect((await ctx.users.findById('u1'))?.email).toBe('new@x.com');
+    const res = await ctx.app.inject({ method: 'PATCH', url: '/auth/email', headers: { authorization: `Bearer ${token}` }, payload: { email: 'new@x.com' } });
+    expect(res.statusCode).toBe(404);
+    expect((await ctx.users.findById('u1'))?.email).toBe('a@example.com');
   });
 });

@@ -28,15 +28,20 @@ export function createInviteCodeRepository(prisma: PrismaClient) {
      * Atomically consume one use IFF the code is valid (exists, unexpired, not exhausted,
      * and email matches when bound). Returns false otherwise. Single UPDATE so concurrent
      * callers can't double-spend a single-use code (the check-then-increment race).
+     *
+     * `requireBoundEmail`: a code without an email is refused too (and stays unspent). For a
+     * password sign-up, where nothing but an invite made for the address vouches for it; part of
+     * the same UPDATE so a refused code is never spent.
      */
-    async tryConsume(code: string, email: string, now: Date): Promise<boolean> {
+    async tryConsume(code: string, email: string, now: Date, opts: { requireBoundEmail?: boolean } = {}): Promise<boolean> {
+      const unboundAllowed = !opts.requireBoundEmail;
       const affected = await prisma.$executeRaw`
         UPDATE "InviteCode"
         SET "usedCount" = "usedCount" + 1
         WHERE "code" = ${code}
           AND "usedCount" < "maxUses"
           AND ("expiresAt" IS NULL OR "expiresAt" > ${now})
-          AND ("email" IS NULL OR lower("email") = lower(${email}))`;
+          AND (("email" IS NULL AND ${unboundAllowed}) OR lower("email") = lower(${email}))`;
       return affected > 0;
     },
   };

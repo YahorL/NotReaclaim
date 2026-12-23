@@ -144,8 +144,13 @@ The CLI also has:
   https://myaccount.google.com/permissions). Sessions the user is already signed in with are
   not ended: their requests fail until the session token expires.
 - `create-invite [--email <invitee>] [--by <issuer email>] [--max-uses <n>] [--expires <date>]` —
-  `--email` binds the code to that invitee, `--by` names the issuing user (default: the oldest
-  admin).
+  `--email` binds the code to that invitee; without it the code works only for a Google sign-up,
+  since a password sign-up needs an invite made for its exact address. No code works while
+  `REGISTRATION_MODE=closed`. `--by` names the issuing user (default: the oldest admin).
+  Send a code privately to its owner and always set a short `--expires`: neither kind is safe to
+  leak. Whoever reads an unspent `--email` code and knows the address can make a password account
+  under that address, if it has none yet, and so shut its owner out of signing up. Whoever reads
+  one without an email can only make an account under their own Google address.
 
 Run it with `help` for usage; a bad invocation prints usage and exits 2.
 
@@ -190,9 +195,28 @@ Full details + the "no test gate" caveat: `docs/deploy/auto-deploy.md`.
   the failing stage.
 - **`*.ts.net` as a Google redirect** is a real HTTPS host and Google accepts it. If Google
   ever rejects it, fall back to Tailscale Funnel + a custom domain.
-- **Going public later** (`REGISTRATION_MODE=open`): do the still-open hardening first
-  (login rate-limiting, email verification + self-service password reset, change-email re-auth),
-  switch `tailscale serve` → `tailscale funnel`, and move the Google consent screen to
-  production (needs verification + CASA for Calendar scopes).
+- **Going public later** (`REGISTRATION_MODE=open`):
+  - Done (2026-12-22, `docs/superpowers/specs/2026-12-22-google-proven-signup-design.md`): nobody
+    can register under just any address any more — Google proves it, or, for a password sign-up,
+    an invite you made for that address vouches for it (it proves nothing: it relies on the code
+    having reached the right person only); password sign-in is limited to 10 attempts per
+    15 minutes per address; the unverified change-email route is gone.
+  - Still open in the app:
+    - No self-service password reset (you reset it with `set-password`).
+    - No per-IP limits (the server sees only the proxy's address).
+    - Anyone can block password sign-in for an address, 15 minutes at a time. `set-password` does
+      not lift the block; it ends with the 15 minutes or a server restart.
+    - Whether an address has an account can be found out: `POST /auth/register` says so
+      (`email_taken`), and `POST /auth/login` answers slower for an address with a password.
+    - Setting a new password in Settings does not ask for the current one, and no password change
+      (Settings or `set-password`) ends existing sessions, which last up to 30 days.
+    - An invite code used with Google is readable in the accounts.google.com URL, so it can stay in
+      that browser's history. Caddy may also log the code in the request address when the server is
+      down (not verified). `--email` does not make a leaked code safe (see `create-invite` in
+      step 7): send it privately and always set a short `--expires`.
+    - An accepted invite is spent even if creating the account then fails; issue a new one.
+  - Accounts registered before 2026-12-22 were never checked: look through them before opening up.
+  - Then switch `tailscale serve` → `tailscale funnel`, and have the Google consent screen in
+    production (needs verification + CASA for Calendar scopes).
 - **Backups:** the only stateful thing is the `db-data` volume. Back it up with
   `docker compose exec db pg_dump -U notreclaim notreclaim > backup.sql`.

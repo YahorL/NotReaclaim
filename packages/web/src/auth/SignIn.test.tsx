@@ -16,6 +16,15 @@ describe('SignIn', () => {
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://accounts.google/consent'));
   });
 
+  it('says so when the Google sign-in cannot start', async () => {
+    const getConsentUrl = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
+    renderWithProviders(<SignIn />, { api: fakeApiClient({ getConsentUrl }), initialEntries: ['/signin?error=access_denied'] });
+    fireEvent.click(screen.getByRole('button', { name: /sign in with google/i }));
+    // Alone: it replaces the error of the attempt before.
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Couldn't start the Google sign-in. Please try again."));
+    expect(screen.getByRole('button', { name: /sign in with google/i })).toBeEnabled();
+  });
+
   it('logs in with email + password and stores the token', async () => {
     vi.spyOn(window.location, 'assign').mockImplementation(() => {});
     const login = vi.fn(async () => ({ token: 't', userId: 'u' }));
@@ -34,6 +43,17 @@ describe('SignIn', () => {
     fireEvent.change(screen.getByLabelText(/password/i), { target: { value: 'nope' } });
     fireEvent.click(screen.getByRole('button', { name: /sign in$/i }));
     expect(await screen.findByText(/invalid email or password/i)).toBeInTheDocument();
+  });
+
+  it('says to wait or use Google when there were too many attempts', async () => {
+    const message = 'Too many sign-in attempts for this email. Try again in 10 minutes, or sign in with Google if it is connected to your account.';
+    const login = vi.fn(async () => { const { ApiError } = await import('../api/client'); throw new ApiError(429, 'too_many_attempts', message); });
+    renderWithProviders(<SignIn />, { api: fakeApiClient({ login }) });
+    fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'a@x.com' } });
+    fireEvent.change(screen.getByLabelText(/password/i), { target: { value: 'nope' } });
+    fireEvent.click(screen.getByRole('button', { name: /sign in$/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(screen.getByRole('button', { name: /sign in with google/i })).toBeEnabled();
   });
 
   describe('a refused Google sign-in (/signin?error=… from AuthCallback)', () => {
