@@ -7,6 +7,7 @@ import { useWebSocket } from '../realtime/useWebSocket';
 import { NewTaskModal } from './shell/NewTaskModal';
 import { GoogleBrokenBanner } from './shell/GoogleBrokenBanner';
 import { GoogleUnreachableNote } from './shell/GoogleUnreachableNote';
+import { PageErrorBoundary } from './shell/PageErrorBoundary';
 import { MobileTopBar } from './shell/MobileTopBar';
 import { MobileTabBar } from './shell/MobileTabBar';
 import { TaskSearchPalette, useTaskSearchShortcut } from './shell/TaskSearchPalette';
@@ -116,7 +117,9 @@ export function AppShell() {
             data-testid="shell-content"
             className="min-h-0 flex-1 overflow-auto pb-[calc(56px_+_env(safe-area-inset-bottom))] md:-mx-5 md:-mb-5 md:px-5 md:pb-5"
           >
-            <Outlet />
+            <PageErrorBoundary>
+              <Outlet />
+            </PageErrorBoundary>
           </div>
         </main>
         <MobileTabBar />

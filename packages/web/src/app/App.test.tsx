@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { screen, fireEvent, within } from '@testing-library/react';
 import { App } from './App';
 import { renderWithProviders, fakeApiClient } from '../test/fakes';
@@ -68,6 +68,18 @@ describe('App routing', () => {
     tokenStore.set({ token: 'jwt', userId: 'u1' });
     renderWithProviders(<App />, { initialEntries: ['/tasks'], api: authedApi() });
     expect(await screen.findByPlaceholderText('Search tasks…')).toBeInTheDocument();
+  });
+
+  it('a page that crashes leaves the shell usable, and another page opens normally', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    tokenStore.set({ token: 'jwt', userId: 'u1' });
+    // A habit the page cannot render: its row reads eligibleDays.length.
+    const api = { ...authedApi(), listHabits: async () => [{ id: 'h1', title: 'x', status: 'active', chunkMs: 1, perPeriod: 1, eligibleDays: null }] } as never;
+    renderWithProviders(<App />, { initialEntries: ['/habits'], api });
+    expect(await screen.findByText("Something went wrong and this page can't be shown.")).toBeInTheDocument();
+    fireEvent.click(within(screen.getByTestId('sidebar')).getByRole('link', { name: 'Priorities' }));
+    expect(await screen.findByPlaceholderText('Search tasks…')).toBeInTheDocument();
+    vi.restoreAllMocks();
   });
 
   it('renders the Stats dashboard at /stats', async () => {
