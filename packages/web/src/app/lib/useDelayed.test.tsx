@@ -43,6 +43,25 @@ describe('useDelayedKeys / useDelayedFlag (pending shows only once a request is 
     expect([...result.current].sort()).toEqual(['a', 'b']);
   });
 
+  it('a key that left before the delay starts its clock again when it comes back', () => {
+    const { result, rerender } = renderHook(({ keys }) => useDelayedKeys(keys), { initialProps: { keys: ['b:1'] } });
+    act(() => { vi.advanceTimersByTime(200); });
+    rerender({ keys: [] });
+    act(() => { vi.advanceTimersByTime(300); }); // past the first clock's end
+    rerender({ keys: ['b:1'] });
+    act(() => { vi.advanceTimersByTime(399); });
+    expect(result.current.has('b:1')).toBe(false);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(result.current.has('b:1')).toBe(true);
+  });
+
+  it('unmounting leaves no timer behind', () => {
+    const { unmount } = renderHook(() => useDelayedKeys(['a', 'b']));
+    expect(vi.getTimerCount()).toBe(2);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('useDelayedFlag is the one-key form', () => {
     const { result, rerender } = renderHook(({ on }) => useDelayedFlag(on), { initialProps: { on: true } });
     expect(result.current).toBe(false);
