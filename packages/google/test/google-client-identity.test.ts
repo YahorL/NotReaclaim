@@ -63,7 +63,7 @@ describe('googleClient.exchangeIdentityCode', () => {
     expect(identity).toEqual({ googleUserId: 'g-42', email: 'owner@example.com', emailVerified: true });
     expect(getTokenMock).toHaveBeenCalledWith('the-code');
     expect(verifyIdTokenMock).toHaveBeenCalledWith({ idToken: 'x', audience: 'cid' });
-    expect(constructed.at(-1)?.redirectUri).toBe(REDIRECT);
+    expect(constructed[0]?.redirectUri).toBe(REDIRECT); // the client the code is exchanged with
     // Identity only: the access token is never installed as credentials, and nothing is refreshed.
     expect(setCredentialsMock).not.toHaveBeenCalled();
   });

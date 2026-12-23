@@ -59,6 +59,11 @@ export interface GoogleEventWrite {
 /** The seam everything mocks. */
 export interface GoogleClient {
   getConsentUrl(redirectUri: string, state?: string): string;
+  /**
+   * Both exchanges reject with a GoogleApiError when Google could not be used (no answer, 429, 5xx)
+   * and a GoogleAuthError when it refused the code or its answer cannot be trusted. Neither carries
+   * the code, a token or the email, so both are safe to log.
+   */
   exchangeCode(code: string, redirectUri: string): Promise<GoogleTokens>;
   /** Sign-in only: `openid email`, account chooser, never offline access or a calendar scope. */
   getIdentityConsentUrl(redirectUri: string, state: string): string;
