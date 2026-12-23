@@ -280,12 +280,12 @@ describe('code exchange and id_token verification through the real google-auth-l
   it('a hung token endpoint is a GoogleTimeoutError after one timeout, and the code is not sent again', async () => {
     replies['/token'] = ['hang', json(400, { error: 'invalid_grant' })];
     const started = Date.now();
-    const err = await client(150).exchangeCode('the-code', REDIRECT).catch((e: unknown) => e);
+    const err = await client(1_000).exchangeCode('the-code', REDIRECT).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(GoogleTimeoutError);
     expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(['POST /token']);
     const elapsed = Date.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(149);
-    expect(elapsed).toBeLessThan(150 + 2_000);
+    expect(elapsed).toBeGreaterThanOrEqual(999);
+    expect(elapsed).toBeLessThan(1_000 + 2_000);
   });
 
   it('a hung certificate endpoint is a GoogleTimeoutError (that read is still retried twice)', async () => {
