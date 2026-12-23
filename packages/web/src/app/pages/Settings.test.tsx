@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { Settings } from '../../api/types';
 import { ApiError } from '../../api/client';
 import { renderWithProviders, fakeApiClient, gatewayError } from '../../test/fakes';
@@ -12,6 +12,17 @@ const settings = (over: Partial<Settings> = {}): Settings => ({
   horizonDays: 7, defaultMinChunkMs: 1_800_000, defaultMaxChunkMs: 7_200_000,
   createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', ...over,
 });
+
+/**
+ * Under fake timers (setTimeout only): lets the page's fetches answer and the renders they cause
+ * settle, a round at a time — TanStack Query hands each answer over on a setTimeout(0), and React
+ * renders what an act queued only when that act ends, so a render that starts another fetch (a
+ * section mounting) needs another round. Replaces findBy/waitFor, which would wait on a faked
+ * setTimeout, and any wall-clock wait.
+ */
+async function settle(rounds = 10) {
+  for (let i = 0; i < rounds; i++) await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+}
 
 describe('Settings page', () => {
   it('shows a loading state', () => {
@@ -29,15 +40,23 @@ describe('Settings page', () => {
   });
 
   it('first-time setup (404): a section reading the settings query itself (Connected apps, via useTimezone) does not send the page back to "Loading…" in a loop', async () => {
-    const getSettings = vi.fn(() => Promise.reject(new ApiError(404, 'not_found', 'Settings not configured')));
-    const app = { id: 'g1', clientName: 'Claude', clientHost: 'claude.ai', createdAt: '2026-11-26T23:30:00.000Z', lastUsedAt: null };
-    renderWithProviders(<SettingsPage />, { api: fakeApiClient({ getSettings, listConnectedApps: async () => [app] } as never) });
-    expect(await screen.findByText('Connected Nov 26, 2026')).toBeInTheDocument(); // the browser zone (UTC in tests)
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(screen.getByTestId('settings-form')).toBeInTheDocument();
-    expect(screen.queryByText(/loading settings/i)).not.toBeInTheDocument();
-    expect(getSettings.mock.calls.length).toBeLessThanOrEqual(2);
-  });
+    // Fake timers (see settle): every fetch, render and — were it back — refetch loop plays out in
+    // order, however slow the machine. With real time the page could take longer than findBy's 1 s
+    // to render under full-suite load, and a fixed 100 ms wait could end before a loop showed.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const getSettings = vi.fn(() => Promise.reject(new ApiError(404, 'not_found', 'Settings not configured')));
+      const app = { id: 'g1', clientName: 'Claude', clientHost: 'claude.ai', createdAt: '2026-11-26T23:30:00.000Z', lastUsedAt: null };
+      renderWithProviders(<SettingsPage />, { api: fakeApiClient({ getSettings, listConnectedApps: async () => [app] } as never) });
+      await settle(); // ten rounds: a loop (two rounds a lap) would be several laps in by the end
+      expect(screen.getByText('Connected Nov 26, 2026')).toBeInTheDocument(); // the browser zone (UTC in tests)
+      expect(screen.getByTestId('settings-form')).toBeInTheDocument();
+      expect(screen.queryByText(/loading settings/i)).not.toBeInTheDocument();
+      expect(getSettings.mock.calls.length).toBeLessThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 15_000);
 
   it('prefills from existing settings and saves the converted input with a PATCH that leaves the buffers out', async () => {
     const patchSettings = vi.fn(async () => settings());
@@ -213,9 +232,17 @@ describe('Settings page', () => {
     // Tests run in UTC; 23:30 UTC on Nov 26 is already Nov 27 in Tokyo.
     const app = { id: 'g1', clientName: 'Claude', clientHost: 'claude.ai', createdAt: '2026-11-26T23:30:00.000Z', lastUsedAt: null, expired: false };
     const api = fakeApiClient({ getSettings: async () => settings({ timezone: 'Asia/Tokyo' }), listConnectedApps: async () => [app] } as never);
-    renderWithProviders(<SettingsPage />, { api });
-    expect(await screen.findByText('Connected Nov 27, 2026')).toBeInTheDocument();
-  });
+    // Fake timers (see settle): with real time, under full-suite load the page could take longer
+    // than findBy's 1 s to render.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      renderWithProviders(<SettingsPage />, { api });
+      await settle();
+      expect(screen.getByText('Connected Nov 27, 2026')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 15_000);
 
   it('shows the build version footer with the injected sha and date', async () => {
     const api = fakeApiClient({ getSettings: async () => settings() } as never);
