@@ -34,4 +34,42 @@ describe('InviteCodeRepository', () => {
     expect(await repo.tryConsume('BND', 'other@x.com', now)).toBe(false);
     expect(await repo.tryConsume('BND', 'only@x.com', now)).toBe(true);
   });
+
+  describe('tryConsume with requireBoundEmail (password sign-up)', () => {
+    const now = new Date('2026-12-22T00:00:00Z');
+    const bound = { requireBoundEmail: true };
+
+    it('refuses a code without an email and leaves it usable for a sign-up that takes one', async () => {
+      const a = await admin();
+      await repo.create({ code: 'UNBOUND', createdByUserId: a.id });
+      expect(await repo.tryConsume('UNBOUND', 'a@x.com', now, bound)).toBe(false);
+      expect((await repo.findByCode('UNBOUND'))?.usedCount).toBe(0);
+      expect(await repo.tryConsume('UNBOUND', 'a@x.com', now)).toBe(true);
+    });
+
+    it('refuses a code for another address without consuming it, and takes the right one in any case', async () => {
+      const a = await admin();
+      await repo.create({ code: 'BOUND', createdByUserId: a.id, email: 'Only@X.com' });
+      expect(await repo.tryConsume('BOUND', 'other@x.com', now, bound)).toBe(false);
+      expect((await repo.findByCode('BOUND'))?.usedCount).toBe(0);
+      expect(await repo.tryConsume('BOUND', 'only@x.com', now, bound)).toBe(true);
+      expect(await repo.tryConsume('BOUND', 'only@x.com', now, bound)).toBe(false); // used up
+    });
+
+    it('refuses an expired code and an unknown one', async () => {
+      const a = await admin();
+      await repo.create({ code: 'OLD', createdByUserId: a.id, email: 'a@x.com', expiresAt: now });
+      expect(await repo.tryConsume('OLD', 'a@x.com', now, bound)).toBe(false);
+      expect((await repo.findByCode('OLD'))?.usedCount).toBe(0);
+      expect(await repo.tryConsume('NONE', 'a@x.com', now, bound)).toBe(false);
+    });
+
+    it('lets one of several concurrent callers spend a single-use code', async () => {
+      const a = await admin();
+      await repo.create({ code: 'RACE', createdByUserId: a.id, email: 'a@x.com' });
+      const results = await Promise.all(Array.from({ length: 5 }, () => repo.tryConsume('RACE', 'a@x.com', now, bound)));
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect((await repo.findByCode('RACE'))?.usedCount).toBe(1);
+    });
+  });
 });
