@@ -25,7 +25,7 @@ Stop keeps at least 15 minutes and rounds to the nearest quarter, so a block's e
 | DELETE | Removes it from the record, as for a past block: no "not here" marker, re-planned at once. The web asks first |
 | Busy time, coverage of its task, holding its task (`assemble.ts`), the block-end wake-up | Unchanged: until its end |
 | Time spent (`computeSpentMs`) | Unchanged: its whole length, once it has ended |
-| "Start next" on another task | Unchanged: ends or removes it at the hand-over, or both would count |
+| "Start next" on another task | Kept, however short, and cut at the hand-over (section 3) |
 | Unpin, MCP `move_block` | Unchanged: refused when Started |
 
 **No plan changes.** The minutes between the press and the end stay the block's, and the rest of the task is still released by the block-end wake-up. Stop's own arithmetic is the owner's; this only says who is working.
@@ -35,7 +35,7 @@ Stop keeps at least 15 minutes and rounds to the nearest quarter, so a block's e
 ### What sets it
 
 - Stop.
-- `endRunningPieces`, the same write used when a task is completed, backlogged or archived, and by "Start next". A block already stopped keeps its first mark.
+- `endRunningPieces`, the same write used when a task is completed, backlogged or archived, and by "Start next". A block already stopped keeps its first mark. A hand-over marks only blocks it keeps.
 
 ### What clears it
 
@@ -45,19 +45,36 @@ Stop keeps at least 15 minutes and rounds to the nearest quarter, so a block's e
 
 Resume does not clear it: it frees the rest of the task, not this block.
 
-## 3. Data
+## 3. "Start next" keeps a stopped block (owner decision 2026-12-23)
+
+A hand-over removes a block begun under 7.5 minutes ago (decision 2026-11-27). **Not one the user stopped: its record stays, however short.** A block ended by the hand-over alone is still removed. The mark tells them apart as it was read before the hand-over; an earlier hand-over marks only blocks it did not find short, and those never become short later. The same in both tracking modes. MCP has no Start or Stop.
+
+**The minutes between the press and the kept end go to the new block.** The stopped block ends where the new one begins and counts its own length from then on, by the usual rule. No minute counts twice.
+
+| X, stopped | Then Start Y | X | Y begins |
+|---|---|---|---|
+| Started 09:00, stopped 09:05 (09:00–09:15) | 09:06 | 09:00–09:06 | 09:06: the exact minute, because its snapped start (09:00) would cover X |
+| Started 09:08, stopped 09:10 (09:15–09:30) | 09:12 | 09:08–09:15 | 09:15, snapped as usual |
+
+- The exact minute was already automatic tracking's rule for blocks it keeps; manual tracking now has it for stopped ones.
+- In the second row X's snapped start lies ahead, where Y begins too. So X is recorded from the minute it was Started (`recordStartMs`), but not over time an ended block already counts. A block X had taken over from, whose end was snapped to 09:15 as well, ends at 09:08.
+- The task's pause stays, as before.
+- Google: the row keeps its event, and the pinned pass writes the new times, also when the end is already past.
+
+## 4. Data
 
 - `ScheduledBlock.stoppedAt timestamptz NULL`, migration `20261223000000_block_stopped_at`: one `ADD COLUMN`, no default, no backfill.
 - Null, including every row written before the migration, behaves as before.
 - Old code ignores the column. After a rollback it does not clear it either: a block stopped by new code and Started again by old code reads as stopped after the next upgrade, until its end.
 
-## 4. Where it shows
+## 5. Where it shows
 
-- **Web:** the card and top bar move on to the next block. The stopped tile is no longer marked as running, gets its × back, and its detail card offers "Remove from record" and no Stop; its chip reads "Task · Pinned".
+- **Web:** the card and top bar move on to the next block. The stopped tile is no longer marked as running, gets its × back, and its detail card offers "Remove from record" and no Stop; its chip reads "Task · Stopped", for good: also once the end has passed. Habits cannot be stopped.
 - **MCP:** a block view has `stopped: true`. It is left out otherwise, because calendar answers are cut by size.
 - **PATCH `/schedule/:id` with a new end** now reads the row once under the lock.
 
-## 5. Known limits
+## 6. Known limits
 
-1. "Start next" within 7.5 minutes of a stopped block's beginning still deletes it, as before.
+1. Completing, backlogging or archiving the task within 7.5 minutes of the block's beginning still deletes it, stopped or not.
 2. The planner's task panel can still say "Next: Today 9:00 AM" for a stopped block: it takes the earliest block of the plan preview, which includes blocks already begun.
+3. Start on a second block within the same second the stopped one began leaves both whole, as in automatic tracking before.
