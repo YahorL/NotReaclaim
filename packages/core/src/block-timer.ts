@@ -22,7 +22,8 @@ export interface StartBlockPatch {
  * of the user's other task blocks that count as spent (the caller decides which), and a new start
  * before the latest of them that lies in (new start, now] is raised to it — never past the block's
  * own start (a block that already overlapped one keeps its start). Since that latest end is at
- * most `now` and the block's own start bounds it, the clamp never empties a block.
+ * most `now`, the clamp never empties a block. A begun block whose start moves LATER is raised past
+ * such an end the same way.
  * `from` replaces round15(now) as the candidate start in both branches (see exactStartMs); the
  * clamp then applies to it the same way, so the start is the later of the two.
  * `keepBegun` (automatic tracking, or a stopped block Started again: its time already counts): a
