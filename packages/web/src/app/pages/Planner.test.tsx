@@ -1478,4 +1478,26 @@ describe('Planner when the API fails', () => {
     expect(screen.getByTestId('unscheduled-warning')).toHaveTextContent("Couldn't check what fits");
     expect(screen.queryByText(/everything fits/i)).toBeNull();
   });
+
+  it('until the preview answers, on the first load and on a Retry, the summary says it is checking', async () => {
+    // Each request waits for its answer to be given by hand.
+    const answers: { resolve: (p: SchedulePreview) => void; reject: (e: Error) => void }[] = [];
+    const getSchedulePreview = vi.fn(() => new Promise<SchedulePreview>((resolve, reject) => { answers.push({ resolve, reject }); }));
+    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedulePreview }) });
+    await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
+    const card = screen.getByTestId('unscheduled-warning');
+    const checking = () => {
+      expect(card).toHaveTextContent('Checking what fits…');
+      expect(within(card).getByTestId('unscheduled-count')).toHaveTextContent('–');
+      // The days themselves are here: only the summary waits, and the grid is not pushed down.
+      expect(screen.queryByText('Loading your days…')).toBeNull();
+    };
+    checking();
+    act(() => { answers[0]!.reject(new ApiError(502, 'error', 'Bad gateway')); });
+    await waitFor(() => expect(card).toHaveTextContent("Couldn't check what fits"));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(checking);
+    act(() => { answers[1]!.resolve(preview); });
+    await waitFor(() => expect(card).toHaveTextContent("Couldn't schedule everything"));
+  });
 });

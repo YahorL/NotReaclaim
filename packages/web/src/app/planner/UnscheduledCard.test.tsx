@@ -41,6 +41,17 @@ describe('UnscheduledCard', () => {
     expect(screen.getByTestId('replan-button')).toBeInTheDocument();
   });
 
+  it.each([
+    ['loading', 'Checking what fits…'],
+    ['failed', "Couldn't check what fits"],
+  ] as const)('%s: no count and no claim that everything fits, Re-plan stays', (unknown, text) => {
+    renderCard({ entries: [], unknown });
+    expect(screen.getByTestId('unscheduled-count')).toHaveTextContent('–');
+    expect(screen.getByRole('status')).toHaveTextContent(text);
+    expect(screen.queryByText(/everything fits/i)).toBeNull();
+    expect(screen.getByTestId('replan-button')).toBeInTheDocument();
+  });
+
   it('+N more calls onShowAll when given', () => {
     const onShowAll = vi.fn();
     renderCard({ onShowAll });

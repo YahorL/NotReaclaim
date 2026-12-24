@@ -8,8 +8,8 @@ const MAX_SHOWN_COMPACT = 1;
 
 export interface UnscheduledCardProps {
   entries: UnscheduledEntry[];
-  /** The preview could not be loaded, so an empty `entries` does not mean everything fits. */
-  unknown?: boolean;
+  /** No answer from the preview yet, or none to be had: an empty `entries` then does not mean everything fits. */
+  unknown?: 'loading' | 'failed';
   onReplan: () => void;
   replanPending: boolean;
   /** "+N more": reveal the rest (the Planner switches its side panel to All tasks). Without it the
@@ -25,7 +25,7 @@ export interface UnscheduledCardProps {
  * "Everything fits", so the Re-plan button keeps a home. A live region, so the count updates are
  * announced as replans land.
  */
-export function UnscheduledCard({ entries, unknown = false, onReplan, replanPending, onShowAll, compact = false, className = '' }: UnscheduledCardProps) {
+export function UnscheduledCard({ entries, unknown, onReplan, replanPending, onShowAll, compact = false, className = '' }: UnscheduledCardProps) {
   const [expanded, setExpanded] = useState(false);
   const count = entries.length;
   const max = expanded ? count : compact ? MAX_SHOWN_COMPACT : MAX_SHOWN;
@@ -52,7 +52,7 @@ export function UnscheduledCard({ entries, unknown = false, onReplan, replanPend
             {!compact && <span className="text-fg-2">· didn't fit in your free time</span>}
           </p>
         ) : unknown ? (
-          <p className={`text-fg-2 ${compact ? 'text-[13px]' : 'text-[15px]'}`}>Couldn't check what fits</p>
+          <p className={`text-fg-2 ${compact ? 'text-[13px]' : 'text-[15px]'}`}>{unknown === 'failed' ? "Couldn't check what fits" : 'Checking what fits…'}</p>
         ) : (
           <p className={`inline-flex items-center gap-1.5 text-fg-2 ${compact ? 'text-[13px]' : 'text-[15px]'}`}>
             <Icons.check size={compact ? 14 : 16} className="text-accent-fg" /> Everything fits · nothing left unscheduled

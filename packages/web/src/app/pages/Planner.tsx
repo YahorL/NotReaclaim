@@ -619,7 +619,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
         <UnscheduledCard
           className={`min-w-0 flex-1 ${rise(0)}`}
           entries={unscheduledEntries}
-          unknown={preview.isLoadingError}
+          unknown={preview.data ? undefined : preview.isError ? 'failed' : 'loading'}
           compact={compact}
           onReplan={startReplan}
           replanPending={replan.isPending || minSpin}
@@ -657,7 +657,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
             </div>
           )}
         </div>
-        {isLoading && <div className="shrink-0 p-2 text-sm text-fg-2">Loading your days…</div>}
+        {rangedLoading && <div className="shrink-0 p-2 text-sm text-fg-2">Loading your days…</div>}
         <WeekGrid
           days={days}
           nowMs={nowMs}
