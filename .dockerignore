@@ -1,0 +1,17 @@
+# Allow-list: only what the Dockerfile builds from is sent to Docker, so secrets (.env), .git,
+# worktrees and design folders never are. A new top-level file the build needs must be added here.
+# (The Settings footer's git SHA comes from the GIT_SHA build arg, not from .git.)
+*
+!package.json
+!package-lock.json
+!tsconfig.base.json
+!packages
+!docker/Caddyfile
+!docker/server-entrypoint.sh
+!docker/image-check.mjs
+
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/.env*
+**/*.log

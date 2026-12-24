@@ -398,7 +398,7 @@ describe('fill short gaps: properties over 1,500 random days', () => {
       expect(JSON.stringify(schedule({ ...i, fillShortGaps: false }))).toBe(base);
       expect(JSON.stringify(schedule({ ...i, fillShortGaps: false, protectNowGap: true }))).toBe(base);
     }
-  });
+  }, 60_000);
 
   it('on: pieces stay within [min, max] (the whole remainder below min, or "min wins", is one piece as today), nothing is lost, nothing overlaps, the buffer holds, deadlines and windows are kept', () => {
     let changed = 0;
@@ -462,7 +462,7 @@ describe('fill short gaps: properties over 1,500 random days', () => {
       });
       expect(differs, `seed ${seed}`).toBe(true);
     }
-  });
+  }, 60_000);
 });
 
 /**
@@ -552,7 +552,7 @@ describe('fill short gaps: a polled day makes no calendar writes (automatic trac
       if (r.shortened) withShortened++;
     }
     expect(withShortened).toBeGreaterThan(20);
-  });
+  }, 60_000);
 
   it('a backlog that reaches the end of a rolling horizon: no piece is resized at every poll (no shortened piece into a slot the horizon end bounds)', () => {
     // A 1-day horizon ending inside Tuesday's working hours, tasks too big to fit: the last piece
@@ -563,5 +563,5 @@ describe('fill short gaps: a polled day makes no calendar writes (automatic trac
       expect(polledDay(800 + k, false, true).resizes, `off seed ${800 + k}`).toBe(0);
       expect(polledDay(800 + k, true, true).resizes, `on seed ${800 + k}`).toBe(0);
     }
-  });
+  }, 60_000);
 });

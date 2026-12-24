@@ -73,6 +73,17 @@ describe.each(ranges)('%s.listByUserInRange: the DateTime range Prisma accepts',
     await expect(list(below, MAX)).rejects.toThrow(/Could not convert argument value/);
   });
 
+  it('is half-open: a row that only touches the range, ending at its start or starting at its end, is left out', async () => {
+    await seed();
+    const [row] = await list(new Date(0), MAX);
+    const start = row!.startsAt.getTime();
+    const end = row!.endsAt.getTime();
+    expect(await list(new Date(0), new Date(start))).toEqual([]);
+    expect(await list(new Date(0), new Date(start + 1))).toHaveLength(1);
+    expect(await list(new Date(end), MAX)).toEqual([]);
+    expect(await list(new Date(end - 1), MAX)).toHaveLength(1);
+  });
+
   it('refuses an Invalid Date', async () => {
     await seed();
     await expect(list(new Date(0), new Date(Number.NaN))).rejects.toThrow(/Provided Date object is invalid/);

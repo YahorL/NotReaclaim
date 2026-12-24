@@ -203,6 +203,23 @@ describe('detectDrift', () => {
     expect(store.all()[0]!.startsAt.toISOString()).toBe('2026-01-05T09:00:00.000Z');
   });
 
+  it('keeps the app copy of a pinned block when both edit stamps are equal (Google must be strictly newer); an engine-owned one still follows Google', async () => {
+    const STAMP = '2026-01-04T12:00:00.000Z';
+    const run = async (pinned: boolean) => {
+      const store = fakeScheduledBlockStore([
+        makeScheduledBlock({ id: 'b1', googleEventId: 'g1', engineKey: pinned ? null : 'task:t:0', pinned,
+          startsAt: new Date('2026-01-05T11:00:00.000Z'), endsAt: new Date('2026-01-05T11:30:00.000Z'), updatedAt: new Date(STAMP) }),
+      ]);
+      const client = new FakeGoogleClient();
+      client.listQueue = [{ events: [gEvent('g1', '2026-01-05T09:00:00.000Z', '2026-01-05T09:30:00.000Z', 'confirmed', STAMP)] }];
+      const result = await detectDrift({ client, scheduledBlocks: store }, 'u1', 'cal-auto', 'access', NOW, HORIZON_END);
+      return { moved: result.pinned, startsAt: store.all()[0]!.startsAt.toISOString() };
+    };
+
+    expect(await run(true)).toEqual({ moved: 0, startsAt: '2026-01-05T11:00:00.000Z' });
+    expect(await run(false)).toEqual({ moved: 1, startsAt: '2026-01-05T09:00:00.000Z' });
+  });
+
   it('keeps the app copy of a pinned block when Google reports no edit timestamp', async () => {
     const store = fakeScheduledBlockStore([
       makeScheduledBlock({ id: 'b1', googleEventId: 'g1', engineKey: null, pinned: true,
