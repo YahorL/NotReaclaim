@@ -1243,6 +1243,19 @@ describe('Planner: automatic tracking (U4)', () => {
 
 describe('Planner: the panel\'s "Next:" follows the clock', () => {
   beforeEach(() => { localStorage.removeItem('nr.plannerPanelHidden'); });
+  it('does not name a block just Started or stopped whose snapped start is still ahead, whatever week is shown', async () => {
+    const t1: Task = { id: 't1', userId: 'u1', title: 'Write spec', priority: 2, sortOrder: 0, durationMs: 7_200_000, dueBy: null, minChunkMs: 1, maxChunkMs: 1, categoryId: null, status: 'pending', completedAt: null, createdAt: '', updatedAt: '' };
+    const start = NOW + 5 * 60_000;
+    for (const stoppedAt of [null, '2026-01-07T11:59:00.000Z']) {
+      const row: ScheduledBlock = { ...blocks[0]!, pinned: true, startsAt: new Date(start).toISOString(), endsAt: new Date(start + 900_000).toISOString(), startedAt: '2026-01-07T11:58:00.000Z', stoppedAt };
+      const pb = (id: string, at: number) => ({ id, sourceType: 'task' as const, sourceId: 't1', title: row.title, start: at, end: at + 900_000 });
+      // The row only in the unranged list, as when another week is on screen.
+      const getSchedule = vi.fn(async (from?: string) => (from ? [] : [row]));
+      const { unmount } = renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ listTasks: vi.fn(async () => [t1]), getSchedule, getSchedulePreview: vi.fn(async () => ({ blocks: [pb(row.id, start), pb('p2', NOW + 2 * 3_600_000)], unscheduled: [] })) }) });
+      await waitFor(() => expect(screen.getByTestId('panel-next')).toHaveTextContent('Next: Today 2:00 PM'));
+      unmount();
+    }
+  });
   it('moves on to the following block when the task\'s block begins, with nothing refetched', async () => {
     let clock = NOW;
     const start = NOW + 60_000;

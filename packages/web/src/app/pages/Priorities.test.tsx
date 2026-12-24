@@ -34,6 +34,7 @@ function makeApi(over = {}) {
       task({ id: 'd1', title: 'Done thing', priority: 4, status: 'completed' }),
     ]),
     getSchedulePreview: vi.fn(async () => preview),
+    getSchedule: vi.fn(async () => []),
     updateTask: vi.fn(async () => task()),
     deleteTask: vi.fn(async () => undefined),
     ...over,
@@ -54,6 +55,16 @@ describe('Priorities board', () => {
     renderWithProviders(<Priorities now={() => NOW} />, { api: makeApi({ getSchedulePreview }) });
     await waitFor(() => expect(screen.getByText('Due 6/1 · Next: Today 2:00 PM')).toBeInTheDocument());
     expect(within(screen.getByTestId('column-low')).getByText('Due 6/1')).toBeInTheDocument();
+  });
+
+  it('"Next:" does not name a block just stopped whose snapped start is still ahead', async () => {
+    const b = (id: string, from: string, to: string) => ({ id, sourceType: 'task' as const, sourceId: 'c1', title: 'c1', start: Date.parse(`2026-01-07T${from}:00.000Z`), end: Date.parse(`2026-01-07T${to}:00.000Z`) });
+    const stopped = { id: 'x', userId: 'u1', taskId: 'c1', habitId: null, title: 'c1', startsAt: '2026-01-07T12:05:00.000Z', endsAt: '2026-01-07T12:20:00.000Z', pinned: true, startedAt: '2026-01-07T11:58:00.000Z', stoppedAt: '2026-01-07T11:59:00.000Z' };
+    renderWithProviders(<Priorities now={() => NOW} />, { api: makeApi({
+      getSchedulePreview: vi.fn(async () => ({ blocks: [b('x', '12:05', '12:20'), b('c', '14:00', '15:00')], unscheduled: [] })),
+      getSchedule: vi.fn(async () => [stopped]),
+    }) });
+    await waitFor(() => expect(screen.getByText('Due 6/1 · Next: Today 2:00 PM')).toBeInTheDocument());
   });
 
   it('completes a task via the check button', async () => {

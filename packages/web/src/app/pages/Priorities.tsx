@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import type { Task } from '../../api/types';
 import { ApiError } from '../../api/client';
-import { useTasksQuery, useSchedulePreviewQuery, useUpdateTaskMutation, useMoveTaskMutation, useDeleteTaskMutation, useUpdateSubtaskMutation } from '../../api/queries';
+import { useTasksQuery, useScheduleQuery, useSchedulePreviewQuery, useUpdateTaskMutation, useMoveTaskMutation, useDeleteTaskMutation, useUpdateSubtaskMutation } from '../../api/queries';
 import { TaskDrawer } from '../tasks/TaskDrawer';
 import { useTimezone } from '../settings/useTimezone';
 import { DrawerHost, DESKTOP_DRAWER_SLOT } from '../components/DrawerHost';
@@ -16,6 +16,7 @@ import { boardPaneClass, holdScrollAcrossSnap } from '../priorities/boardPane';
 export function Priorities({ now = () => Date.now() }: { now?: () => number }) {
   const tasksQ = useTasksQuery();
   const previewQ = useSchedulePreviewQuery();
+  const scheduleQ = useScheduleQuery(); // the query the top bar already runs
   const updateM = useUpdateTaskMutation();
   const deleteM = useDeleteTaskMutation();
   const subtaskM = useUpdateSubtaskMutation();
@@ -77,7 +78,7 @@ export function Priorities({ now = () => Date.now() }: { now?: () => number }) {
     return [...bucketCols, ...extraCols];
   }, [tasksQ.data, query, hideCompleted, colsVisible]);
 
-  const nextMsFor = (taskId: string) => nextBlockMsForTask(taskId, previewQ.data, nowMs);
+  const nextMsFor = (taskId: string) => nextBlockMsForTask(taskId, previewQ.data, nowMs, scheduleQ.data);
   const onComplete = (t: Task) => updateM.mutate({ id: t.id, patch: { status: t.status === 'completed' ? 'pending' : 'completed' } });
   const onDelete = (t: Task) => deleteM.mutate(t.id, { onSuccess: () => { if (editingId === t.id) setEditingId(null); } });
 

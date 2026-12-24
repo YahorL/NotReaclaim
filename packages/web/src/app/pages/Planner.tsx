@@ -118,6 +118,8 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   const schedule = useScheduleQuery(rangeFromIso, rangeToIso);
   const calendar = useCalendarEventsQuery(rangeFromIso, rangeToIso);
   const preview = useSchedulePreviewQuery();
+  // From now on, whatever week is shown: the list the Next-up card reads (same query).
+  const upcoming = useScheduleQuery();
   const tasksQ = useTasksQuery();
   // Memoised so the fallback [] keeps one identity while loading: several memos below depend on it.
   const tasks = useMemo(() => tasksQ.data ?? [], [tasksQ.data]);
@@ -316,7 +318,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       return { key: selectedKey, kind: cls.kind, source: null, title: b.title, startMs: Date.parse(b.startsAt), endMs,
         pinned: cls.pinned, started: b.startedAt != null, running: isRunningBlock(b, nowMs, trackingMode), taskId: b.taskId, event: null,
         stopped, past: b.taskId != null && (stopped || endMs <= nowMs),
-        future: !stopped && (b.taskId != null || b.habitId != null) && Date.parse(b.startsAt) > nowMs };
+        future: (b.taskId != null || b.habitId != null) && Date.parse(b.startsAt) > nowMs };
     }
     const ev = (calendar.data ?? []).find((x) => `e:${x.id}` === selectedKey);
     if (!ev) return null;
@@ -426,6 +428,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   const panelProps = {
     tasks,
     preview: preview.data,
+    rows: upcoming.data,
     nowMs,
     zone,
     coarse,

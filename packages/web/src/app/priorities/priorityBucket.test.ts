@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { SchedulePreview } from '../../api/types';
+import type { ScheduledBlock, SchedulePreview } from '../../api/types';
 import { priorityToBucket, bucketToPriority, relativeDayTimeLabel, dueShort, dueLabel, nextBlockMsForTask, BUCKETS, sortBucket, insertionSortOrder } from './priorityBucket';
 
 describe('priorityToBucket', () => {
@@ -110,16 +110,23 @@ describe('nextBlockMsForTask', () => {
     unscheduled: [],
   };
   it('returns the soonest matching task block', () => {
-    expect(nextBlockMsForTask('t1', preview, 99)).toBe(100);
+    expect(nextBlockMsForTask('t1', preview, 99, [])).toBe(100);
   });
   it('skips a block that has begun (running or stopped), from the instant it begins', () => {
-    expect(nextBlockMsForTask('t1', preview, 100)).toBe(300);
-    expect(nextBlockMsForTask('t1', preview, 150)).toBe(300);
-    expect(nextBlockMsForTask('t1', preview, 300)).toBeNull(); // only a begun one is left
+    expect(nextBlockMsForTask('t1', preview, 100, [])).toBe(300);
+    expect(nextBlockMsForTask('t1', preview, 150, [])).toBe(300);
+    expect(nextBlockMsForTask('t1', preview, 300, [])).toBeNull(); // only a begun one is left
+  });
+  it('skips a Started or stopped block whose snapped start is still ahead; without the rows it cannot tell', () => {
+    const row = (over: Partial<ScheduledBlock>) => ({ id: 'b', startedAt: null, stoppedAt: null, ...over }) as ScheduledBlock;
+    expect(nextBlockMsForTask('t1', preview, 99, [row({ startedAt: '2026-01-05T09:08:00.000Z' })])).toBe(300);
+    expect(nextBlockMsForTask('t1', preview, 99, [row({ stoppedAt: '2026-01-05T09:10:00.000Z' })])).toBe(300);
+    expect(nextBlockMsForTask('t1', preview, 99, [row({}), row({ id: 'other', startedAt: 'x' })])).toBe(100);
+    expect(nextBlockMsForTask('t1', preview, 99, undefined)).toBe(100);
   });
   it('returns null when no task block matches or preview is undefined', () => {
-    expect(nextBlockMsForTask('zzz', preview, 0)).toBeNull();
-    expect(nextBlockMsForTask('t1', undefined, 0)).toBeNull();
+    expect(nextBlockMsForTask('zzz', preview, 0, [])).toBeNull();
+    expect(nextBlockMsForTask('t1', undefined, 0, undefined)).toBeNull();
   });
 });
 

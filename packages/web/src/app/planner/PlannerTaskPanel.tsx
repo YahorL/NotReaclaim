@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useDraggable } from '@dnd-kit/core';
-import type { Task, SchedulePreview } from '../../api/types';
+import type { Task, ScheduledBlock, SchedulePreview } from '../../api/types';
 import { formatDurationShort } from '../lib/duration';
 import { Icons } from '../shell/icons';
 import { PANEL_TASK_DRAG_TYPE, panelTaskDraggableId } from './scheduleDrop';
@@ -19,6 +19,8 @@ const UNTICK_AFTER_MS = 4000;
 export interface PlannerTaskPanelProps {
   tasks: Task[];
   preview: SchedulePreview | undefined;
+  /** The stored blocks from now on: which are Started or stopped (for "Next:"). */
+  rows?: readonly ScheduledBlock[];
   nowMs: number;
   /** Settings zone the due / next labels are read in. */
   zone: string;
@@ -183,7 +185,7 @@ function TaskCard({ task, nowMs, zone, nextMs, atRisk, showPriority, coarse, onC
   );
 }
 
-export function PlannerTaskPanel({ tasks, preview, nowMs, zone, onComplete, onEdit, onDelete, onResume, resumingId = null, compact = false, coarse = false, tab: tabProp, onTabChange }: PlannerTaskPanelProps) {
+export function PlannerTaskPanel({ tasks, preview, rows, nowMs, zone, onComplete, onEdit, onDelete, onResume, resumingId = null, compact = false, coarse = false, tab: tabProp, onTabChange }: PlannerTaskPanelProps) {
   const [tabState, setTabState] = useState<PanelTab>('priorities');
   const tab = tabProp ?? tabState;
   const setTab = (t: PanelTab) => { setTabState(t); onTabChange?.(t); };
@@ -221,7 +223,7 @@ export function PlannerTaskPanel({ tasks, preview, nowMs, zone, onComplete, onEd
 
   const card = (t: Task, showPriority: boolean) => (
     <TaskCard
-      key={t.id} task={t} nowMs={nowMs} zone={zone} nextMs={nextBlockMsForTask(t.id, preview, nowMs)}
+      key={t.id} task={t} nowMs={nowMs} zone={zone} nextMs={nextBlockMsForTask(t.id, preview, nowMs, rows)}
       atRisk={atRiskIds.has(t.id)} showPriority={showPriority} coarse={coarse}
       onComplete={onComplete} onEdit={onEdit} onDelete={onDelete} onResume={onResume} resuming={resumingId === t.id}
     />

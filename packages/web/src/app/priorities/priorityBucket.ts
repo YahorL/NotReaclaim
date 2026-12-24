@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon';
-import type { SchedulePreview, Task } from '../../api/types';
+import type { ScheduledBlock, SchedulePreview, Task } from '../../api/types';
 
 // The bucket mapping (BUCKETS, priorityToBucket, bucketToPriority) mirrors the backend's one source,
 // packages/db/src/priority.ts: web imports no workspace package (db would bring Prisma into the
@@ -112,11 +112,16 @@ export function insertionSortOrder(sorted: Array<{ sortOrder: number }>, index: 
 /**
  * When the task's next block that has not begun by `nowMs` starts, or null when none is planned. The
  * preview also holds begun blocks until they end (running, stopped or placed by hand): they are not "next".
+ * Nor is one Started or stopped whose snapped start is still ahead: the preview does not say so, the stored
+ * `rows` do (such a block has its row's id there).
  */
-export function nextBlockMsForTask(taskId: string, preview: SchedulePreview | undefined, nowMs: number): number | null {
+export function nextBlockMsForTask(
+  taskId: string, preview: SchedulePreview | undefined, nowMs: number, rows: readonly ScheduledBlock[] | undefined,
+): number | null {
   if (!preview) return null;
+  const begun = new Set(rows?.filter((r) => r.startedAt != null || r.stoppedAt != null).map((r) => r.id));
   const starts = preview.blocks
-    .filter((b) => b.sourceType === 'task' && b.sourceId === taskId && b.start > nowMs)
+    .filter((b) => b.sourceType === 'task' && b.sourceId === taskId && b.start > nowMs && !begun.has(b.id))
     .map((b) => b.start);
   return starts.length ? Math.min(...starts) : null;
 }
