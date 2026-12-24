@@ -59,6 +59,11 @@ describe('blockVariant (spec §3 matrix)', () => {
     expect(blockVariant({ kind: 'task', pinned: true, started: true }).chip).toBe('Task · In progress');
   });
 
+  it('a stopped task reads "Stopped", Started or not; it keeps the pin', () => {
+    expect(blockVariant({ kind: 'task', pinned: true, started: true, stopped: true })).toMatchObject({ chip: 'Task · Stopped', icon: 'pin' });
+    expect(blockVariant({ kind: 'task', pinned: true, stopped: true }).chip).toBe('Task · Stopped');
+  });
+
   it('pins are never locks, whatever the kind', () => {
     for (const kind of ['task', 'habit'] as const) {
       expect(blockVariant({ kind, pinned: true }).locked).toBe(false);

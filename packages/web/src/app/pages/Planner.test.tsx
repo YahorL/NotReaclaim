@@ -508,6 +508,7 @@ describe('Planner block selection', () => {
     it.each([
       ['its end still ahead', '2026-01-07T11:50:00.000Z', '2026-01-07T12:05:00.000Z'],
       ['its snapped start still ahead too', '2026-01-07T12:05:00.000Z', '2026-01-07T12:20:00.000Z'],
+      ['its end passed', '2026-01-07T11:30:00.000Z', '2026-01-07T11:56:00.000Z'],
     ])('a stopped block, %s: not running, no Stop, and × / Delete is "Remove from record" with the same confirmation', async (_label, startsAt, endsAt) => {
       const stopped = { ...blocks[0]!, startsAt, endsAt, startedAt: '2026-01-07T11:52:00.000Z', stoppedAt: '2026-01-07T11:55:00.000Z', pinned: true };
       const deleteScheduledBlock = vi.fn(async () => undefined);
@@ -518,7 +519,7 @@ describe('Planner block selection', () => {
       tap(tileOf('Write spec'));
       expect(screen.queryByTestId('detail-stop')).toBeNull();
       expect(screen.queryByTestId('detail-unpin')).toBeNull();
-      expect(screen.getByTestId('detail-chip')).toHaveTextContent('Task · Pinned');
+      expect(screen.getByTestId('detail-chip')).toHaveTextContent('Task · Stopped');
       expect(screen.getByTestId('detail-delete')).toHaveTextContent('Remove from record');
       fireEvent.click(screen.getByTestId('detail-delete'));
       expect(deleteScheduledBlock).not.toHaveBeenCalled();
