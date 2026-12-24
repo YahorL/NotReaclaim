@@ -179,10 +179,13 @@ describe('stopPauseUntilMs and isStoppable', () => {
   it('a stopped block runs again once an edit gives it a later end; the same or an earlier end leaves it stopped', () => {
     const b = (stoppedAt: Date | null) => makeBlock({ taskId: 't1', startsAt: new Date(at('09:00')), endsAt: new Date(at('09:15')), stoppedAt });
     const stopped = b(new Date(at('09:05')));
-    expect(resumesStopped(stopped, at('09:45'))).toBe(true);
-    expect(resumesStopped(stopped, at('09:15'))).toBe(false);
-    expect(resumesStopped(stopped, at('09:10'))).toBe(false);
-    expect(resumesStopped(b(null), at('09:45'))).toBe(false);
+    expect(resumesStopped(stopped, at('09:45'), at('09:06'))).toBe(true);
+    expect(resumesStopped(stopped, at('09:15'), at('09:06'))).toBe(false);
+    expect(resumesStopped(stopped, at('09:10'), at('09:06'))).toBe(false);
+    expect(resumesStopped(b(null), at('09:45'), at('09:06'))).toBe(false);
+    // Edited after the fact: over by now too, so only the record changes.
+    expect(resumesStopped(stopped, at('09:45'), at('09:45'))).toBe(false);
+    expect(resumesStopped(stopped, at('09:45'), at('09:44'))).toBe(true);
   });
 });
 

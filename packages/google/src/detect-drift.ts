@@ -97,7 +97,7 @@ export async function detectDrift(
       endsAt: new Date(state.end),
       pinned: true,
       engineKey: null,
-      ...(resumesStopped(block, state.end) ? { stoppedAt: null } : {}),
+      ...(resumesStopped(block, state.end, now) ? { stoppedAt: null } : {}),
     });
     pinned += 1;
   }

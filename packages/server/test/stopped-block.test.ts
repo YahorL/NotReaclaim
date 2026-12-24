@@ -113,6 +113,17 @@ describe.each([['automatic', false], ['manual', true]])('%s tracking: a block st
     }
   });
 
+  it('a later end that is over too only corrects the record: it stays stopped', async () => {
+    const patch = (from: string, to: string) => ({ startsAt: iso(from).toISOString(), endsAt: iso(to).toISOString(), pinned: true });
+    const s = await stoppedEarly();
+    await s.send('PATCH', '/schedule/x', '11:00', patch('09:00', '09:45'));
+    expect(await s.row('x')).toMatchObject({ endsAt: iso('09:45'), stoppedAt: iso('09:05') });
+    await s.send('PATCH', '/schedule/x', '11:00', patch('09:00', '11:00')); // ends exactly now
+    expect(await s.row('x')).toMatchObject({ endsAt: iso('11:00'), stoppedAt: iso('09:05') });
+    await s.send('PATCH', '/schedule/x', '11:00', patch('09:00', '11:30'));
+    expect(await s.row('x')).toMatchObject({ endsAt: iso('11:30'), stoppedAt: null });
+  });
+
   it('its recorded time counts as before', async () => {
     const s = await stoppedEarly();
     const rows = [(await s.row('x'))!];

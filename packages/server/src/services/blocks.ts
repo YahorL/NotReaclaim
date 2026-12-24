@@ -108,8 +108,8 @@ export async function createPinnedBlock(
  * (404 if gone) and the patch — the function form computed from that row and the arrival clock,
  * where it may throw (e.g. BadRequestError) to write nothing — is applied to it. A patch whose
  * new end is at or before now also reads the row: a move or resize the manual-mode sweep would
- * discard is refused (ENDED_SLOT_MESSAGE, refuseSweptSlot), nothing written. A later end puts a
- * stopped block back to work (core resumesStopped).
+ * discard is refused (ENDED_SLOT_MESSAGE, refuseSweptSlot), nothing written. A later end that is still
+ * ahead puts a stopped block back to work (core resumesStopped).
  *
  * Unpin fix: when the patch unpins a hand-placed task block that was never Started and has not
  * begun (isOrphanOnUnpin, clocked at arrival), the row is removed with its Google event instead
@@ -160,7 +160,7 @@ export async function updateBlock(
       removedRow.row = row;
       return { kind: 'removed', id: row.id };
     }
-    const resumes = data.endsAt != null && resumesStopped(row, data.endsAt.getTime());
+    const resumes = data.endsAt != null && resumesStopped(row, data.endsAt.getTime(), now);
     return { kind: 'updated', block: await deps.repos.scheduledBlocks.update(userId, row.id, { ...data, ...(resumes ? { stoppedAt: null } : {}) }) };
   });
 

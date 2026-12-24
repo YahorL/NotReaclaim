@@ -103,11 +103,12 @@ export function isStoppable(
 
 /**
  * Whether giving a block the end `newEndMs` (a drag, a resize, an edit in Google) puts a stopped
- * one back to work, so its `stoppedAt` is cleared: only a LATER end does. Correcting the record of
- * a stopped block (a shorter one, or one moved earlier) leaves it stopped.
+ * one back to work, so its `stoppedAt` is cleared: only a LATER end that is still ahead does. Correcting
+ * the record of a stopped block (a shorter one, one moved earlier, or a longer one that is over
+ * too) leaves it stopped.
  */
-export function resumesStopped(b: { stoppedAt: Date | null; endsAt: Date }, newEndMs: number): boolean {
-  return b.stoppedAt != null && newEndMs > b.endsAt.getTime();
+export function resumesStopped(b: { stoppedAt: Date | null; endsAt: Date }, newEndMs: number, now: number): boolean {
+  return b.stoppedAt != null && newEndMs > b.endsAt.getTime() && newEndMs > now;
 }
 
 /** Stop pauses only when pressed MORE than this before the block's planned end (owner decision 2026-12-07). */
