@@ -80,3 +80,4 @@ A hand-over removes a block begun under 7.5 minutes ago (decision 2026-11-27). *
 1. Completing, backlogging or archiving the task within 7.5 minutes of the block's beginning still deletes it, stopped or not.
 2. Start in the very second in which the stopped block begins, or in which the block before it ends, leaves both whole.
 3. A stopped block the user had dragged further ahead is like any hand-placed block ahead: Start on another does not touch it, and the two can overlap.
+4. Start on a block that has already begun can leave its own start in place: always in automatic tracking, and in manual tracking within its last 7.5 minutes, when the snapped start is not before its end. Time it shares with another block before the press then stays on both. As before this change.
