@@ -57,6 +57,16 @@ describe('PlannerTaskPanel', () => {
     expect(screen.getByRole('button', { name: 'Resume Paused one' })).toBeDisabled();
   });
 
+  it('"Next:" names the next block still to come; with only a begun one left there is no such line', () => {
+    const b = (id: string, taskId: string, from: string, to: string) => ({ id, sourceType: 'task' as const, sourceId: taskId, title: taskId, start: Date.parse(`2026-01-07T${from}:00.000Z`), end: Date.parse(`2026-01-07T${to}:00.000Z`) });
+    renderPanel([task({ id: 'a', title: 'A' }), task({ id: 'z', title: 'Z' })], {
+      blocks: [b('begun-a', 'a', '11:45', '12:15'), b('a1', 'a', '14:00', '15:00'), b('begun-z', 'z', '12:00', '12:15')], unscheduled: [],
+    });
+    const card = (id: string) => within(screen.getAllByTestId('panel-task').find((c) => c.dataset.taskId === id)!);
+    expect(card('a').getByTestId('panel-next')).toHaveTextContent('Next: Today 2:00 PM');
+    expect(card('z').queryByTestId('panel-next')).toBeNull();
+  });
+
   it('a pause that is over is not shown', () => {
     renderPanel([task({ pausedUntil: '2026-01-07T11:59:00.000Z' })], undefined, { onResume: vi.fn() });
     expect(screen.queryByTestId('panel-paused')).toBeNull();

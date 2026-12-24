@@ -110,11 +110,16 @@ describe('nextBlockMsForTask', () => {
     unscheduled: [],
   };
   it('returns the soonest matching task block', () => {
-    expect(nextBlockMsForTask('t1', preview)).toBe(100);
+    expect(nextBlockMsForTask('t1', preview, 99)).toBe(100);
+  });
+  it('skips a block that has begun (running or stopped), from the instant it begins', () => {
+    expect(nextBlockMsForTask('t1', preview, 100)).toBe(300);
+    expect(nextBlockMsForTask('t1', preview, 150)).toBe(300);
+    expect(nextBlockMsForTask('t1', preview, 300)).toBeNull(); // only a begun one is left
   });
   it('returns null when no task block matches or preview is undefined', () => {
-    expect(nextBlockMsForTask('zzz', preview)).toBeNull();
-    expect(nextBlockMsForTask('t1', undefined)).toBeNull();
+    expect(nextBlockMsForTask('zzz', preview, 0)).toBeNull();
+    expect(nextBlockMsForTask('t1', undefined, 0)).toBeNull();
   });
 });
 

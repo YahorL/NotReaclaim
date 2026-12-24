@@ -1241,6 +1241,32 @@ describe('Planner: automatic tracking (U4)', () => {
   });
 });
 
+describe('Planner: the panel\'s "Next:" follows the clock', () => {
+  beforeEach(() => { localStorage.removeItem('nr.plannerPanelHidden'); });
+  it('moves on to the following block when the task\'s block begins, with nothing refetched', async () => {
+    let clock = NOW;
+    const start = NOW + 60_000;
+    const t1: Task = { id: 't1', userId: 'u1', title: 'Write spec', priority: 2, sortOrder: 0, durationMs: 7_200_000, dueBy: null, minChunkMs: 1, maxChunkMs: 1, categoryId: null, status: 'pending', completedAt: null, createdAt: '', updatedAt: '' };
+    const row: ScheduledBlock = { ...blocks[0]!, startsAt: new Date(start).toISOString(), endsAt: new Date(start + 3_600_000).toISOString() };
+    const pb = (id: string, at: number) => ({ id, sourceType: 'task' as const, sourceId: 't1', title: row.title, start: at, end: at + 3_600_000 });
+    const getSchedulePreview = vi.fn(async () => ({ blocks: [pb('p1', start), pb('p2', NOW + 2 * 3_600_000)], unscheduled: [] }));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      renderWithProviders(<Planner now={() => clock} />, { api: makeApi({ listTasks: vi.fn(async () => [t1]), getSchedule: vi.fn(async () => [row]), getSchedulePreview }) });
+      const round = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      for (let i = 0; i < 10; i++) await round(10); // the queries land
+      expect(screen.getByTestId('panel-next')).toHaveTextContent('Next: Today 12:01 PM');
+      const fetches = getSchedulePreview.mock.calls.length;
+      clock = start + 1;
+      await round(60_000);
+      expect(screen.getByTestId('panel-next')).toHaveTextContent('Next: Today 2:00 PM');
+      expect(getSchedulePreview).toHaveBeenCalledTimes(fetches);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('Planner: the drop placeholder keeps its title (W6c)', () => {
   beforeEach(() => { localStorage.removeItem('nr.plannerPanelHidden'); });
   it('even when its task leaves the tasks list while the POST waits', async () => {

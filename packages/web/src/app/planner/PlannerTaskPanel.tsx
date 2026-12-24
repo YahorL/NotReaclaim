@@ -221,7 +221,7 @@ export function PlannerTaskPanel({ tasks, preview, nowMs, zone, onComplete, onEd
 
   const card = (t: Task, showPriority: boolean) => (
     <TaskCard
-      key={t.id} task={t} nowMs={nowMs} zone={zone} nextMs={nextBlockMsForTask(t.id, preview)}
+      key={t.id} task={t} nowMs={nowMs} zone={zone} nextMs={nextBlockMsForTask(t.id, preview, nowMs)}
       atRisk={atRiskIds.has(t.id)} showPriority={showPriority} coarse={coarse}
       onComplete={onComplete} onEdit={onEdit} onDelete={onDelete} onResume={onResume} resuming={resumingId === t.id}
     />

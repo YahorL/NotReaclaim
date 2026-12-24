@@ -48,6 +48,14 @@ describe('Priorities board', () => {
     expect(within(screen.getByTestId('column-low')).getByText('Low thing')).toBeInTheDocument();
   });
 
+  it('"Next:" names the next block still to come; with only a begun one left the row shows the due date alone', async () => {
+    const b = (id: string, taskId: string, from: string, to: string) => ({ id, sourceType: 'task' as const, sourceId: taskId, title: taskId, start: Date.parse(`2026-01-07T${from}:00.000Z`), end: Date.parse(`2026-01-07T${to}:00.000Z`) });
+    const getSchedulePreview = vi.fn(async () => ({ blocks: [b('x', 'c1', '11:45', '12:15'), b('c', 'c1', '14:00', '15:00'), b('y', 'l1', '11:45', '12:15')], unscheduled: [] }));
+    renderWithProviders(<Priorities now={() => NOW} />, { api: makeApi({ getSchedulePreview }) });
+    await waitFor(() => expect(screen.getByText('Due 6/1 · Next: Today 2:00 PM')).toBeInTheDocument());
+    expect(within(screen.getByTestId('column-low')).getByText('Due 6/1')).toBeInTheDocument();
+  });
+
   it('completes a task via the check button', async () => {
     const updateTask = vi.fn(async () => task());
     renderWithProviders(<Priorities now={() => NOW} />, { api: makeApi({ updateTask }) });

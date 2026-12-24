@@ -109,10 +109,14 @@ export function insertionSortOrder(sorted: Array<{ sortOrder: number }>, index: 
   return (sorted[i - 1]!.sortOrder + sorted[i]!.sortOrder) / 2;
 }
 
-export function nextBlockMsForTask(taskId: string, preview: SchedulePreview | undefined): number | null {
+/**
+ * When the task's next block that has not begun by `nowMs` starts, or null when none is planned. The
+ * preview also holds begun blocks until they end (running, stopped or placed by hand): they are not "next".
+ */
+export function nextBlockMsForTask(taskId: string, preview: SchedulePreview | undefined, nowMs: number): number | null {
   if (!preview) return null;
   const starts = preview.blocks
-    .filter((b) => b.sourceType === 'task' && b.sourceId === taskId)
+    .filter((b) => b.sourceType === 'task' && b.sourceId === taskId && b.start > nowMs)
     .map((b) => b.start);
   return starts.length ? Math.min(...starts) : null;
 }

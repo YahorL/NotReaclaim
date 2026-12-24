@@ -77,7 +77,7 @@ export function Priorities({ now = () => Date.now() }: { now?: () => number }) {
     return [...bucketCols, ...extraCols];
   }, [tasksQ.data, query, hideCompleted, colsVisible]);
 
-  const nextMsFor = (taskId: string) => nextBlockMsForTask(taskId, previewQ.data);
+  const nextMsFor = (taskId: string) => nextBlockMsForTask(taskId, previewQ.data, nowMs);
   const onComplete = (t: Task) => updateM.mutate({ id: t.id, patch: { status: t.status === 'completed' ? 'pending' : 'completed' } });
   const onDelete = (t: Task) => deleteM.mutate(t.id, { onSuccess: () => { if (editingId === t.id) setEditingId(null); } });
 
