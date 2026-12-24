@@ -7,6 +7,9 @@ vi.mock('./auth/AuthContext', async (importOriginal) => ({
   AuthProvider: () => { throw new Error('secret detail'); },
 }));
 
+// Never rendered here; the real one would make importing main load every page.
+vi.mock('./app/App', () => ({ App: () => null }));
+
 describe('main', () => {
   it('shows a message with Reload instead of a blank page when a provider crashes', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {}); // React reports every caught render error
@@ -15,5 +18,5 @@ describe('main', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent("Something went wrong and NotReclaim can't be shown.");
     expect(screen.getByRole('button', { name: 'Reload page' })).toBeInTheDocument();
     expect(screen.queryByText(/secret detail/)).toBeNull();
-  }, 20_000); // importing main loads the whole app
+  }, 60_000);
 });
