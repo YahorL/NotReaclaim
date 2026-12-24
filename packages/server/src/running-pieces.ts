@@ -50,10 +50,27 @@ const isShort = (b: ScheduledBlock, now: number) => now - beganAt(b) < SHORT_PIE
  * than SHORT_PIECE_MS ago and either an auto piece never Started, or Started — whatever its
  * origin (owner decision 2026-11-27, "Remove X's block": the user moved on within moments, so the
  * block goes and its task returns to automatic planning; those few minutes are not counted). A
- * hand-placed (pinned) block that was never Started is never deleted.
+ * hand-placed (pinned) block that was never Started is never deleted, nor is one the user stopped
+ * (owner decision 2026-12-23: its record stays, however short). `stoppedAt` as read before this
+ * hand-over tells: an earlier hand-over marks only blocks it did not find short, and those never
+ * become short later.
  */
 export const deletedOnStart = (b: ScheduledBlock, now: number) =>
-  isShort(b, now) && (b.startedAt != null || !b.pinned);
+  b.stoppedAt == null && isShort(b, now) && (b.startedAt != null || !b.pinned);
+
+/**
+ * Where a running block's record begins once another block is Started: its start — except for one
+ * Started, then stopped within SHORT_PIECE_MS, whose start was snapped AHEAD of the press (Started 09:08,
+ * so 09:15–09:30; stopped 09:10). The new block begins there too, which would leave this one no
+ * room: it is recorded from the minute it was Started, but not over time that a block which has
+ * ended since already counts (`recentEnds`).
+ */
+export function recordStartMs(b: ScheduledBlock, recentEnds: number[]): number {
+  const start = b.startsAt.getTime();
+  const began = beganAt(b);
+  if (b.stoppedAt == null || began >= start || !isShort(b, b.stoppedAt.getTime())) return start;
+  return Math.min(start, Math.max(Math.floor(began / 60_000) * 60_000, ...recentEnds));
+}
 
 /**
  * Under the user lock: end every running task piece `isTarget` picks, as of `now` (the arrival
@@ -87,7 +104,9 @@ export async function endRunningPiecesUnderLock(
  * the user's explicit timer, running up to the hand-over. With `startedBlock.exact` (Start at the exact
  * minute, see exactStartMs) every piece begun before the started block's start ends exactly
  * there, even where Stop's arithmetic would end it earlier (round15(now) rounded down), so no
- * minute between the two is left uncounted. Returns how many pieces changed, or 'needs-token'
+ * minute between the two is left uncounted. A block the user had stopped is ended there like a Started one,
+ * never deleted; when its record moves back to the minute it was Started (recordStartMs), a block it
+ * had taken over from ends at that minute. Returns how many pieces changed, or 'needs-token'
  * when a piece to delete has a Google event and the caller passed no token: it then lets go of
  * the lock, looks one up (token lookups never run under the lock) and comes back once. Nothing is
  * written before that answer. Callers start without a token: a piece to delete that is mirrored
@@ -100,7 +119,7 @@ export async function endRunningPieces(
   now: number,
   targets: ScheduledBlock[],
   token: PrefetchedToken | null,
-  startedBlock?: { start: number; exact: boolean },
+  startedBlock?: { start: number; exact: boolean; recentEnds: number[] },
   // Collects every row deleted here, so the caller can look for a lost insert's event after the
   // lock (unadopted-events.ts).
   removed?: ScheduledBlock[],
@@ -111,11 +130,11 @@ export async function endRunningPieces(
     // Start never deletes a hand-placed (pinned) block that was never Started: the user put it
     // there. A Started block begun under SHORT_PIECE_MS ago is deleted (deletedOnStart); a longer
     // one (pinned or unpinned since through PATCH) is ended like a hand-placed block.
-    const handPlaced = startedBlock != null && (b.pinned || b.startedAt != null);
+    const handPlaced = startedBlock != null && (b.pinned || b.startedAt != null || b.stoppedAt != null);
     if (startedBlock ? deletedOnStart(b, now) : isShort(b, now)) return 'delete';
-    const start = b.startsAt.getTime();
-    const end = stopBlockEndMs(start, b.endsAt.getTime(), now);
+    const end = stopBlockEndMs(b.startsAt.getTime(), b.endsAt.getTime(), now);
     if (!startedBlock) return end;
+    const start = recordStartMs(b, startedBlock.recentEnds);
     // Start: the block being started now counts from its (new) start, so the ended piece stops
     // there. Stop's 15-minute floor and a start off the quarter grid would otherwise make the
     // two overlap (10:10 running, Start at 10:19: ended at 10:25, Started from 10:15).
@@ -131,12 +150,20 @@ export async function endRunningPieces(
     if (handPlaced && startedBlock.start <= start) return 'keep';
     return end;
   };
-  const plan = targets.map((b) => ({ b, end: fate(b) })).filter(({ end }) => end !== 'keep');
+  const plan = targets.map((b) => ({ b, end: fate(b), startsAt: undefined as Date | undefined })).filter(({ end }) => end !== 'keep');
+  if (startedBlock) {
+    for (const p of plan) {
+      const start = recordStartMs(p.b, startedBlock.recentEnds);
+      if (typeof p.end !== 'number' || p.end >= p.b.endsAt.getTime() || start === p.b.startsAt.getTime()) continue;
+      p.startsAt = new Date(start);
+      for (const o of plan) if (o !== p && typeof o.end === 'number' && o.b.startsAt.getTime() < start && o.end > start) o.end = start;
+    }
+  }
   if (!token && plan.some(({ b, end }) => end === 'delete' && isMirrored(b))) return 'needs-token';
-  for (const { b, end } of plan) {
+  for (const { b, end, startsAt } of plan) {
     if (typeof end === 'number') {
       try {
-        await deps.repos.scheduledBlocks.update(userId, b.id, { endsAt: new Date(end), pinned: true, stoppedAt: b.stoppedAt ?? new Date(now) });
+        await deps.repos.scheduledBlocks.update(userId, b.id, { ...(startsAt ? { startsAt } : {}), endsAt: new Date(end), pinned: true, stoppedAt: b.stoppedAt ?? new Date(now) });
       } catch (err) {
         // Gone since it was read (drift runs outside the user lock, or a cascade): nothing left to
         // end — the same as the delete below. Any other error still propagates.

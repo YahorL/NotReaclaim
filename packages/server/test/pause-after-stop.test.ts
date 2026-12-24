@@ -347,8 +347,8 @@ describe('the pause ends early', () => {
   });
 });
 
-describe('the hand-over that deletes the stopped block keeps the pause', () => {
-  it('X Started 09:08 (→ 09:15), stopped 09:10 (→ 09:15–09:30), Start Y at 09:11 → X\'s block removed, X still waits until 10:00', async () => {
+describe('the hand-over that cuts the stopped block keeps the pause', () => {
+  it('X Started 09:08 (→ 09:15), stopped 09:10 (→ 09:15–09:30), Start Y at 09:11 → X\'s block kept as 09:08–09:15, X still waits until 10:00', async () => {
     const s = await session({
       blocks: [block('x', 'tX', '11:00', '12:00'), block('y', 'tY', '13:00', '14:00')],
       tasks: [task('tX'), task('tY')],
@@ -356,7 +356,7 @@ describe('the hand-over that deletes the stopped block keeps the pause', () => {
     await s.send('POST', '/schedule/x/start', '09:08');
     expect((await s.send('POST', '/schedule/x/stop', '09:10')).json()).toMatchObject({ endsAt: '2026-01-05T09:30:00.000Z' });
     expect((await s.send('POST', '/schedule/y/start', '09:11')).statusCode).toBe(200);
-    expect(await s.ctx.scheduledBlocks.findById('u1', 'x')).toBeNull();
+    expect(await s.ctx.scheduledBlocks.findById('u1', 'x')).toMatchObject({ startsAt: iso('09:08'), endsAt: iso('09:15') });
     expect(await s.pausedUntil('tX')).toEqual(iso('10:00')); // ceil5(max(09:10, 09:30)) + 30
   });
 });

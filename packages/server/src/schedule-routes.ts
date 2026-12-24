@@ -6,7 +6,7 @@ import { isMirrored, prefetchAccessToken, type PrefetchedToken } from './google-
 import { removeBlockAndEvent } from './block-removal.js';
 import { removeUnadoptedEventsDetached } from './unadopted-events.js';
 import { discardUnstartedPastBlocks } from './manual-sweep.js';
-import { deletedOnStart, endRunningPieces, runningTargets, SHORT_PIECE_MS } from './running-pieces.js';
+import { deletedOnStart, endRunningPieces, recordStartMs, runningTargets, SHORT_PIECE_MS } from './running-pieces.js';
 import { resolveRange } from './range.js';
 import { rangeQuerySchema, idParamSchema, updateScheduledBlockSchema, createScheduledBlockSchema } from './schemas.js';
 import { dataChanged } from './events.js';
@@ -126,8 +126,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
    * block begins at the latest (running-pieces.ts); an auto piece begun less than 7.5 minutes
    * ago is deleted, and so is a Started block begun under 7.5 minutes ago (owner decision "Remove
    * X's block": its task returns to automatic planning); a hand-placed block never Started never
-   * is. A kept hand-placed or Started block that begins at or after the snapped start would be
-   * left whole beside it, so then the Started block begins at the exact minute instead
+   * is, nor one the user had stopped (its record stays, 2026-12-23). A kept hand-placed or Started
+   * block that begins at or after the snapped start would be left whole beside it, so then the Started block begins at the exact minute instead
    * (exactStartMs) and every running block begun before that ends exactly there; one begun within
    * the current second is still left whole. Manual tracking: only the block itself is written. In
    * both modes the block is never moved back over a block that has just ended and counts (see
@@ -155,10 +155,11 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       // Before, it ran the hand-over from that block's past start and cut blocks still running.
       if (row.endsAt.getTime() <= now) throw new BadRequestError(ENDED_START_MESSAGE);
       const automatic = (await deps.repos.settings.getByUserId(userId))?.requireStartToTrack === false;
-      // Ends of the other task blocks that ended in the last 7.5 minutes and count as spent (every
-      // one in automatic tracking, the Started ones in manual): Start never moves this block back
-      // over them (startBlockPatch), so no minute is counted twice.
-      const recentEnds = (await deps.repos.scheduledBlocks.listByUserInRange(userId, new Date(now - SHORT_PIECE_MS), new Date(now + 1)))
+      // Ends of the other task blocks that ended lately and count as spent (every one in automatic
+      // tracking, the Started ones in manual): Start never moves this block back over them
+      // (startBlockPatch: at most 7.5 minutes), nor a stopped block's record (recordStartMs: at most
+      // 22.5, a snapped start plus Stop's 15-minute floor), so no minute is counted twice.
+      const recentEnds = (await deps.repos.scheduledBlocks.listByUserInRange(userId, new Date(now - 3 * SHORT_PIECE_MS), new Date(now + 1)))
         .filter((b) => b.id !== row.id && b.taskId != null && b.endsAt.getTime() <= now && (automatic || b.startedAt != null))
         .map((b) => b.endsAt.getTime());
       // Automatic tracking (decision 2026-11-30): a block that has already begun keeps its start
@@ -174,7 +175,15 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
         // (no 15-minute Stop-floor overlap); begun under 7.5 minutes ago it is removed, as in
         // automatic tracking. Un-started blocks never counted and are left to the replan.
         const targets = await runningTargets(deps, userId, now, (b) => others(b) && b.startedAt != null);
-        const started = { start: (patch.startsAt ?? row.startsAt).getTime(), exact: false };
+        // A stopped block's record is kept (2026-12-23): when it begins at or after the snapped start, this
+        // block begins at the exact minute instead and that one ends there, as in automatic tracking.
+        const snappedStart = patch.startsAt?.getTime();
+        const from = snappedStart == null ? null : exactStartMs(now, targets
+          .filter((b) => b.stoppedAt != null).map((b) => recordStartMs(b, recentEnds)).filter((s) => s >= snappedStart));
+        const exactPatch = from == null ? null : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, from);
+        const exact = exactPatch?.startsAt != null;
+        if (exact) patch = exactPatch!;
+        const started = { start: (patch.startsAt ?? row.startsAt).getTime(), exact, recentEnds };
         const ended = await endRunningPieces(app, deps, userId, now, targets, token, started, removedPieces);
         if (ended === 'needs-token') return 'needs-token' as const;
       }
@@ -189,8 +198,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
         // minutes) — that overlap is left as before. A block this Start deletes needs no room.
         const snappedStart = patch.startsAt?.getTime();
         const from = snappedStart == null ? null : exactStartMs(now, targets
-          .filter((b) => (b.pinned || b.startedAt != null) && !deletedOnStart(b, now) && b.startsAt.getTime() >= snappedStart)
-          .map((b) => b.startsAt.getTime()));
+          .filter((b) => (b.pinned || b.startedAt != null) && !deletedOnStart(b, now))
+          .map((b) => recordStartMs(b, recentEnds)).filter((s) => s >= snappedStart));
         const exactPatch = from == null ? null : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, from);
         // No startsAt: the block has already ended at that start; Start keeps round15 as before.
         const exact = exactPatch?.startsAt != null;
@@ -202,11 +211,11 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
         // and now stays counted on both: the user ran two blocks at once (their own overlap).
         const keptBegun = patch.startsAt == null && row.startsAt.getTime() <= now && row.endsAt.getTime() > now;
         const handOver = keptBegun
-          ? exactStartMs(now, targets.filter((b) => !deletedOnStart(b, now)).map((b) => b.startsAt.getTime())) ?? Math.floor(now / 60_000) * 60_000
+          ? exactStartMs(now, targets.filter((b) => !deletedOnStart(b, now)).map((b) => recordStartMs(b, recentEnds))) ?? Math.floor(now / 60_000) * 60_000
           : null;
         const started = handOver != null
-          ? { start: handOver, exact: true }
-          : { start: (patch.startsAt ?? row.startsAt).getTime(), exact };
+          ? { start: handOver, exact: true, recentEnds }
+          : { start: (patch.startsAt ?? row.startsAt).getTime(), exact, recentEnds };
         const ended = await endRunningPieces(app, deps, userId, now, targets, token, started, removedPieces);
         if (ended === 'needs-token') return 'needs-token' as const;
       }

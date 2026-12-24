@@ -151,7 +151,91 @@ describe.each([['automatic', false], ['manual', true]])('%s tracking: a block st
   });
 });
 
+/**
+ * Owner decision 2026-12-23: "Start next" keeps the record of a block the user STOPPED, however short; one
+ * ended by the hand-over alone is still removed when begun under 7.5 minutes ago. The kept block ends
+ * where the new one begins, so no minute counts twice.
+ */
+describe.each([['automatic', false], ['manual', true]])('%s tracking: Start on another task within minutes of an early Stop', (_mode, manual) => {
+  const at = (s: Awaited<ReturnType<typeof session>>, id: string) => s.row(id).then((b) => b && [b.startsAt, b.endsAt].map((d) => d.toISOString().slice(11, 16)).join('-'));
+  const y = () => block('y', 'Y', '11:00', '12:00');
+  const spent = async (s: Awaited<ReturnType<typeof session>>, taskId: string, rows: string[], when: string) =>
+    computeSpentMs(taskId, (await Promise.all(rows.map((id) => s.row(id)))).filter((b) => b != null), manual, iso(when).getTime()) / 60_000;
+
+  it('the stopped block stays and ends at the exact minute the new one begins; both count, nothing twice', async () => {
+    const s = await session(manual, [started('x', 'X', '09:00', '10:00', { googleEventId: 'g-x', googleCalendarId: 'cal' }), y()]);
+    await s.send('POST', '/schedule/x/stop', '09:05');
+    expect((await s.send('POST', '/schedule/y/start', '09:06')).statusCode).toBe(200);
+    expect([await at(s, 'x'), await at(s, 'y')]).toEqual(['09:00-09:06', '09:06-10:06']);
+    expect(await s.row('x')).toMatchObject({ pinned: true, startedAt: iso('09:00'), stoppedAt: iso('09:05'), googleEventId: 'g-x' });
+    expect([await spent(s, 'X', ['x', 'y'], '10:06'), await spent(s, 'Y', ['x', 'y'], '10:06')]).toEqual([6, 60]);
+  });
+
+  it('without a Stop the same short block is removed, as before', async () => {
+    const s = await session(manual, [started('x', 'X', '09:00', '10:00'), y()]);
+    await s.send('POST', '/schedule/y/start', '09:06');
+    expect([await at(s, 'x'), await at(s, 'y')]).toEqual([null, '09:00-10:00']);
+  });
+
+  it('a stopped block whose snapped start is still ahead is recorded from the minute it was Started', async () => {
+    const s = await session(manual, [block('x', 'X', '10:00', '11:00'), y()]);
+    await s.send('POST', '/schedule/x/start', '09:08');
+    await s.send('POST', '/schedule/x/stop', '09:10');
+    expect(await at(s, 'x')).toBe('09:15-09:30');
+    await s.send('POST', '/schedule/y/start', '09:12');
+    expect([await at(s, 'x'), await at(s, 'y')]).toEqual(['09:08-09:15', '09:15-10:15']);
+  });
+
+  it('… and the block it took over from ends there', async () => {
+    const s = await session(manual, [started('w', 'W', '08:00', '10:00'), block('x', 'X', '10:00', '11:00'), y()], [task('W'), task('X'), task('Y')]);
+    await s.send('POST', '/schedule/x/start', '09:08'); // W → 09:15, X → 09:15
+    await s.send('POST', '/schedule/x/stop', '09:10');
+    await s.send('POST', '/schedule/y/start', '09:12');
+    expect([await at(s, 'w'), await at(s, 'x'), await at(s, 'y')]).toEqual(['08:00-09:08', '09:08-09:15', '09:15-10:15']);
+  });
+
+  it('… but never over time another block already counts', async () => {
+    const s = await session(manual, [started('w', 'W', '08:00', '10:00'), block('x', 'X', '10:00', '11:00'), y()], [task('W'), task('X'), task('Y')]);
+    await s.send('POST', '/schedule/x/start', '09:08');
+    await s.send('POST', '/schedule/x/stop', '09:10');
+    await s.send('POST', '/schedule/y/start', '09:18'); // W has ended at 09:15
+    expect([await at(s, 'w'), await at(s, 'x'), await at(s, 'y')]).toEqual(['08:00-09:15', '09:15-09:18', '09:18-10:18']);
+  });
+
+  it('the kept record survives one more Start; the block between, never stopped, is removed', async () => {
+    const s = await session(manual, [started('x', 'X', '09:00', '10:00'), y(), block('z', 'Z', '13:00', '14:00')], [task('X'), task('Y'), task('Z')]);
+    await s.send('POST', '/schedule/x/stop', '09:02');
+    await s.send('POST', '/schedule/y/start', '09:03');
+    await s.send('POST', '/schedule/z/start', '09:05');
+    expect([await at(s, 'x'), await at(s, 'y'), await at(s, 'z')]).toEqual(['09:00-09:03', null, '09:03-10:03']);
+  });
+
+  it('Start on the next piece of the same task keeps it too', async () => {
+    const s = await session(manual, [started('x', 'X', '09:00', '10:00'), block('x2', 'X', '11:00', '12:00')]);
+    await s.send('POST', '/schedule/x/stop', '09:05');
+    await s.send('POST', '/schedule/x2/start', '09:06');
+    expect([await at(s, 'x'), await at(s, 'x2')]).toEqual(['09:00-09:06', '09:06-10:06']);
+    expect((await s.tasks.findById('u1', 'X'))?.pausedUntil).toBeNull();
+  });
+});
+
 describe('automatic tracking', () => {
+  it('Start on a block already begun keeps a stopped one, ended at that minute', async () => {
+    const s = await session(false, [started('x', 'X', '09:00', '10:00'), block('y', 'Y', '08:30', '09:30', { pinned: true })]);
+    await s.send('POST', '/schedule/x/stop', '09:05');
+    await s.send('POST', '/schedule/y/start', '09:06');
+    expect(await s.row('x')).toMatchObject({ startsAt: iso('09:00'), endsAt: iso('09:06'), stoppedAt: iso('09:05') });
+    expect(await s.row('y')).toMatchObject({ startsAt: iso('08:30'), endsAt: iso('09:30') });
+  });
+
+  it('a stopped piece never Started is kept as well', async () => {
+    const s = await session(false, [block('x', 'X', '09:00', '10:00'), block('y', 'Y', '11:00', '12:00')]);
+    await s.send('POST', '/schedule/x/stop', '09:04');
+    await s.send('POST', '/schedule/y/start', '09:05');
+    expect(await s.row('x')).toMatchObject({ startsAt: iso('09:00'), endsAt: iso('09:05'), stoppedAt: iso('09:04') });
+    expect(await s.row('y')).toMatchObject({ startsAt: iso('09:05') });
+  });
+
   it('Start again on a stopped block ends another running block, like any Start', async () => {
     const s = await session(false, [
       started('x', 'X', '09:00', '09:15', { stoppedAt: iso('09:05') }),

@@ -906,13 +906,13 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
       expect(await s.tracked(['tX', 'tY'], '12:00')).toBe(60); // was 120 (60 minutes twice); X's 2 minutes are not counted
     });
 
-    it('the Stop variant: X Started 09:08 (→ 09:15), stopped 09:10 (→ 09:15–09:30), Start Y at 09:11 → X removed', async () => {
+    it('the Stop variant: X Started 09:08 (→ 09:15), stopped 09:10 (→ 09:15–09:30), Start Y at 09:11 → X kept as 09:08–09:15 (2026-12-23)', async () => {
       const s = await session([planned('x', 'tX', '11:00', '12:00'), planned('y', 'tY', '13:00', '14:00')]);
       await s.press('start', 'x', '09:08');
       expect(await s.press('stop', 'x', '09:10')).toMatchObject({ startsAt: '2026-01-05T09:15:00.000Z', endsAt: '2026-01-05T09:30:00.000Z' });
       expect(await s.press('start', 'y', '09:11')).toMatchObject({ startsAt: '2026-01-05T09:15:00.000Z' });
-      expect(await s.row('x')).toBeNull();
-      expect(await s.tracked(['tX', 'tY'], '12:00')).toBe(60); // was 75 (09:15–09:30 twice)
+      expect(await s.row('x')).toMatchObject({ startsAt: iso('09:08'), endsAt: iso('09:15') });
+      expect(await s.tracked(['tX', 'tY'], '12:00')).toBe(67); // 09:08 → 10:15, nothing twice
     });
 
     it('the reached-start sliver: X Started 09:44 (→ 09:45), Start Y at 09:47 → X removed, and it neither forces the exact minute nor clamps Y', async () => {
@@ -943,14 +943,13 @@ describe('POST /schedule/:id/start ends the other running automatic pieces (you 
       expect(await handPlaced.row('x')).toBeNull();
     });
 
-    it('Stop on a Started block (15-minute floor ahead) then Start another 3 minutes after Start: the stopped block is removed', async () => {
+    it('Stop on a Started block (15-minute floor ahead) then Start another 3 minutes after Start: the stopped block is kept, ended at that minute (2026-12-23)', async () => {
       const s = await session([planned('x', 'tX', '10:00', '11:00'), planned('y', 'tY', '12:00', '13:00')]);
       await s.press('start', 'x', '10:00');
       expect(await s.press('stop', 'x', '10:02')).toMatchObject({ endsAt: '2026-01-05T10:15:00.000Z' });
-      // Was: Y from 10:03 (exact minute), X 10:00–10:03 kept (63 tracked). X began 3 minutes ago: removed, Y keeps round15.
-      expect(await s.press('start', 'y', '10:03')).toMatchObject({ startsAt: '2026-01-05T10:00:00.000Z', endsAt: '2026-01-05T11:00:00.000Z' });
-      expect(await s.row('x')).toBeNull();
-      expect(await s.tracked(['tX', 'tY'], '12:00')).toBe(60);
+      expect(await s.press('start', 'y', '10:03')).toMatchObject({ startsAt: '2026-01-05T10:03:00.000Z', endsAt: '2026-01-05T11:03:00.000Z' });
+      expect(await s.row('x')).toMatchObject({ startsAt: iso('10:00'), endsAt: iso('10:03') });
+      expect(await s.tracked(['tX', 'tY'], '12:00')).toBe(63);
     });
 
     it('Stop on a Started block begun 8 minutes ago (floor end ahead), then Start another: its end is pulled back to the exact minute', async () => {
