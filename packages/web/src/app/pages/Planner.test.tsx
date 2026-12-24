@@ -1423,7 +1423,10 @@ describe('Planner when the API fails', () => {
       const title = within(screen.getByTestId('task-drawer')).getByDisplayValue('Spec task');
       title.focus();
       fireEvent.change(title, { target: { value: 'Typed, not saved' } });
+      expect(screen.getByTestId('hours-scroll')).not.toHaveClass('pb-[72px]');
       await fail();
+      // Room to scroll the last hour out from under the floating note.
+      expect(screen.getByTestId('hours-scroll')).toHaveClass('pb-[72px]');
       expect(screen.queryByRole('alert')).toBeNull();
       expect(screen.getByTestId('block-layer')).toBe(grid);
       expect(within(grid).getByText('Write spec')).toBeInTheDocument();

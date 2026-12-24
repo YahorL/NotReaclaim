@@ -698,6 +698,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
           // Compact: the toggle reflects the sheet, so `panelHidden` (its aria-expanded source)
           // must track the sheet rather than the persisted desktop hide flag.
           panelHidden={compact ? !taskSheetOpen : panelHidden}
+          noteOverlay={isError}
           onTogglePanel={() => (compact ? setTaskSheetOpen((o) => !o) : setPanelHidden((h) => !h))}
           panelToggleRef={panelToggleRef}
         />

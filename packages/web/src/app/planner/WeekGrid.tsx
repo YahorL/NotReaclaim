@@ -186,6 +186,8 @@ export interface WeekGridProps {
   compact?: boolean;
   /** Coarse pointer: long-press-armed drag, bigger resize target, no tile × (the detail card deletes). */
   coarse?: boolean;
+  /** The Planner's note floats over the grid's bottom edge: leave room to scroll the last hour clear of it. */
+  noteOverlay?: boolean;
   /** The selected block (`b:<id>` / `e:<id>`), outlined. */
   selectedKey?: string | null;
   /** A click / tap / Enter on a block selects it (the Planner shows its detail card; a sheet below md).
@@ -288,7 +290,7 @@ function toItems(blocks: ScheduledBlock[], events: CalendarEvent[], zone: string
 }
 
 export function WeekGrid(props: WeekGridProps) {
-  const { days, nowMs, weekLabel, blocks, events, onPrev, onToday, onNext, onCommit, onCommitEvent, onDeleteBlock, onDeleteEvent, taskDrop = null, accents = {}, zone = 'UTC', dayStartMinute = 0, panelHidden, onTogglePanel, panelToggleRef, compact = false, coarse = false, selectedKey = null, onSelect, filters = ALL_SHOWN, onToggleFilter, landing, entranceKey = null, pendingKeys, runningKeys, dropPlaceholders = NO_PLACEHOLDERS } = props;
+  const { days, nowMs, weekLabel, blocks, events, onPrev, onToday, onNext, onCommit, onCommitEvent, onDeleteBlock, onDeleteEvent, taskDrop = null, accents = {}, zone = 'UTC', dayStartMinute = 0, panelHidden, onTogglePanel, panelToggleRef, compact = false, coarse = false, noteOverlay = false, selectedKey = null, onSelect, filters = ALL_SHOWN, onToggleFilter, landing, entranceKey = null, pendingKeys, runningKeys, dropPlaceholders = NO_PLACEHOLDERS } = props;
   const gridCols = `${timeGutterPx(compact)}px repeat(${days.length}, minmax(0, 1fr))`;
   const dataItems = toItems(blocks, events, zone);
   const [pending, setPending] = useState<Record<string, Pending>>({});
@@ -500,7 +502,7 @@ export function WeekGrid(props: WeekGridProps) {
               the grid collapsing. `overscroll-contain` keeps a rubber-band flick at the top or
               bottom of the hours from scrolling the page behind it — a phone concern, so `md+`
               restores native scroll chaining. */}
-          <div ref={scrollRef} data-testid="hours-scroll" className="min-h-[240px] flex-1 overflow-y-auto overscroll-contain md:overscroll-auto">
+          <div ref={scrollRef} data-testid="hours-scroll" className={`min-h-[240px] flex-1 overflow-y-auto overscroll-contain md:overscroll-auto ${noteOverlay ? 'pb-[72px]' : ''}`}>
           <div className="grid" style={{ gridTemplateColumns: `${timeGutterPx(compact)}px minmax(0, 1fr)` }}>
             <div data-testid="hour-gutter">
               {HOURS.map((h) => (
