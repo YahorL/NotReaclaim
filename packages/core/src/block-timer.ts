@@ -18,7 +18,7 @@ export interface StartBlockPatch {
  * - pressed once it has begun (startsAt <= now, so also exactly at its start): pull the start to
  *   round15(now), keeping the end (it shrinks, or grows by up to 7.5 minutes when round15 lands
  *   before a start off the quarter grid) — unless round15(now) is not before the end.
- * Moving a start EARLIER never goes back over time that already counted: `recentEnds` are the ends
+ * A new start never lands on time that already counted: `recentEnds` are the ends
  * of the user's other task blocks that count as spent (the caller decides which), and a new start
  * before the latest of them that lies in (new start, now] is raised to it — never past the block's
  * own start (a block that already overlapped one keeps its start). Since that latest end is at
@@ -38,9 +38,10 @@ export function startBlockPatch(
   // counting since its start, so Start only stamps and pins it — its start and minutes are kept.
   if (keepBegun && startsAtMs <= now) return patch;
   let start = now < startsAtMs ? Math.min(snapped, startsAtMs) : snapped;
-  if (start < startsAtMs) {
-    const counted = recentEnds.filter((end) => end > start && end <= now);
-    if (counted.length > 0) start = Math.min(Math.max(...counted), startsAtMs);
+  const counted = recentEnds.filter((end) => end > start && end <= now);
+  if (counted.length > 0) {
+    if (start < startsAtMs) start = Math.min(Math.max(...counted), startsAtMs);
+    else if (startsAtMs <= now) start = Math.max(...counted);
   }
   if (now < startsAtMs) {
     if (start < startsAtMs) {

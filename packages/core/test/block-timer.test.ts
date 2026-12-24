@@ -113,6 +113,13 @@ describe('startBlockPatch never moves a block back over time that already counte
   it('a begun block whose start moves LATER (it shrinks) is not affected', () => {
     expect(startBlockPatch(at('09:00'), at('11:00'), at('10:08'), [at('10:05')]).startsAt).toEqual(new Date(at('10:15')));
   });
+
+  it('… unless the snapped start would land on time that already counted: then it is that later end', () => {
+    // Un-started 11:15–11:55, Start at 11:34 (round15 = 11:30), another block ended 11:32.
+    expect(startBlockPatch(at('11:15'), at('11:55'), at('11:34'), [at('11:32'), at('11:31')])).toStrictEqual({
+      pinned: true, startedAt: new Date(at('11:34')), startsAt: new Date(at('11:32')),
+    });
+  });
 });
 
 describe('startBlockPatch from an exact start (the 5th argument replaces round15(now))', () => {
