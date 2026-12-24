@@ -9,7 +9,9 @@ import type { ScheduledBlock, Settings, Task } from '@notreclaim/db';
 import { computeSpentMs } from '@notreclaim/core';
 import { NOT_RUNNING_STOP_MESSAGE, RUNNING_DELETE_MESSAGE } from '../src/schedule-routes.js';
 import { toBlockView } from '../src/mcp/views.js';
-import { buildTestApp, tokenFor } from './fakes.js';
+import { completeTaskTool, updateTaskTool } from '../src/mcp/tools/tasks.js';
+import { moveTaskOnBoardTool } from '../src/mcp/tools/board.js';
+import { buildTestApp, toolContext, tokenFor } from './fakes.js';
 
 const iso = (hm: string) => new Date(`2026-01-05T${hm}:00.000Z`); // Monday, UTC
 const task = (id: string, over: Partial<Task> = {}): Task => ({
@@ -303,6 +305,81 @@ describe('automatic tracking', () => {
     expect((await s.send('DELETE', '/schedule/x', '09:06')).statusCode).toBe(204);
     await vi.waitFor(() => expect(s.reconcileCalls).toHaveLength(2));
   });
+});
+
+/**
+ * Owner decision 2026-12-24: completing, backlogging or archiving the task keeps the record of a block the
+ * user STOPPED too, however short; one ended by that change alone is still removed when begun under 7.5
+ * minutes ago. The kept block keeps the end Stop gave it, like a longer one.
+ */
+describe.each([['automatic', false], ['manual', true]])('%s tracking: the task leaves the plan within minutes of an early Stop', (_mode, manual) => {
+  const mirrored = { googleEventId: 'g-x', googleCalendarId: 'cal' };
+
+  describe.each(['completed', 'backlog', 'archived'] as const)('%s', (status) => {
+    it('the stopped block stays as Stop left it, with its event', async () => {
+      const s = await session(manual, [started('x', 'X', '09:00', '10:00', mirrored)]);
+      await s.send('POST', '/schedule/x/stop', '09:05');
+      expect((await s.send('PATCH', '/tasks/X', '09:06', { status })).statusCode).toBe(200);
+      expect(await s.row('x')).toMatchObject({ ...mirrored, startsAt: iso('09:00'), endsAt: iso('09:15'), pinned: true, startedAt: iso('09:00'), stoppedAt: iso('09:05') });
+      expect(computeSpentMs('X', [(await s.row('x'))!], manual, iso('09:15').getTime())).toBe(15 * 60_000);
+    });
+
+    it('… also when its snapped start is still ahead', async () => {
+      const s = await session(manual, [block('x', 'X', '10:00', '11:00')]);
+      await s.send('POST', '/schedule/x/start', '09:08');
+      await s.send('POST', '/schedule/x/stop', '09:10');
+      await s.send('PATCH', '/tasks/X', '09:11', { status });
+      expect(await s.row('x')).toMatchObject({ startsAt: iso('09:15'), endsAt: iso('09:30'), stoppedAt: iso('09:10') });
+    });
+
+    it('without a Stop the same short block is removed, as before; so is one Started again after its Stop', async () => {
+      const s = await session(manual, [started('x', 'X', '09:00', '10:00')]);
+      await s.send('PATCH', '/tasks/X', '09:06', { status });
+      expect(await s.row('x')).toBeNull();
+      const again = await session(manual, [started('x', 'X', '09:00', '10:00')]);
+      await again.send('POST', '/schedule/x/stop', '09:02');
+      await again.send('POST', '/schedule/x/start', '09:04');
+      await again.send('PATCH', '/tasks/X', '09:06', { status });
+      expect(await again.row('x')).toBeNull();
+    });
+  });
+
+  it('a longer stopped block completed before its end keeps that end as well (the rule the short one follows)', async () => {
+    const s = await session(manual, [started('x', 'X', '09:00', '10:00')]);
+    await s.send('POST', '/schedule/x/stop', '09:23'); // → 09:30
+    await s.send('PATCH', '/tasks/X', '09:25', { status: 'completed' });
+    expect(await s.row('x')).toMatchObject({ endsAt: iso('09:30'), stoppedAt: iso('09:23') });
+  });
+
+  it('completed, then archived, then "Start next": still kept, and it ends where the next one begins', async () => {
+    const s = await session(manual, [started('x', 'X', '09:00', '10:00'), block('y', 'Y', '11:00', '12:00')]);
+    await s.send('POST', '/schedule/x/stop', '09:02');
+    await s.send('PATCH', '/tasks/X', '09:03', { status: 'completed' });
+    await s.send('PATCH', '/tasks/X', '09:04', { status: 'archived' });
+    await s.send('POST', '/schedule/y/start', '09:06');
+    expect(await s.row('x')).toMatchObject({ startsAt: iso('09:00'), endsAt: iso('09:06'), stoppedAt: iso('09:02') });
+    expect(await s.row('y')).toMatchObject({ startsAt: iso('09:06') });
+  });
+
+  it.each([
+    ['complete_task', (c: ReturnType<typeof toolContext>) => completeTaskTool(c, { taskId: 'X' }), 'completed'],
+    ['update_task', (c: ReturnType<typeof toolContext>) => updateTaskTool(c, { taskId: 'X', status: 'backlog' }), 'backlog'],
+    ['move_task_on_board', (c: ReturnType<typeof toolContext>) => moveTaskOnBoardTool(c, { taskId: 'X', column: 'backlog' }), 'backlog'],
+  ] as const)('MCP %s keeps it too', async (_tool, run, status) => {
+    const s = await session(manual, [started('x', 'X', '09:00', '10:00')]);
+    await s.send('POST', '/schedule/x/stop', '09:05');
+    await run(toolContext(s));
+    expect((await s.tasks.findById('u1', 'X'))?.status).toBe(status);
+    expect(await s.row('x')).toMatchObject({ endsAt: iso('09:15'), stoppedAt: iso('09:05') });
+  });
+});
+
+it('automatic tracking: a stopped piece never Started, unpinned since, is kept when its task is completed', async () => {
+  const s = await session(false, [block('x', 'X', '09:00', '10:00')]);
+  await s.send('POST', '/schedule/x/stop', '09:04');
+  await s.send('PATCH', '/schedule/x', '09:05', { pinned: false });
+  await s.send('PATCH', '/tasks/X', '09:06', { status: 'completed' });
+  expect(await s.row('x')).toMatchObject({ endsAt: iso('09:15'), stoppedAt: iso('09:04') });
 });
 
 it('MCP: a block view says whether the block was stopped', () => {

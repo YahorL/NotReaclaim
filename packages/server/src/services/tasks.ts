@@ -37,7 +37,7 @@ export const LEAVES_PLAN: ReadonlySet<string> = new Set(['completed', 'backlog',
  * that count or hold their place — every running piece of the task in automatic tracking
  * (frozen or pinned), the pinned (Started, dragged) ones in manual tracking, where an un-started
  * piece is simply swept by the replan. A piece that ran SHORT_PIECE_MS or more gets Stop's write;
- * a shorter one is deleted with its Google event (running-pieces.ts). The tracking mode is read
+ * a shorter one is deleted with its Google event, unless the user had stopped it (running-pieces.ts). The tracking mode is read
  * under the lock, with the write; returns how many pieces changed.
  */
 async function endTaskRunningPieces(

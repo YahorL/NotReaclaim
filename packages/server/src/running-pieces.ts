@@ -94,7 +94,8 @@ export async function endRunningPiecesUnderLock(
  * stopBlockEndMs, pinned (a Started one keeps its startedAt), marked stopped (`stoppedAt`: its end can
  * lie minutes ahead), so it is never re-planned, counts once it has ended, and the pinned pass
  * pushes the new end to Google even when it is already in the past. A shorter one is deleted with
- * its Google event (best effort, like DELETE /schedule/:id). With `startedBlock` (Start), a piece
+ * its Google event (best effort, like DELETE /schedule/:id) — unless the user had stopped it (owner
+ * decision 2026-12-24): it stays like a longer one, with the end Stop gave it. With `startedBlock` (Start), a piece
  * that would run past the started block's new start ends there instead; a hand-placed (pinned)
  * block that was never Started is never deleted: young or not, it ends at the started block's
  * start, or is left as it is when that would leave it with no length; a Started block is deleted
@@ -131,7 +132,7 @@ export async function endRunningPieces(
     // there. A Started block begun under SHORT_PIECE_MS ago is deleted (deletedOnStart); a longer
     // one (pinned or unpinned since through PATCH) is ended like a hand-placed block.
     const handPlaced = startedBlock != null && (b.pinned || b.startedAt != null);
-    if (startedBlock ? deletedOnStart(b, now) : isShort(b, now)) return 'delete';
+    if (startedBlock ? deletedOnStart(b, now) : b.stoppedAt == null && isShort(b, now)) return 'delete';
     const end = stopBlockEndMs(b.startsAt.getTime(), b.endsAt.getTime(), now);
     if (!startedBlock) return end;
     const start = recordStartMs(b, startedBlock.recentEnds);
