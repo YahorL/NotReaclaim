@@ -26,6 +26,7 @@ Stop keeps at least 15 minutes and rounds to the nearest quarter, so a block's e
 | Busy time, coverage of its task, holding its task (`assemble.ts`), the block-end wake-up | Unchanged: until its end |
 | Time spent (`computeSpentMs`) | Unchanged: its whole length, once it has ended |
 | "Start next" on another task | Kept, however short, and cut at the hand-over (section 3) |
+| Its task is completed, backlogged or archived | Kept, however short, with the end Stop gave it (section 3) |
 | Unpin, MCP `move_block` | Unchanged: refused when Started. A never-Started one (automatic tracking) can be unpinned: it stays stopped and in place, and "Start next" ends it like any stopped block |
 
 **No plan changes.** The minutes between the press and the end stay the block's, and the rest of the task is still released by the block-end wake-up. Stop's own arithmetic is the owner's; this only says who is working.
@@ -62,6 +63,12 @@ A hand-over removes a block begun under 7.5 minutes ago (decision 2026-11-27). *
 - The task's pause stays, as before.
 - Google: the row keeps its event, and the pinned pass writes the new times, also when the end is already past.
 
+### Completing, backlogging or archiving its task (owner decision 2026-12-24)
+
+The same rule: a block the user stopped **before** the task leaves the plan keeps its record, however short. A block ended only by that change is still removed when begun under 7.5 minutes ago, and so is one Started again after its Stop. One write covers every path: `PATCH /tasks/:id` (the board move included) and the MCP tools `complete_task`, `update_task` and `move_task_on_board` all go through `updateTask` → `endRunningPieces`. Deleting the task, and the purge of tasks completed over 30 days ago, still take its blocks along.
+
+**Its end stays where Stop put it**, as for a longer stopped block: the change writes Stop's arithmetic again, and so soon after the Stop that gives the same end. Started 09:00, stopped 09:05, completed 09:06 → 09:00–09:15, busy until 09:15 and then counted as 15 minutes. Started 09:08, stopped 09:10, completed 09:11 → 09:15–09:30, still ahead. "Start next" cuts it as above, whatever the task's status.
+
 ## 4. Data
 
 - `ScheduledBlock.stoppedAt timestamptz NULL`, migration `20261223000000_block_stopped_at`: one `ADD COLUMN`, no default, no backfill.
@@ -77,7 +84,7 @@ A hand-over removes a block begun under 7.5 minutes ago (decision 2026-11-27). *
 
 ## 6. Known limits
 
-1. Completing, backlogging or archiving the task within 7.5 minutes of the block's beginning still deletes it, stopped or not.
+1. A block stopped in automatic tracking without ever being Started, when manual tracking is switched on before its end, goes once it has ended, like every un-started block there, whether its task leaves the plan or not.
 2. Start in the very second in which the stopped block begins, or in which the block before it ends, leaves both whole.
 3. A stopped block the user had dragged further ahead is like any hand-placed block ahead: Start on another does not touch it, and the two can overlap.
 4. Start on a block that has already begun can leave its own start in place: always in automatic tracking, and in manual tracking within its last 7.5 minutes, when the snapped start is not before its end. Time it shares with another block before the press then stays on both. As before this change.
