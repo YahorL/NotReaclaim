@@ -175,11 +175,12 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
         // (no 15-minute Stop-floor overlap); begun under 7.5 minutes ago it is removed, as in
         // automatic tracking. Un-started blocks never counted and are left to the replan.
         const targets = await runningTargets(deps, userId, now, (b) => others(b) && b.startedAt != null);
-        // A stopped block's record is kept (2026-12-23): when it begins at or after the snapped start, this
-        // block begins at the exact minute instead and that one ends there, as in automatic tracking.
+        // When a kept one (running, or a stopped block's record, 2026-12-23) begins at or after the snapped
+        // start, this block begins at the exact minute instead and that one ends there, as in automatic
+        // tracking: left whole beside it, both would count.
         const snappedStart = patch.startsAt?.getTime();
         const from = snappedStart == null ? null : exactStartMs(now, targets
-          .filter((b) => b.stoppedAt != null).map((b) => recordStartMs(b, recentEnds)).filter((s) => s >= snappedStart));
+          .filter((b) => !deletedOnStart(b, now)).map((b) => recordStartMs(b, recentEnds)).filter((s) => s >= snappedStart));
         const exactPatch = from == null ? null : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, from);
         const exact = exactPatch?.startsAt != null;
         if (exact) patch = exactPatch!;

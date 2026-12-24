@@ -188,6 +188,12 @@ describe.each([['automatic', false], ['manual', true]])('%s tracking: Start on a
     expect([await at(s, 'x'), await at(s, 'y')]).toEqual([null, '09:00-10:00']);
   });
 
+  it('a running block, never stopped, whose snapped start the new one shares ends at that exact minute too', async () => {
+    const s = await session(manual, [started('x', 'X', '09:30', '10:00', { startedAt: iso('09:25') }), y()]);
+    await s.send('POST', '/schedule/y/start', '09:33'); // X began 8 minutes ago: kept
+    expect([await at(s, 'x'), await at(s, 'y')]).toEqual(['09:30-09:33', '09:33-10:33']);
+  });
+
   it('a stopped block whose snapped start is still ahead is recorded from the minute it was Started', async () => {
     const s = await session(manual, [block('x', 'X', '10:00', '11:00'), y()]);
     await s.send('POST', '/schedule/x/start', '09:08');
