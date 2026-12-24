@@ -26,7 +26,7 @@ Stop keeps at least 15 minutes and rounds to the nearest quarter, so a block's e
 | Busy time, coverage of its task, holding its task (`assemble.ts`), the block-end wake-up | Unchanged: until its end |
 | Time spent (`computeSpentMs`) | Unchanged: its whole length, once it has ended |
 | "Start next" on another task | Kept, however short, and cut at the hand-over (section 3) |
-| Unpin, MCP `move_block` | Unchanged: refused when Started |
+| Unpin, MCP `move_block` | Unchanged: refused when Started. A never-Started one (automatic tracking) can be unpinned: it stays stopped and in place, and "Start next" ends it like any stopped block |
 
 **No plan changes.** The minutes between the press and the end stay the block's, and the rest of the task is still released by the block-end wake-up. Stop's own arithmetic is the owner's; this only says who is working.
 
@@ -40,7 +40,7 @@ Stop keeps at least 15 minutes and rounds to the nearest quarter, so a block's e
 ### What clears it
 
 - **Start on it** (possible until its end). Its begun minutes are kept in both tracking modes. In automatic tracking it ends the other running blocks, like any Start.
-- **A later end** (core `resumesStopped`): a drag, a resize, or a newer edit in Google. A shorter block, or one moved earlier, stays stopped: that corrects the record.
+- **A later end that is still ahead** (core `resumesStopped`): a drag, a resize, or a newer edit in Google. A shorter block, one moved earlier, or one made longer once it is all over stays stopped: that corrects the record. (Google edits reach only blocks that have not ended.)
 - **A re-plan that moves the row** (`apply.ts`). Only an un-pinned, never-Started row can be moved: stopped in automatic tracking, unpinned, then manual tracking switched on before its end, with no other piece of the task planned (else its key has gone to that piece and the row stays). It is an ordinary piece again, and the mark belongs to the old time.
 
 Resume does not clear it: it frees the rest of the task, not this block.
@@ -49,15 +49,16 @@ Resume does not clear it: it frees the rest of the task, not this block.
 
 A hand-over removes a block begun under 7.5 minutes ago (decision 2026-11-27). **Not one the user stopped: its record stays, however short.** A block ended by the hand-over alone is still removed. The mark tells them apart as it was read before the hand-over; an earlier hand-over marks only blocks it did not find short, and those never become short later. The same in both tracking modes. MCP has no Start or Stop.
 
-**The minutes between the press and the kept end go to the new block.** The stopped block ends where the new one begins and counts its own length from then on, by the usual rule. No minute counts twice.
+**The minutes between the press and the kept end go to the new block.** The stopped block ends where the new one begins and counts its own length from then on, by the usual rule. No minute counts twice, except in the cases under known limits.
 
 | X, stopped | Then Start Y | X | Y begins |
 |---|---|---|---|
 | Started 09:00, stopped 09:05 (09:00–09:15) | 09:06 | 09:00–09:06 | 09:06: the exact minute, because its snapped start (09:00) would cover X |
 | Started 09:08, stopped 09:10 (09:15–09:30) | 09:12 | 09:08–09:15 | 09:15, snapped as usual |
 
-- The exact minute was already automatic tracking's rule for blocks it keeps; manual tracking now has it for stopped ones.
+- The exact minute was already automatic tracking's rule for the blocks it keeps; manual tracking now has it too, also for a running block that was never stopped (Started 09:25, so 09:30; the next one Started at 09:33). Before, both stayed whole and counted.
 - In the second row X's snapped start lies ahead, where Y begins too. So X is recorded from the minute it was Started (`recordStartMs`), but not over time an ended block already counts. A block X had taken over from, whose end was snapped to 09:15 as well, ends at 09:08.
+- Start again on that earlier block, while its end is still ahead, keeps its time. X then stays where it is, after it: its record does not move back into time the other one counts.
 - The task's pause stays, as before.
 - Google: the row keeps its event, and the pinned pass writes the new times, also when the end is already past.
 
@@ -70,12 +71,12 @@ A hand-over removes a block begun under 7.5 minutes ago (decision 2026-11-27). *
 ## 5. Where it shows
 
 - **Web:** the card and top bar move on to the next block. The stopped tile is no longer marked as running, gets its × back, and its detail card offers "Remove from record" and no Stop; its chip reads "Task · Stopped", for good: also once the end has passed. Habits cannot be stopped.
-- **"Next:"** (task panel, Priorities rows; approved 2026-12-24): the task's next block that has not begun, so never a running or stopped one already under way. With no such block there is no "Next:". The planner follows the clock; the Priorities page has no clock and catches up on its next render.
+- **"Next:"** (task panel, Priorities rows; approved 2026-12-24): the task's next block that has not begun, so never a running or stopped one, also when its snapped start is still ahead (the stored blocks say so; both pages read the list the top bar already loads). With no such block there is no "Next:". The planner follows the clock; the Priorities page has no clock and catches up on its next render.
 - **MCP:** a block view has `stopped: true`. It is left out otherwise, because calendar answers are cut by size.
 - **PATCH `/schedule/:id` with a new end** now reads the row once under the lock.
 
 ## 6. Known limits
 
 1. Completing, backlogging or archiving the task within 7.5 minutes of the block's beginning still deletes it, stopped or not.
-2. For up to 7.5 minutes "Next:" can still name a running or stopped block whose snapped start lies ahead (Started 09:08, so 09:15): the plan preview does not say that it was Started.
-3. Start on a second block within the same second the stopped one began leaves both whole, as in automatic tracking before.
+2. Start in the very second in which the stopped block begins, or in which the block before it ends, leaves both whole.
+3. A stopped block the user had dragged further ahead is like any hand-placed block ahead: Start on another does not touch it, and the two can overlap.
