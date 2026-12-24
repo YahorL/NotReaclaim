@@ -502,7 +502,11 @@ export async function applyDesiredSchedule(
       // and a failed DB write (e.g. the row went with its deleted task) leaves the row as
       // it was. Either way the next cycle retries it.
       try {
-        const fields = { startsAt: new Date(block.start), endsAt: new Date(block.end), title: block.title };
+        // A stopped mark (`stoppedAt`) belongs to the time it was pressed on, not to the new one.
+        const fields = {
+          startsAt: new Date(block.start), endsAt: new Date(block.end), title: block.title,
+          ...(timesDiffer && match.stoppedAt != null ? { stoppedAt: null } : {}),
+        };
         // A never-mirrored row makes the mirror INSERT here (ScheduleMirror.update).
         const unmirrored = mirror != null && match.googleEventId == null;
         let ids: MirrorIds | undefined;
@@ -819,7 +823,7 @@ async function storeInsertedIds(
   row: DbScheduledBlock,
   ids: MirrorIds,
   onOrphan: (err: unknown) => void,
-  fields: { startsAt?: Date; endsAt?: Date; title?: string } = {},
+  fields: { startsAt?: Date; endsAt?: Date; title?: string; stoppedAt?: null } = {},
 ): Promise<StoreOutcome> {
   try {
     await scheduledBlocks.update(userId, row.id, {

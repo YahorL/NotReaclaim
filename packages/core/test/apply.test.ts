@@ -654,6 +654,31 @@ describe('applyDesiredSchedule across time (stale past blocks)', () => {
     });
   });
 
+  // Stopped in automatic tracking without a Start, unpinned, then manual tracking switched on: the row
+  // is an ordinary un-started piece again, and the engine may reuse it.
+  it.each([
+    ['in the database alone', undefined, {}],
+    ['mirrored', 'moved', { googleEventId: 'g-1', googleCalendarId: 'cal1' }],
+    ['with its first Google insert in the same write', 'inserted', {}],
+  ] as const)('manual tracking: a stopped row moved to a new time loses its mark (%s)', async (_label, how, over) => {
+    const repo = fakeRepo([dbBlock({ stoppedAt: new Date('2026-01-05T09:05:00.000Z'), ...over })]);
+    const mirror: ScheduleMirror | undefined = how && {
+      create: vi.fn(async () => ({ googleEventId: 'g-new', googleCalendarId: 'cal1' })),
+      update: vi.fn(async () => (how === 'inserted' ? { googleEventId: 'g-new', googleCalendarId: 'cal1' } : undefined)),
+      delete: vi.fn(async () => undefined),
+    };
+    const reissued = eBlock({ start: Date.parse('2026-01-12T09:00:00.000Z'), end: Date.parse('2026-01-12T10:00:00.000Z') });
+    await applyDesiredSchedule(repo, 'u1', desired([reissued]), { now: LATER, horizonEnd: LATER_HORIZON, requireStartToTrack: true, requireStartSince: null, mirror });
+    expect(repo.rows()[0]).toMatchObject({ id: 'b1', startsAt: new Date('2026-01-12T09:00:00.000Z'), stoppedAt: null });
+  });
+
+  it('a stopped row whose title alone changes keeps its mark', async () => {
+    const stoppedAt = new Date('2026-01-05T09:05:00.000Z');
+    const repo = fakeRepo([dbBlock({ title: 'Old name', stoppedAt })]);
+    await applyDesiredSchedule(repo, 'u1', desired([eBlock({ title: 'New name' })]), { now: NOW, horizonEnd: HORIZON, requireStartToTrack: true, requireStartSince: null });
+    expect(repo.rows()[0]).toMatchObject({ title: 'New name', stoppedAt });
+  });
+
   // Automatic tracking: that past row IS tracked time, so it keeps its time and gives its key up.
   it('automatic tracking: a past task row keeps its time and gives its key up; the reissued key is a new row', async () => {
     const repo = fakeRepo([dbBlock()]);
