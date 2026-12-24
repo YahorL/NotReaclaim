@@ -130,7 +130,7 @@ export async function endRunningPieces(
     // Start never deletes a hand-placed (pinned) block that was never Started: the user put it
     // there. A Started block begun under SHORT_PIECE_MS ago is deleted (deletedOnStart); a longer
     // one (pinned or unpinned since through PATCH) is ended like a hand-placed block.
-    const handPlaced = startedBlock != null && (b.pinned || b.startedAt != null || b.stoppedAt != null);
+    const handPlaced = startedBlock != null && (b.pinned || b.startedAt != null);
     if (startedBlock ? deletedOnStart(b, now) : isShort(b, now)) return 'delete';
     const end = stopBlockEndMs(b.startsAt.getTime(), b.endsAt.getTime(), now);
     if (!startedBlock) return end;

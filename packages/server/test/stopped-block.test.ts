@@ -194,6 +194,30 @@ describe.each([['automatic', false], ['manual', true]])('%s tracking: Start on a
     expect([await at(s, 'w'), await at(s, 'x'), await at(s, 'y')]).toEqual(['08:00-09:08', '09:08-09:15', '09:15-10:15']);
   });
 
+  it('… also when the new one is Started past that snapped start: it begins there as usual', async () => {
+    const s = await session(manual, [block('x', 'X', '10:00', '11:00'), y()]);
+    await s.send('POST', '/schedule/x/start', '09:08');
+    await s.send('POST', '/schedule/x/stop', '09:10');
+    await s.send('POST', '/schedule/y/start', '09:18');
+    expect([await at(s, 'x'), await at(s, 'y')]).toEqual(['09:08-09:15', '09:15-10:15']);
+  });
+
+  it('… nor over a block that ended by itself since, more than 7.5 minutes ago', async () => {
+    const s = await session(manual, [started('v', 'V', '08:00', '09:10'), block('x', 'X', '10:00', '11:00'), y()], [task('V'), task('X'), task('Y')]);
+    await s.send('POST', '/schedule/x/start', '09:08');
+    await s.send('POST', '/schedule/x/stop', '09:12');
+    await s.send('POST', '/schedule/y/start', '09:20');
+    expect([await at(s, 'v'), await at(s, 'x'), await at(s, 'y')]).toEqual(['08:00-09:10', '09:10-09:15', '09:15-10:15']);
+  });
+
+  it('Start again on the block it took over from: that one keeps its time, and the stopped one stays clear of it', async () => {
+    const s = await session(manual, [started('c', 'C', '09:00', '10:00'), block('b', 'B', '10:00', '11:00')], [task('C'), task('B')]);
+    await s.send('POST', '/schedule/b/start', '09:08'); // C → 09:00–09:15, B → 09:15
+    await s.send('POST', '/schedule/b/stop', '09:10');
+    await s.send('POST', '/schedule/c/start', '09:13');
+    expect([await at(s, 'c'), await at(s, 'b')]).toEqual(['09:00-09:15', '09:15-09:30']);
+  });
+
   it('… but never over time another block already counts', async () => {
     const s = await session(manual, [started('w', 'W', '08:00', '10:00'), block('x', 'X', '10:00', '11:00'), y()], [task('W'), task('X'), task('Y')]);
     await s.send('POST', '/schedule/x/start', '09:08');
@@ -226,6 +250,15 @@ describe('automatic tracking', () => {
     await s.send('POST', '/schedule/y/start', '09:06');
     expect(await s.row('x')).toMatchObject({ startsAt: iso('09:00'), endsAt: iso('09:06'), stoppedAt: iso('09:05') });
     expect(await s.row('y')).toMatchObject({ startsAt: iso('08:30'), endsAt: iso('09:30') });
+  });
+
+  it('… and one unpinned since: the new block begins at the exact minute, nothing counts twice', async () => {
+    const s = await session(false, [block('x', 'X', '09:00', '10:00', { engineKey: 'task:X:0' }), block('y', 'Y', '11:00', '12:00')]);
+    await s.send('POST', '/schedule/x/stop', '09:05');
+    await s.send('PATCH', '/schedule/x', '09:06', { pinned: false });
+    await s.send('POST', '/schedule/y/start', '09:07');
+    expect(await s.row('x')).toMatchObject({ startsAt: iso('09:00'), endsAt: iso('09:07'), stoppedAt: iso('09:05') });
+    expect(await s.row('y')).toMatchObject({ startsAt: iso('09:07'), endsAt: iso('10:07') });
   });
 
   it('a stopped piece never Started is kept as well', async () => {

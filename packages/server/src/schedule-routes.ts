@@ -198,7 +198,7 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
         // minutes) — that overlap is left as before. A block this Start deletes needs no room.
         const snappedStart = patch.startsAt?.getTime();
         const from = snappedStart == null ? null : exactStartMs(now, targets
-          .filter((b) => (b.pinned || b.startedAt != null) && !deletedOnStart(b, now))
+          .filter((b) => (b.pinned || b.startedAt != null || b.stoppedAt != null) && !deletedOnStart(b, now))
           .map((b) => recordStartMs(b, recentEnds)).filter((s) => s >= snappedStart));
         const exactPatch = from == null ? null : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, from);
         // No startsAt: the block has already ended at that start; Start keeps round15 as before.
@@ -213,8 +213,10 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
         const handOver = keptBegun
           ? exactStartMs(now, targets.filter((b) => !deletedOnStart(b, now)).map((b) => recordStartMs(b, recentEnds))) ?? Math.floor(now / 60_000) * 60_000
           : null;
+        // The kept piece counts up to the hand-over too, so a stopped block's record does not move back
+        // over it (recordStartMs).
         const started = handOver != null
-          ? { start: handOver, exact: true, recentEnds }
+          ? { start: handOver, exact: true, recentEnds: [...recentEnds, handOver] }
           : { start: (patch.startsAt ?? row.startsAt).getTime(), exact, recentEnds };
         const ended = await endRunningPieces(app, deps, userId, now, targets, token, started, removedPieces);
         if (ended === 'needs-token') return 'needs-token' as const;
