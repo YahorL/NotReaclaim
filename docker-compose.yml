@@ -86,6 +86,9 @@ services:
       - caddy
     environment:
       TS_AUTHKEY: ${TS_AUTHKEY_MCP:-}
+      # Log in only when the saved state (mcp-ts-state) is not logged in. The default logs in on every
+      # start with TS_AUTHKEY, which is single-use and already spent after the first one.
+      TS_AUTH_ONCE: "true"
       TS_HOSTNAME: notreclaim-mcp
       TS_USERSPACE: "true"
       TS_STATE_DIR: /var/lib/tailscale

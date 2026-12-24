@@ -121,7 +121,8 @@ possibly empty. `.env.example` has the commented block.
 2. **Auth key** (Settings → Keys → Generate auth key):
    - Tags: `tag:mcp`.
    - Reusable: off. Ephemeral: off. The node's state lives in the `mcp-ts-state` volume, so
-     the key is used once.
+     the key is used once: with `TS_AUTH_ONCE` (set in `docker-compose.yml`) later starts reuse
+     that login. A new key is needed only if the volume is lost or the node is removed.
    - If device approval is on, pre-approve it.
 
    Copy the key; it's a secret.
