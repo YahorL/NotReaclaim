@@ -70,11 +70,12 @@ A hand-over removes a block begun under 7.5 minutes ago (decision 2026-11-27). *
 ## 5. Where it shows
 
 - **Web:** the card and top bar move on to the next block. The stopped tile is no longer marked as running, gets its × back, and its detail card offers "Remove from record" and no Stop; its chip reads "Task · Stopped", for good: also once the end has passed. Habits cannot be stopped.
+- **"Next:"** (task panel, Priorities rows; approved 2026-12-24): the task's next block that has not begun, so never a running or stopped one already under way. With no such block there is no "Next:". The planner follows the clock; the Priorities page has no clock and catches up on its next render.
 - **MCP:** a block view has `stopped: true`. It is left out otherwise, because calendar answers are cut by size.
 - **PATCH `/schedule/:id` with a new end** now reads the row once under the lock.
 
 ## 6. Known limits
 
 1. Completing, backlogging or archiving the task within 7.5 minutes of the block's beginning still deletes it, stopped or not.
-2. The planner's task panel can still say "Next: Today 9:00 AM" for a stopped block: it takes the earliest block of the plan preview, which includes blocks already begun.
+2. For up to 7.5 minutes "Next:" can still name a running or stopped block whose snapped start lies ahead (Started 09:08, so 09:15): the plan preview does not say that it was Started.
 3. Start on a second block within the same second the stopped one began leaves both whole, as in automatic tracking before.
