@@ -41,7 +41,7 @@ Stop keeps at least 15 minutes and rounds to the nearest quarter, so a block's e
 
 - **Start on it** (possible until its end). Its begun minutes are kept in both tracking modes. In automatic tracking it ends the other running blocks, like any Start.
 - **A later end** (core `resumesStopped`): a drag, a resize, or a newer edit in Google. A shorter block, or one moved earlier, stays stopped: that corrects the record.
-- **A re-plan that moves the row** (`apply.ts`). Only an un-pinned, never-Started row can be moved: stopped in automatic tracking, unpinned, then manual tracking switched on before its end. It is an ordinary piece again, and the mark belongs to the old time.
+- **A re-plan that moves the row** (`apply.ts`). Only an un-pinned, never-Started row can be moved: stopped in automatic tracking, unpinned, then manual tracking switched on before its end, with no other piece of the task planned (else its key has gone to that piece and the row stays). It is an ordinary piece again, and the mark belongs to the old time.
 
 Resume does not clear it: it frees the rest of the task, not this block.
 
