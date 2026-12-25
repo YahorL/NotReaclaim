@@ -1,6 +1,8 @@
 import type { Interval } from './types.js';
 import { intersectIntervals, subtractIntervals, mergeIntervals } from './intervals.js';
 
+const SECOND_MS = 1_000;
+
 /**
  * Split `durationMs` into chunk sizes summing exactly to it, distributed as evenly
  * as possible. Uses the fewest chunks such that none exceeds `maxChunkMs`; that
@@ -10,6 +12,9 @@ import { intersectIntervals, subtractIntervals, mergeIntervals } from './interva
  * both hold (e.g. an unsplit task, min = max = 60m, whose duration grew to 90m),
  * min wins: fewer, longer pieces (`floor(d / min)`, at least one) that may exceed
  * max. A non-positive or non-finite `minChunkMs` is ignored (max-only split).
+ * Pieces are whole seconds (as even as those allow: 100 minutes in 7 → 858 s, then 857 s each): a
+ * calendar keeps no fraction of a second, so a piece with one never matched its own event. Only
+ * sizes that are not whole seconds themselves are still split to the millisecond.
  */
 export function splitDuration(durationMs: number, maxChunkMs: number, minChunkMs = 0): number[] {
   if (durationMs <= 0) return [];
@@ -19,11 +24,13 @@ export function splitDuration(durationMs: number, maxChunkMs: number, minChunkMs
   if (Number.isFinite(minChunkMs) && minChunkMs > 0 && n * minChunkMs > durationMs) {
     n = Math.max(1, Math.floor(durationMs / minChunkMs));
   }
-  const base = Math.floor(durationMs / n);
-  const remainder = durationMs - base * n;
+  const bounds = Number.isFinite(minChunkMs) && minChunkMs > 0 ? [durationMs, maxChunkMs, minChunkMs] : [durationMs, maxChunkMs];
+  const unit = bounds.every((ms) => ms % SECOND_MS === 0) ? SECOND_MS : 1;
+  const base = Math.floor(durationMs / unit / n);
+  const remainder = durationMs / unit - base * n;
   const chunks: number[] = [];
   for (let k = 0; k < n; k++) {
-    chunks.push(base + (k < remainder ? 1 : 0));
+    chunks.push((base + (k < remainder ? 1 : 0)) * unit);
   }
   return chunks;
 }
@@ -35,6 +42,17 @@ export function splitDuration(durationMs: number, maxChunkMs: number, minChunkMs
  * grid repeats every 5).
  */
 const GRID_MS = 5 * 60_000;
+
+/**
+ * Where a piece of `size` starts in the free `slot`: moved up to the 5-minute grid when it still ends
+ * by the slot's end and the deadline; else up to the whole second (a slot that begins at "now" begins
+ * at any millisecond); else at the slot's raw start.
+ */
+function startInSlot(slot: Interval, size: number, deadline: number): number {
+  const fits = (start: number) => start + size <= slot.end && start + size <= deadline;
+  const up = (step: number) => Math.ceil(slot.start / step) * step;
+  return [up(GRID_MS), up(SECOND_MS)].find(fits) ?? slot.start;
+}
 
 export interface Placement {
   start: number;
@@ -81,10 +99,8 @@ export function placeItem(
     // Nudge the start up to the grid, but only when the chunk still fits the slot
     // it was chosen for and still beats the deadline. The slot search above stays
     // earliest-fit: an exact-fit window (Evening Routine's 23:29–23:59 × 30m) is
-    // kept at its raw start rather than skipped in favour of a later alignable one.
-    const aligned = Math.ceil(slot.start / GRID_MS) * GRID_MS;
-    const start =
-      aligned + size <= slot.end && aligned + size <= deadline ? aligned : slot.start;
+    // kept at its own start rather than skipped in favour of a later alignable one.
+    const start = startInSlot(slot, size, deadline);
 
     const placement: Placement = { start, end: start + size };
     placements.push(placement);
@@ -233,9 +249,7 @@ export function placeTaskPieces(
       const afterLatest = s.start >= latestEnd;
       if (anyShortened && !afterLatest) continue;
       if (s.end - s.start >= target && s.start + target <= deadline) {
-        // placeItem's rule, verbatim: aligned when the piece still fits, raw start otherwise.
-        const aligned = Math.ceil(s.start / GRID_MS) * GRID_MS;
-        const start = aligned + target <= s.end && aligned + target <= deadline ? aligned : s.start;
+        const start = startInSlot(s, target, deadline); // placeItem's rule
         placement = { start, end: start + target };
         break;
       }

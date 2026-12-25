@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { splitDuration } from '../src/placement.js';
-import { placeItem } from '../src/placement.js';
+import { placeItem, placeTaskPieces } from '../src/placement.js';
 
 describe('splitDuration', () => {
   it('returns a single chunk when duration fits in maxChunk', () => {
@@ -202,7 +202,7 @@ describe('splitDuration min wins over max on a conflict', () => {
     }
   });
 
-  it('property: matches the old split whenever min/max are consistent, never goes below min, sums to d', () => {
+  it('property: matches the old split (in whole seconds) whenever min/max are consistent, never goes below min, sums to d', () => {
     let cases = 0;
     let conflicts = 0;
     for (let d = Q; d <= 12 * 60 * M; d += Q) {
@@ -213,12 +213,12 @@ describe('splitDuration min wins over max on a conflict', () => {
           const label = `d=${d / M}m min=${min / M}m max=${max / M}m → ${parts.map((p) => p / M).join(',')}`;
           expect(sum(parts), label).toBe(d);
           expect(parts.every((p) => p > 0), label).toBe(true);
-          // Even distribution: pieces differ by at most 1 ms.
-          expect(Math.max(...parts) - Math.min(...parts), label).toBeLessThanOrEqual(1);
+          // Even distribution, in whole seconds: pieces differ by at most one.
+          expect(Math.max(...parts) - Math.min(...parts), label).toBeLessThanOrEqual(1000);
           // A count n with n·min ≤ d ≤ n·max exists ⇔ ceil(d/max)·min ≤ d.
           const consistent = Math.ceil(d / max) * min <= d;
           if (consistent) {
-            expect(parts, label).toEqual(oldSplit(d, max));
+            expect(parts, label).toEqual(oldSplit(d / 1000, max / 1000).map((sec) => sec * 1000));
             expect(parts.every((p) => p <= max), label).toBe(true);
           } else {
             conflicts++;
@@ -234,4 +234,43 @@ describe('splitDuration min wins over max on a conflict', () => {
     expect(cases).toBe(48 * 16 * 16);
     expect(conflicts).toBeGreaterThan(0);
   }, 60_000);
+});
+
+describe('whole seconds', () => {
+  const S = 1000;
+  const M = 60 * S;
+
+  it('an uneven split is cut in whole seconds, longest first, still summing exactly', () => {
+    // 100 minutes in 7: to the millisecond it was 857.143 s (six times) and 857.142 s.
+    expect(splitDuration(100 * M, 15 * M, 10 * M)).toEqual([858, 857, 857, 857, 857, 857, 857].map((s) => s * S));
+  });
+
+  it('for every whole-minute task: whole seconds, exact sum, within [min, max], at most a second apart, and the rest splits the same', () => {
+    for (let d = 5; d <= 600; d += 5) {
+      for (const [min, max] of [[5, 7], [10, 15], [15, 25], [30, 60], [30, 110], [60, 60]] as const) {
+        const parts = splitDuration(d * M, max * M, min * M);
+        const label = `d=${d} min=${min} max=${max}`;
+        expect(parts.every((p) => p % S === 0), label).toBe(true);
+        expect(parts.reduce((a, b) => a + b, 0), label).toBe(d * M);
+        expect(Math.max(...parts) - Math.min(...parts), label).toBeLessThanOrEqual(S);
+        // The same bounds as an even split to the millisecond has (min wins over max when both cannot hold).
+        const even = (d * M) / parts.length;
+        if (even >= min * M) expect(Math.min(...parts), label).toBeGreaterThanOrEqual(min * M);
+        if (even <= max * M) expect(Math.max(...parts), label).toBeLessThanOrEqual(max * M);
+        // Self-similar: with the first piece done, the rest is cut exactly as it was.
+        expect(splitDuration(d * M - parts[0]!, max * M, min * M), label).toEqual(parts.slice(1));
+      }
+    }
+  });
+
+  it('sizes that are not whole seconds keep the split to the millisecond', () => {
+    expect(splitDuration(3 * S, 1500, 0)).toEqual([1500, 1500]); // 2 s and 1 s would exceed the max
+  });
+
+  it('a slot beginning at any millisecond ("now"): a piece the 5-minute grid leaves no room for starts on the whole second', () => {
+    const now = 10 * 60 * M + 3 * M + 12_345;
+    const free = [{ start: now, end: 10 * 60 * M + 34 * M }];
+    expect(placeItem(free, [30 * M], 24 * 60 * M).placements).toEqual([{ start: now + 655, end: now + 655 + 30 * M }]);
+    expect(placeTaskPieces(free, 30 * M, 30 * M, 30 * M, 24 * 60 * M).placements).toEqual([{ start: now + 655, end: now + 655 + 30 * M }]);
+  });
 });

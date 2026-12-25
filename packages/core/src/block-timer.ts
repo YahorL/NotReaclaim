@@ -90,8 +90,8 @@ export function shortStartMs(
  * the Started block begins instead, so that they can end there: the current minute, truncated
  * (times without seconds), when every one that can be cut began before it; otherwise (pressed
  * within the minute one began) the current second, truncated. Always a whole second, never
- * milliseconds: Google keeps whole seconds, so a row with milliseconds would never match its event
- * (drift would rewrite it) and a block cut within a second would leave a zero-length event. So one
+ * milliseconds: Google keeps whole seconds, so a row with milliseconds would never quite match its
+ * event, and a block cut within a second would leave a zero-length event. So one
  * that began within the current second (at or after it) cannot be cut: it is ignored here and left
  * whole by the caller. Null when none can be cut: Start keeps round15(now).
  */

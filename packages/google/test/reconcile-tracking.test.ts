@@ -501,3 +501,110 @@ describe('a stored horizonDays above the cap (saved before it)', () => {
     expect(w.rowTimes()).toEqual(['09:00–10:00', '10:00–11:00']);
   });
 });
+
+// Google keeps whole seconds. Pieces cut to the millisecond (100 minutes in 7: 14:17.143) never matched
+// their own events, so the next poll took every one for a user's edit in Google: it pinned them all
+// and planned the few seconds lost by it as one more tile.
+describe('whole seconds: a planned block and its Google event are the same time', () => {
+  const uneven = () => makeTask({
+    id: 't1', title: 't1', durationMs: 100 * M, minChunkMs: 10 * M, maxChunkMs: 15 * M, dueBy: new Date('2026-01-09T17:00:00.000Z'),
+  });
+  const fractions = (w: ReturnType<typeof world>) => w.store.rows().filter((r) => r.startsAt.getTime() % 1000 !== 0 || r.endsAt.getTime() % 1000 !== 0);
+  const sorted = (w: ReturnType<typeof world>) => [...w.store.rows()].sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
+  /** The plan as it was stored before: the same seven pieces, cut to the millisecond, their events in whole seconds. */
+  async function legacyWorld(requireStartToTrack: boolean) {
+    const w = world({ requireStartToTrack, tasks: [uneven()] });
+    await w.poll(at('08:00'));
+    for (const [i, r] of sorted(w).entries()) {
+      r.endsAt = new Date(r.startsAt.getTime() + 857_142 + (i < 6 ? 1 : 0));
+      await w.store.update('u1', r.id, { endsAt: r.endsAt });
+      w.client.events.get(r.googleEventId!)!.end = { dateTime: toWholeSecond(r.endsAt.toISOString()) };
+    }
+    expect(fractions(w)).toHaveLength(7);
+    return w;
+  }
+
+  it.each([['automatic', false], ['manual', true]])('%s: a task split unevenly is planned once; idle polls pin nothing, add nothing and write nothing', async (_label, manual) => {
+    const w = world({ requireStartToTrack: manual, tasks: [uneven()] });
+    await w.poll(at('08:00'));
+    expect(fractions(w)).toEqual([]);
+    const before = w.writes();
+    for (const t of ['08:05', '08:10', '08:15']) expect(await w.poll(at(t))).toMatchObject({ pinned: 0, created: 0, updated: 0, deleted: 0 });
+    expect(w.writes()).toEqual(before);
+    expect(w.store.rows()).toHaveLength(7);
+    expect(w.store.rows().some((r) => r.pinned)).toBe(false);
+  });
+
+  it('automatic, polled every 5 minutes for a day: tracked in full, no write', async () => {
+    const w = world({ requireStartToTrack: false, tasks: [uneven()] });
+    const r = await pollDay(w);
+    expect(r).toEqual({ spentH: 100 / 60, writes: { insert: 0, update: 0, delete: 0 }, pinnedByDrift: 0 });
+  });
+
+  it.each([['automatic', false], ['manual', true]])('%s: a plan stored with fractions moves to whole seconds once, by under a second, and stays unpinned', async (_label, manual) => {
+    const w = await legacyWorld(manual);
+    const old = sorted(w).map((r) => ({ ...r }));
+    const before = w.writes();
+    expect(await w.poll(at('08:05'))).toMatchObject({ pinned: 0, created: 0, updated: 7, deleted: 0 });
+    expect(fractions(w)).toEqual([]);
+    for (const [i, r] of sorted(w).entries()) {
+      expect(r).toMatchObject({ id: old[i]!.id, engineKey: old[i]!.engineKey, googleEventId: old[i]!.googleEventId, startsAt: old[i]!.startsAt, pinned: false });
+      expect(Math.abs(r.endsAt.getTime() - old[i]!.endsAt.getTime())).toBeLessThan(1000);
+    }
+    const after = w.writes();
+    expect(after).toEqual({ ...before, update: before.update + 7 });
+    await w.poll(at('08:10'));
+    await w.poll(at('08:15'));
+    expect(w.writes()).toEqual(after);
+  });
+
+  it('automatic: first polled while a piece with a fraction runs: it stays as it is, the rest settles, then nothing more is written', async () => {
+    const w = await legacyWorld(false);
+    const first = { ...sorted(w)[0]! };
+    expect(await w.poll(at('09:05'))).toMatchObject({ pinned: 0, created: 0, deleted: 0 });
+    expect(sorted(w)[0]).toMatchObject({ startsAt: first.startsAt, endsAt: first.endsAt, pinned: false });
+    expect(fractions(w)).toHaveLength(1);
+    const after = w.writes();
+    for (let t = at('09:10'); t <= at('11:00'); t += 5 * M) await w.poll(t);
+    expect(w.writes()).toEqual(after);
+    expect(w.store.rows()).toHaveLength(7); // no eighth tile for the fraction
+  });
+
+  it('Start right after such a piece ends inherits its fraction (recentEnds) and still settles: at most the one push of the Start', async () => {
+    const w = await legacyWorld(false);
+    await w.poll(at('09:05'));
+    const [ended, , , , , , last] = sorted(w);
+    const now = at('09:14') + 40_000; // the first piece ended at 09:14:17.143
+    w.client.clock = now;
+    await w.store.update('u1', last!.id, startBlockPatch(last!.startsAt.getTime(), last!.endsAt.getTime(), now, [ended!.endsAt.getTime()], at('09:14')));
+    expect(w.store.rows().find((r) => r.id === last!.id)!.startsAt.getTime()).toBe(ended!.endsAt.getTime());
+    await w.poll(at('09:15'));
+    const after = w.writes();
+    for (const t of ['09:16', '09:20', '09:25', '09:35']) await w.poll(at(t));
+    expect(w.writes()).toEqual(after);
+  });
+
+  it('a pinned row with a fraction is neither pulled back nor pushed again, even when Google does not stamp the push', async () => {
+    const w = world({ requireStartToTrack: false, tasks: [] });
+    w.client.clock = at('08:00');
+    const row = await w.store.create('u1', {
+      taskId: 't1', title: 't1', startsAt: new Date(at('10:00') + 143), endsAt: new Date(at('11:00') + 143), pinned: true, engineKey: null,
+    } as CreateScheduledBlockInput);
+    await w.poll(at('08:00'));
+    for (const updated of [undefined, new Date(at('07:00')).toISOString(), new Date(at('09:00')).toISOString()]) {
+      w.client.events.get(w.store.rows()[0]!.googleEventId!)!.updated = updated;
+      const before = w.writes();
+      expect(await w.poll(at('08:05'))).toMatchObject({ pinned: 0, pinnedSynced: 0 });
+      expect(w.writes()).toEqual(before);
+    }
+    expect(w.store.rows()[0]).toMatchObject({ id: row.id, startsAt: new Date(at('10:00') + 143) });
+  });
+
+  it('a real edit in Google of a row with a fraction is still pulled in', async () => {
+    const w = await legacyWorld(false);
+    const r = sorted(w)[0]!;
+    w.client.events.get(r.googleEventId!)!.end = { dateTime: new Date(at('09:20')).toISOString() };
+    expect(await w.poll(at('08:05'))).toMatchObject({ pinned: 1 });
+    expect(w.store.rows().find((x) => x.id === r.id)).toMatchObject({ pinned: true, startsAt: new Date(at('09:00')), endsAt: new Date(at('09:20')) });
+  });
+});

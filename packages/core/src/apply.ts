@@ -72,6 +72,15 @@ export interface MirrorEventState {
  */
 export type MirrorSnapshot = ReadonlyMap<string, MirrorEventState>;
 
+/**
+ * Whether a row's times are the ones its external event shows. Google keeps whole seconds, so a row
+ * holding a fraction of one (planned before 2026-12-24, or sent by an API client) differs from its
+ * own event by less than a second: that is the same time, not an edit to pull in or a move to push.
+ */
+export function sameEventTimes(event: Pick<MirrorEventState, 'start' | 'end'>, row: Pick<DbScheduledBlock, 'startsAt' | 'endsAt'>): boolean {
+  return Math.abs(event.start - row.startsAt.getTime()) < 1_000 && Math.abs(event.end - row.endsAt.getTime()) < 1_000;
+}
+
 export interface ApplyScheduleOptions {
   now: number;
   horizonEnd: number;
@@ -781,7 +790,7 @@ async function mirrorPinnedBlocks(
       // pushing here would silently overwrite the user's calendar edit with our stale title.
       // Same rule as detectDrift's: whoever edited last wins; no stamp at all -> the app wins.
       if (snapshot.updatedAt != null && snapshot.updatedAt > row.updatedAt.getTime()) continue;
-      const timesDiffer = snapshot.start !== row.startsAt.getTime() || snapshot.end !== row.endsAt.getTime();
+      const timesDiffer = !sameEventTimes(snapshot, row);
       // A null remote title carries no information (Google drops empty summaries), so only
       // a title we actually saw can count as divergence.
       const titleDiffers = snapshot.title != null && snapshot.title !== row.title;

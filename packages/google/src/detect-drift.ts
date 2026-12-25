@@ -1,5 +1,5 @@
 import type { ScheduledBlock, ScheduledBlockRepository } from '@notreclaim/db';
-import { isPinnedRow, resumesStopped, type MirrorEventState, type MirrorSnapshot } from '@notreclaim/core';
+import { isPinnedRow, resumesStopped, sameEventTimes, type MirrorEventState, type MirrorSnapshot } from '@notreclaim/core';
 import type { GoogleClient } from './client.js';
 import { collectPages } from './pagination.js';
 
@@ -89,7 +89,7 @@ export async function detectDrift(
     const state = observed.get(block.googleEventId);
     if (!state) continue; // all-day: no timed span to compare
 
-    if (state.start === block.startsAt.getTime() && state.end === block.endsAt.getTime()) continue;
+    if (sameEventTimes(state, block)) continue;
     if (!googleWins(state.updatedAt, block)) continue; // app-authoritative: the pinned pass pushes it outbound
 
     await deps.scheduledBlocks.update(userId, block.id, {

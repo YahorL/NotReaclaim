@@ -9,7 +9,7 @@ export {
 } from './limits.js';
 export { computeDesiredSchedule } from './compute.js';
 export type { ComputeHooks } from './compute.js';
-export { applyDesiredSchedule, planLocally, isRowScopedDbError, MirrorEventGone, emptyOutcome } from './apply.js';
+export { applyDesiredSchedule, planLocally, isRowScopedDbError, MirrorEventGone, emptyOutcome, sameEventTimes } from './apply.js';
 export { planAndApply, planDeferred, MAX_ONLINE_PASSES } from './plan-and-apply.js';
 export type { PlanAndApplyArgs, PlanAndApplyResult } from './plan-and-apply.js';
 export { isHeldMirrored, isHeldRow, holdingRepos } from './hold.js';

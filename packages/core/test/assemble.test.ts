@@ -433,6 +433,20 @@ describe('assembleScheduleInput spent', () => {
     expect(input.tasks.find((t) => t.id === 't1')!.durationMs).toBe(1_800_000); // 1h - 30m spent
   });
 
+  it('hands the engine whole seconds when a finished block ends on a fraction of one, and drops a rest under a second', async () => {
+    // Pieces planned before 2026-12-24 were cut to the millisecond (100 minutes in 7: 857.143 s).
+    const remainingAfter = async (finishedMs: number) => {
+      const repos = fakeRepos({
+        settings: makeSettings({ requireStartToTrack: false }),
+        tasks: [makeTask({ id: 'done1', durationMs: 6_000_000 })],
+        blocks: [makeBlock({ taskId: 'done1', startsAt: new Date(NOW - 7_000_000), endsAt: new Date(NOW - 7_000_000 + finishedMs) })],
+      });
+      return (await assembleScheduleInput(repos, 'u1', NOW)).tasks.find((t) => t.id === 'done1')?.durationMs;
+    };
+    expect(await remainingAfter(857_143)).toBe(5_142_000);
+    expect(await remainingAfter(5_999_143)).toBeUndefined();
+  });
+
   it('drops a task whose finished blocks already cover its duration', async () => {
     const input = await assembleScheduleInput(
       fakeRepos({
