@@ -198,6 +198,25 @@ describe('pin_task', () => {
     expect(await h.blocks.findById('u1', out.block.id)).toMatchObject({ endsAt: ny('2026-11-28', '15:30') }); // 120 − 30
   });
 
+  it('pin_task default counts the time left in whole seconds: less than one is none, and a longer rest carries no fraction', async () => {
+    const spentMs = (ms: number) => [blockRow('s1', { startsAt: ny('2026-11-26', '09:00'), endsAt: new Date(ny('2026-11-26', '09:00').getTime() + ms) })];
+    const none = app({ blocks: spentMs(120 * MIN - 142) });
+    await expect(pinTaskTool(none.ctx, { taskId: 't1', start: '2026-11-28T14:00' })).rejects.toMatchObject({
+      name: 'BadRequestError', message: expect.stringMatching(/\(120 of 120 minutes spent\) has no time left/),
+    });
+    expect(await none.allBlocks()).toHaveLength(1);
+
+    // 60 minutes spent and the rest but 142 ms placed by hand.
+    const placed = app({ blocks: [spentRow('s1', 't1', 60), blockRow('p', { pinned: true, endsAt: new Date(ny('2026-11-28', '10:00').getTime() - 142) })] });
+    await expect(pinTaskTool(placed.ctx, { taskId: 't1', start: '2026-11-28T14:00' })).rejects.toMatchObject({
+      name: 'BadRequestError', message: expect.stringMatching(/already running or placed by hand/),
+    });
+
+    const rest = app({ blocks: spentMs(60 * MIN + 143) });
+    const out = await pinTaskTool(rest.ctx, { taskId: 't1', start: '2026-11-28T14:00' });
+    expect(await rest.blocks.findById('u1', out.block.id)).toMatchObject({ endsAt: new Date(ny('2026-11-28', '15:00').getTime() - 1000) });
+  });
+
   it('pin_task default: everything left is running or placed by hand → bad_request saying so, nothing created', async () => {
     const h = app({
       blocks: [

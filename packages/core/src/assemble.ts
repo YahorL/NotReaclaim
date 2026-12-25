@@ -24,7 +24,7 @@ import {
 } from './time-windows.js';
 import { currentWeekStart, edgeTierEnd, expandHabit, horizonEdgeDay, withoutEdgeDay } from './habit-expansion.js';
 import { SettingsRequiredError } from './errors.js';
-import { computeSpentMs, coversTaskTime, isFrozenTaskRow, isPinnedRow } from './spent.js';
+import { computeSpentMs, coversTaskTime, isFrozenTaskRow, isPinnedRow, wholeSecondsLeft } from './spent.js';
 import { isHeldRow } from './hold.js';
 import { planningChunks, planningPerPeriod } from './limits.js';
 
@@ -352,10 +352,7 @@ export async function assembleScheduleInput(
     let remaining = flexible.durationMs - (taskCoverageMs.get(t.id) ?? 0) - spent;
     // Held: keep what is planned, add nothing (see heldTaskIds).
     if (heldTaskIds.has(t.id)) remaining = Math.min(remaining, plannedAheadMs(t.id) + notHereBudgetMs(t.id));
-    // Whole seconds, like the engine's pieces (splitDuration): rows planned before 2026-12-24 can end on
-    // a fraction of one, which would otherwise come back in every piece planned after them. Rounded down,
-    // so a rest under a second is done, not one more piece.
-    remaining = Math.floor(remaining / 1_000) * 1_000;
+    remaining = wholeSecondsLeft(remaining);
     if (remaining <= 0) continue;
     // Listed only once the task is known to reach the engine: one fully covered by pinned
     // blocks never gets there, so it has nothing to be filtered out of downstream.

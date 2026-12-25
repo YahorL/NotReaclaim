@@ -233,6 +233,18 @@ describe('stopPauseFor: whether a Stop pauses its task (2026-12-06/07: the 5-min
     expect(decide({ durationH: 0.25, blocks: [only], stopped: only, press: '09:02' })).toEqual({ untilMs: null, toPlanMs: 0 });
   });
 
+  it('B: less than a second left is nothing, as planning counts it; a whole second is something', () => {
+    // 100 minutes in 7 pieces planned before 2026-12-24 (857.143 s), six done; the last one in whole seconds.
+    const piece = (i: number, start: number, ms: number) => makeBlock({ id: `p${i}`, taskId: 'X', startsAt: new Date(start), endsAt: new Date(start + ms), startedAt: new Date(start), pinned: true });
+    const done = Array.from({ length: 6 }, (_, i) => piece(i, at('08:00') + i * 15 * M, 857_143));
+    const last = piece(6, at('10:00'), 857_000);
+    for (const manual of [false, true]) {
+      expect(decide({ durationH: 100 / 60, blocks: [...done, last], stopped: last, press: '10:04', manual })).toEqual({ untilMs: null, toPlanMs: 0 });
+      const shorter = piece(6, at('10:00'), 856_000); // 1.142 s left
+      expect(decide({ durationH: 100 / 60, blocks: [...done, shorter], stopped: shorter, press: '10:04', manual })).toEqual({ untilMs: at('10:45'), toPlanMs: 1000 });
+    }
+  });
+
   it('B follows the tracking mode\'s spent rule: a finished never-Started block counts in automatic tracking only', () => {
     const before = row('a', '08:00', '08:45', null);
     const b = row('b', '09:00', '10:00');

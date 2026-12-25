@@ -9,7 +9,7 @@
  */
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import * as z from 'zod';
-import { computeSpentMs, coversTaskTime, horizonEndMs, planningHorizonDays } from '@notreclaim/core';
+import { computeSpentMs, coversTaskTime, horizonEndMs, planningHorizonDays, wholeSecondsLeft } from '@notreclaim/core';
 import { NotFoundError, type ScheduledBlock, type Settings, type Task } from '@notreclaim/db';
 import { BadRequestError } from '../../errors.js';
 import { createPinnedBlock, updateBlock, type BlockPatch, type UpdateBlockResult } from '../../services/blocks.js';
@@ -78,7 +78,7 @@ export interface PinTaskInput {
  * horizon only Started ones). A running Started block is not spent until it ends, so its whole
  * length is subtracted (its elapsed part as well as the part still to come), and a Started block
  * ahead holds the task the same way (assemble's held task): pinning more on top would double-book
- * that time. At least 15 minutes and at most MAX_DURATION_MINUTES (one week); nothing left is a
+ * that time. In whole seconds (wholeSecondsLeft). At least 15 minutes and at most MAX_DURATION_MINUTES (one week); nothing left is a
  * BadRequestError that says why.
  */
 async function defaultPinMs(ctx: ToolContext, task: Pick<Task, 'id' | 'durationMs'>, settings: Settings): Promise<number> {
@@ -91,13 +91,13 @@ async function defaultPinMs(ctx: ToolContext, task: Pick<Task, 'id' | 'durationM
     .filter((b) => coversTaskTime(b, now, settings, horizonEnd))
     .reduce((sum, b) => sum + (b.endsAt.getTime() - b.startsAt.getTime()), 0);
   const minutes = (ms: number) => Math.round(ms / MINUTE_MS);
-  if (task.durationMs - spentMs <= 0) {
+  if (wholeSecondsLeft(task.durationMs - spentMs) <= 0) {
     throw new BadRequestError(
       `Task ${task.id} (${minutes(spentMs)} of ${minutes(task.durationMs)} minutes spent) ` +
         'has no time left — pass durationMinutes explicitly',
     );
   }
-  const leftMs = task.durationMs - spentMs - coveredMs;
+  const leftMs = wholeSecondsLeft(task.durationMs - spentMs - coveredMs);
   if (leftMs <= 0) {
     throw new BadRequestError(
       `Task ${task.id}: the ${minutes(task.durationMs - spentMs)} minutes it has left are already running or placed by hand ` +

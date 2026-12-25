@@ -99,6 +99,21 @@ describe('Stop says whether it paused the task (taskPausedUntil), and pauses onl
     expect(res.json()).toMatchObject({ id: 'b1', taskPausedUntil: '2026-01-05T09:45:00.000Z' });
   });
 
+  it('a leftover fraction of a second (pieces planned before 2026-12-24) is nothing to wait for: no pause, and an earlier one is cleared', async () => {
+    // 100 minutes in 7: six pieces of 857.143 s done, the last one in whole seconds (10:00:00–10:14:17).
+    const piece = (id: string, from: number, ms: number) => ({ ...started(id, 'tX', '08:00', '08:01'), startsAt: new Date(from), endsAt: new Date(from + ms), startedAt: new Date(from), engineKey: null });
+    const done = Array.from({ length: 6 }, (_, i) => piece(`d${i}`, iso('08:00').getTime() + i * 900_000, 857_143));
+    const s = await session({
+      blocks: [...done, piece('last', iso('10:00').getTime(), 857_000)],
+      tasks: [task('tX', { durationMs: 6_000_000, minChunkMs: 600_000, maxChunkMs: 900_000, pausedUntil: iso('11:00') })],
+    });
+    const res = await s.send('POST', '/schedule/last/stop', '10:04');
+    expect(res.json()).toMatchObject({ endsAt: '2026-01-05T10:14:17.000Z', taskPausedUntil: null });
+    expect(await s.pausedUntil('tX')).toBeNull();
+    await planLocally(s.ctx.deps.repos, s.ctx.scheduledBlocks, 'u1', iso('10:15').getTime());
+    expect(await s.rows()).toHaveLength(7); // planning agrees: nothing more
+  });
+
   for (const manual of [false, true]) {
     const mode = manual ? 'manual' : 'automatic';
     it(`${mode}: Stop exactly 5 minutes before the planned end (or later) pauses nothing; the later part stays`, async () => {

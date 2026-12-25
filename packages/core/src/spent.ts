@@ -21,6 +21,17 @@ export function computeSpentMs(
 }
 
 /**
+ * How much of a task is left to plan, from its duration minus what is spent and covered: whole seconds,
+ * like the engine's pieces (splitDuration), rounded down. Rows planned before 2026-12-24 can end on a
+ * fraction of a second, which would otherwise come back in every piece planned after them; a rest under
+ * a second is nothing. Shared by assemble, Stop's pause decision (block-timer.ts stopPauseFor) and
+ * the MCP pin_task default, so none of them sees a rest the planner does not.
+ */
+export function wholeSecondsLeft(leftMs: number): number {
+  return Math.floor(leftMs / 1_000) * 1_000;
+}
+
+/**
  * Whether planning treats a row as pinned: pinned, or Started (decision 2026-11-30). A Started block
  * is the user's tracked work: never moved, swept or replaced by a replan, busy time and coverage
  * for its task, whatever its `pinned` flag says — rows left un-pinned by the old Unpin button

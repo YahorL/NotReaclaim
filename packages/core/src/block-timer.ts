@@ -1,5 +1,5 @@
 import type { ScheduledBlock } from '@notreclaim/db';
-import { computeSpentMs, coversTaskTime } from './spent.js';
+import { computeSpentMs, coversTaskTime, wholeSecondsLeft } from './spent.js';
 import { QUARTER_HOUR_MS, round15 } from './time-windows.js';
 
 const SECOND_MS = 1_000;
@@ -155,7 +155,7 @@ export const STOP_PAUSE_LEAD_MS = 5 * MINUTE_MS;
  *   over its other finished blocks), minus the stopped block at its new length (spent, or pinned
  *   coverage while its floor end is still ahead), minus the full length of its other parts that
  *   cover time as planning counts them (spent.ts coversTaskTime: pinned, Started or running, not
- *   ended; beyond the horizon only Started ones).
+ *   ended; beyond the horizon only Started ones), in whole seconds (spent.ts wholeSecondsLeft).
  */
 export function stopPauseFor(input: {
   task: { id: string; durationMs: number; status: string };
@@ -172,10 +172,10 @@ export function stopPauseFor(input: {
   const coveredAheadMs = others
     .filter((b) => coversTaskTime(b, now, { requireStartToTrack }, input.horizonEndMs))
     .reduce((sum, b) => sum + (b.endsAt.getTime() - b.startsAt.getTime()), 0);
-  const toPlanMs = task.durationMs
+  const toPlanMs = wholeSecondsLeft(task.durationMs
     - computeSpentMs(task.id, others, requireStartToTrack, now)
     - (newEndMs - stopped.startsAt.getTime())
-    - coveredAheadMs;
+    - coveredAheadMs);
   const inPlan = task.status === 'pending' || task.status === 'scheduled';
   const early = stopped.endsAt.getTime() - now > STOP_PAUSE_LEAD_MS;
   return { untilMs: inPlan && early && toPlanMs > 0 ? stopPauseUntilMs(now, newEndMs) : null, toPlanMs };
