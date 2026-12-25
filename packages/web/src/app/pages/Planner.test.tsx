@@ -1258,6 +1258,37 @@ describe('Planner: automatic tracking (U4)', () => {
   });
 });
 
+describe('Planner: the detail card follows the clock', () => {
+  it.each([['manual', true], ['automatic', false]])('%s tracking: the open card of a Started block turns from "In progress" to "Ended" when its end passes, with nothing refetched', async (_label, requireStartToTrack) => {
+    let clock = NOW;
+    const end = NOW + 60_000;
+    const row: ScheduledBlock = { ...blocks[0]!, pinned: true, startsAt: new Date(NOW - 1_800_000).toISOString(), endsAt: new Date(end).toISOString(), startedAt: new Date(NOW - 1_800_000).toISOString() };
+    const getSchedule = vi.fn(async () => [row]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      renderWithProviders(<Planner now={() => clock} />, { api: makeApi({
+        getSettings: vi.fn(async () => ({ requireStartToTrack, timezone: 'UTC', dayStartMinute: 0 })), getSchedule,
+      }) });
+      const round = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      for (let i = 0; i < 10; i++) await round(10); // the queries land
+      const tile = within(screen.getByTestId('block-layer')).getAllByTestId('event-block').find((b) => b.textContent?.includes(row.title))!;
+      fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
+      fireEvent.pointerUp(tile, { clientX: 40, clientY: 80, pointerId: 1 });
+      expect(screen.getByTestId('detail-chip')).toHaveTextContent('Task · In progress');
+      expect(screen.getByTestId('detail-stop')).toBeInTheDocument();
+      const fetches = getSchedule.mock.calls.length;
+      clock = end + 1;
+      await round(60_001);
+      expect(screen.getByTestId('detail-chip')).toHaveTextContent('Task · Ended');
+      expect(screen.queryByTestId('detail-stop')).toBeNull();
+      expect(tile).not.toHaveAttribute('data-running');
+      expect(getSchedule).toHaveBeenCalledTimes(fetches);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('Planner: the panel\'s "Next:" follows the clock', () => {
   beforeEach(() => { localStorage.removeItem('nr.plannerPanelHidden'); });
   it('does not name a block just Started or stopped whose snapped start is still ahead, whatever week is shown', async () => {

@@ -59,6 +59,13 @@ describe('blockVariant (spec §3 matrix)', () => {
     expect(blockVariant({ kind: 'task', pinned: true, started: true }).chip).toBe('Task · In progress');
   });
 
+  it('a started task that has ended reads "Ended", not "In progress"; a stopped one still "Stopped"; one never Started is unchanged', () => {
+    expect(blockVariant({ kind: 'task', pinned: true, started: true, ended: true })).toMatchObject({ chip: 'Task · Ended', icon: 'pin' });
+    expect(blockVariant({ kind: 'task', pinned: true, started: true, stopped: true, ended: true }).chip).toBe('Task · Stopped');
+    expect(blockVariant({ kind: 'task', pinned: true, ended: true }).chip).toBe('Task · Pinned');
+    expect(blockVariant({ kind: 'task', ended: true }).chip).toBe('Task · Auto-scheduled');
+  });
+
   it('a stopped task reads "Stopped", Started or not; it keeps the pin', () => {
     expect(blockVariant({ kind: 'task', pinned: true, started: true, stopped: true })).toMatchObject({ chip: 'Task · Stopped', icon: 'pin' });
     expect(blockVariant({ kind: 'task', pinned: true, stopped: true }).chip).toBe('Task · Stopped');

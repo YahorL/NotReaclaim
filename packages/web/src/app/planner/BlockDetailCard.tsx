@@ -74,7 +74,9 @@ export function BlockDetailCard({
   detail, zone, task = null, autoFocus = false, onClose, onOpenTask, onOpenEvent, onOpenHabits, onUnpin, onStop, onDelete, inSheet = false, className = '',
 }: BlockDetailCardProps) {
   // A piece running without a Start (automatic tracking) is in progress too.
-  const v = blockVariant({ kind: detail.kind, source: detail.source, pinned: detail.pinned, started: detail.running || detail.started, stopped: detail.stopped });
+  const v = blockVariant({
+    kind: detail.kind, source: detail.source, pinned: detail.pinned, started: detail.running || detail.started, stopped: detail.stopped, ended: detail.past,
+  });
   const headingRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (autoFocus) headingRef.current?.focus({ preventScroll: true });

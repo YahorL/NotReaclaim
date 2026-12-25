@@ -12,6 +12,8 @@ export interface BlockVariantInput {
   started?: boolean;
   /** A task block ended early (`stoppedAt`); it says so for good, also once its end has passed. */
   stopped?: boolean;
+  /** Its end has passed: a Started one is no longer in progress. */
+  ended?: boolean;
   /** Category colour of the block's task (user data, inline style). */
   accent?: string;
 }
@@ -34,7 +36,7 @@ export interface BlockVariant {
  * are movable. Pinned task/habit blocks keep the dashed movable look (plus a pin and a slightly
  * stronger fill) — a pin is "the scheduler won't move it", not "you can't".
  */
-export function blockVariant({ kind, source = null, pinned = false, started = false, stopped = false, accent }: BlockVariantInput): BlockVariant {
+export function blockVariant({ kind, source = null, pinned = false, started = false, stopped = false, ended = false, accent }: BlockVariantInput): BlockVariant {
   if (kind === 'meeting') {
     const locked = source === 'google';
     return {
@@ -65,6 +67,6 @@ export function blockVariant({ kind, source = null, pinned = false, started = fa
     style,
     locked: false,
     icon: pinned ? 'pin' : null,
-    chip: stopped ? 'Task · Stopped' : started ? 'Task · In progress' : pinned ? 'Task · Pinned' : 'Task · Auto-scheduled',
+    chip: stopped ? 'Task · Stopped' : started ? (ended ? 'Task · Ended' : 'Task · In progress') : pinned ? 'Task · Pinned' : 'Task · Auto-scheduled',
   };
 }
