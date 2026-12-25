@@ -2,6 +2,9 @@ import type { ScheduledBlock } from '@notreclaim/db';
 import { computeSpentMs, coversTaskTime } from './spent.js';
 import { QUARTER_HOUR_MS, round15 } from './time-windows.js';
 
+const SECOND_MS = 1_000;
+const MINUTE_MS = 60_000;
+
 export interface StartBlockPatch {
   pinned: true;
   startedAt: Date;
@@ -26,6 +29,8 @@ export interface StartBlockPatch {
  * such an end the same way.
  * `from` replaces round15(now) as the candidate start in both branches (see exactStartMs); the
  * clamp then applies to it the same way, so the start is the later of the two.
+ * A block so short that it would be over before the press even so begins at the press instead
+ * (shortStartMs), so a block is never already over when it is Started.
  * `keepBegun` (automatic tracking, or a stopped block Started again: its time already counts): a
  * block that has begun keeps its times (stamp and pin only).
  */
@@ -38,6 +43,8 @@ export function startBlockPatch(
   // `keepBegun` (automatic tracking, decision 2026-11-30): a block that has already begun has been
   // counting since its start, so Start only stamps and pins it — its start and minutes are kept.
   if (keepBegun && startsAtMs <= now) return patch;
+  const short = shortStartMs(startsAtMs, endsAtMs, now, recentEnds, from);
+  if (short != null) return { ...patch, startsAt: new Date(short), endsAt: new Date(short + (endsAtMs - startsAtMs)) };
   let start = now < startsAtMs ? Math.min(snapped, startsAtMs) : snapped;
   const counted = recentEnds.filter((end) => end > start && end <= now);
   if (counted.length > 0) {
@@ -55,8 +62,26 @@ export function startBlockPatch(
   return patch;
 }
 
-const SECOND_MS = 1_000;
-const MINUTE_MS = 60_000;
+/**
+ * Start on a block still to come that is shorter than the distance Start would move it back: moved to
+ * the snapped start (`from`, raised to a counted end in `recentEnds`, see startBlockPatch) and keeping
+ * its length, it would already be over at the press (5 minutes at 10:30, Start at 10:06:30 →
+ * 10:00–10:05), so the work it was Started for would not count. It begins at the current minute
+ * instead, truncated like exactStartMs (10:06–10:11); the current second for a block under a minute
+ * long, `now` for one under a second. Null for every other block, which keeps its snapped start: also
+ * one that has begun (Start keeps its end, which lies ahead) or is about to (it keeps its times).
+ * The caller treats this start as exact (running-pieces.ts): the block worked on until now ends there.
+ */
+export function shortStartMs(
+  startsAtMs: number, endsAtMs: number, now: number, recentEnds: number[] = [], from: number = round15(now),
+): number | null {
+  const lengthMs = endsAtMs - startsAtMs;
+  const snapped = Math.max(from, ...recentEnds.filter((end) => end <= now));
+  if (startsAtMs <= now || snapped + lengthMs > now) return null;
+  const minute = Math.floor(now / MINUTE_MS) * MINUTE_MS;
+  const second = Math.floor(now / SECOND_MS) * SECOND_MS;
+  return [minute, second].find((start) => start + lengthMs > now) ?? now;
+}
 
 /**
  * Start at the exact minute (automatic tracking, owner decision). `startsToCut` are the starts of

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { computeDesiredSchedule, exactStartMs, horizonEndMs, isStoppable, planningHorizonDays, startBlockPatch, stopBlockEndMs, stopPauseFor } from '@notreclaim/core';
+import { computeDesiredSchedule, exactStartMs, horizonEndMs, isStoppable, planningHorizonDays, shortStartMs, startBlockPatch, stopBlockEndMs, stopPauseFor } from '@notreclaim/core';
 import { NotFoundError, type ScheduledBlock, type UpdateScheduledBlockInput } from '@notreclaim/db';
 import type { AppDeps, AfterMutation } from './app.js';
 import { isMirrored, prefetchAccessToken, type PrefetchedToken } from './google-writeback.js';
@@ -126,7 +126,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
    * block begins at the latest (running-pieces.ts); an auto piece begun less than 7.5 minutes
    * ago is deleted, and so is a Started block begun under 7.5 minutes ago (owner decision "Remove
    * X's block": its task returns to automatic planning); a hand-placed block never Started never
-   * is, nor one the user had stopped (its record stays, 2026-12-23). A kept hand-placed or Started
+   * is, nor one the user had stopped (its record stays, 2026-12-23). A block too short to still be
+   * running from round15(now) begins at the exact minute, and they end there (shortStartMs; both modes). A kept hand-placed or Started
    * block that begins at or after the snapped start would be left whole beside it, so then the Started block begins at the exact minute instead
    * (exactStartMs) and every running block begun before that ends exactly there; one begun within
    * the current second is still left whole. Manual tracking: only the block itself is written. In
@@ -170,6 +171,9 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       let patch: UpdateScheduledBlockInput = alreadyStarted
         ? { pinned: true }
         : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, undefined, automatic || row.stoppedAt != null);
+      // A block too short for its snapped start begins at the press, an exact start like exactStartMs's:
+      // the running blocks end exactly there, so the minutes since the snapped start stay on them.
+      const short = shortStartMs(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds) != null;
       if (!automatic) {
         // Manual tracking (decision 2026-11-30): a Started block still running ends at the hand-over
         // (no 15-minute Stop-floor overlap); begun under 7.5 minutes ago it is removed, as in
@@ -182,8 +186,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
         const from = snappedStart == null ? null : exactStartMs(now, targets
           .filter((b) => !deletedOnStart(b, now)).map((b) => recordStartMs(b, recentEnds)).filter((s) => s >= snappedStart));
         const exactPatch = from == null ? null : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, from);
-        const exact = exactPatch?.startsAt != null;
-        if (exact) patch = exactPatch!;
+        if (exactPatch?.startsAt != null) patch = exactPatch;
+        const exact = short || exactPatch?.startsAt != null;
         const started = { start: (patch.startsAt ?? row.startsAt).getTime(), exact, recentEnds };
         const ended = await endRunningPieces(app, deps, userId, now, targets, token, started, removedPieces);
         if (ended === 'needs-token') return 'needs-token' as const;
@@ -203,8 +207,8 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
           .map((b) => recordStartMs(b, recentEnds)).filter((s) => s >= snappedStart));
         const exactPatch = from == null ? null : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, from);
         // No startsAt: the block has already ended at that start; Start keeps round15 as before.
-        const exact = exactPatch?.startsAt != null;
-        if (exact) patch = exactPatch!;
+        if (exactPatch?.startsAt != null) patch = exactPatch;
+        const exact = short || exactPatch?.startsAt != null;
         // Start kept a begun piece's start (keepBegun, decision 2026-11-30): the OTHER running blocks
         // end at the hand-over MOMENT — the exact minute (the current second when one began within
         // it) — not at the piece's old start, where a block begun after that start would be kept

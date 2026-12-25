@@ -215,6 +215,41 @@ describe('manual tracking: Start ends a running Started block at the hand-over',
   });
 });
 
+// A 5-minute block snapped to 10:00 is over by 10:05: Started at 10:06:30 it was over at once, the work
+// after it uncounted, and the block worked on before ended at 10:00.
+describe('Start on a block too short for its snapped start: it begins at the press (both modes)', () => {
+  const short = () => block({ id: 'y', taskId: 'tY', engineKey: 'task:tY:0', startsAt: iso('10:30'), endsAt: iso('10:35') });
+  const press = async (blocks: ScheduledBlock[], manual: boolean) => {
+    const a = await app(blocks, '10:06', { manual });
+    a.setClock('10:06', 30_000);
+    const res = await a.send('POST', '/schedule/y/start');
+    expect(res.statusCode).toBe(200);
+    return { a, y: res.json() };
+  };
+
+  it.each([['automatic', false], ['manual', true]])('%s: pressed at 10:06:30 → 10:06–10:11, still running and stoppable', async (_label, manual) => {
+    const { a, y } = await press([short()], manual);
+    expect(y).toMatchObject({ startsAt: '2026-01-05T10:06:00.000Z', endsAt: '2026-01-05T10:11:00.000Z', startedAt: '2026-01-05T10:06:30.000Z', pinned: true });
+    expect((await a.send('POST', '/schedule/y/stop')).statusCode).toBe(200);
+  });
+
+  it.each([
+    ['automatic, an auto piece', false, () => block({ id: 'x', startsAt: iso('09:50'), endsAt: iso('10:20') })],
+    ['automatic, a Started block', false, () => started('x', '09:50', '10:20')],
+    ['manual, a Started block', true, () => started('x', '09:50', '10:20')],
+  ])('%s running since 09:50 ends exactly there: no minute counted twice or nowhere', async (_label, manual, x) => {
+    const { a, y } = await press([x(), short()], manual);
+    expect(y).toMatchObject({ startsAt: '2026-01-05T10:06:00.000Z', endsAt: '2026-01-05T10:11:00.000Z' });
+    expect(await a.row('x')).toMatchObject({ startsAt: iso('09:50'), endsAt: iso('10:06') });
+  });
+
+  it('a 15-minute block is snapped as before (10:00–10:15), and the running one ends there', async () => {
+    const { a, y } = await press([started('x', '09:50', '10:20'), { ...short(), endsAt: iso('10:45') }], false);
+    expect(y).toMatchObject({ startsAt: '2026-01-05T10:00:00.000Z', endsAt: '2026-01-05T10:15:00.000Z' });
+    expect(await a.row('x')).toMatchObject({ endsAt: iso('10:00') });
+  });
+});
+
 describe('a legacy UN-pinned Started block counts as pinned on the server too (review A, 2026-11-30)', () => {
   it('manual tracking: completing its task ends it like any running Started block (Stop\'s write)', async () => {
     const a = await app([started('x', '09:00', '10:00', { pinned: false })], '09:30', { manual: true, tasks: ['t-x'] });

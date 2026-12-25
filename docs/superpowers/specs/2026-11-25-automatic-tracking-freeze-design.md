@@ -147,7 +147,7 @@ Without the stable keys of §3, the automatic polled day costs 1 insert and 1 de
 
 | Case | Result |
 |---|---|
-| `now < startsAt` and `round15(now) < startsAt` | The block **moves** to `round15(now)` and keeps its length. This also applies to a block planned for another day. |
+| `now < startsAt` and `round15(now) < startsAt` | The block **moves** to `round15(now)` and keeps its length. This also applies to a block planned for another day. A block so short that it would then already be over begins at the exact minute instead (`shortStartMs`, 2026-12-24: 5 minutes, Start at 10:06:30 → 10:06–10:11). |
 | `now < startsAt` but `round15(now) ≥ startsAt` (pressed within 7.5 minutes of a start that is not on the quarter grid, e.g. 09:08 for 09:10) | Its times are kept: Start never pushes a block later than planned. |
 | `startsAt ≤ now`, including `now == startsAt` | As before: the start is pulled to `round15(now)` and the end is kept. That shortens the block, or grows it by up to 7.5 minutes when round15 lands before an off-grid start. If `round15(now) ≥ endsAt`, the times are left alone. |
 | The moved block overlaps whatever follows | No clamping. The replan plans around a Started block. |

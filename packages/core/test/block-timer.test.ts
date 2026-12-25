@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { exactStartMs, startBlockPatch, stopBlockEndMs } from '../src/block-timer.js';
+import { exactStartMs, shortStartMs, startBlockPatch, stopBlockEndMs } from '../src/block-timer.js';
 
 const at = (hm: string) => Date.parse(`2026-01-05T${hm}:00.000Z`);
 
@@ -212,5 +212,59 @@ describe('stopBlockEndMs', () => {
 
   it('the original end wins over the start + 15 min floor for a block shorter than 15 min', () => {
     expect(stopBlockEndMs(at('09:00'), at('09:10'), at('08:00'))).toBe(at('09:10'));
+  });
+});
+
+describe('Start never leaves a block already over at the press (shortStartMs)', () => {
+  const S = 1000;
+  const M = 60 * S;
+  const spanOf = (startsAt: number, endsAt: number, now: number, recentEnds: number[] = [], from?: number) => {
+    const patch = startBlockPatch(startsAt, endsAt, now, recentEnds, from);
+    return [(patch.startsAt ?? new Date(startsAt)).getTime(), (patch.endsAt ?? new Date(endsAt)).getTime()];
+  };
+
+  it('a 5-minute block pressed at 10:06:30: 10:06–10:11, not the 10:00–10:05 that is over', () => {
+    const now = at('10:06') + 30 * S;
+    expect(startBlockPatch(at('10:30'), at('10:35'), now)).toStrictEqual({
+      pinned: true, startedAt: new Date(now), startsAt: new Date(at('10:06')), endsAt: new Date(at('10:11')),
+    });
+  });
+
+  it('exactly over at the press counts as over; one that still runs, however briefly, keeps its snapped start', () => {
+    expect(spanOf(at('10:30'), at('10:35'), at('10:05'))).toEqual([at('10:05'), at('10:10')]);
+    expect(spanOf(at('10:30'), at('10:35'), at('10:05') - 1)).toEqual([at('10:00'), at('10:05')]);
+    expect(spanOf(at('10:30'), at('10:38'), at('10:07'))).toEqual([at('10:00'), at('10:08')]);
+  });
+
+  it('judged after the recentEnds clamp: a counted end that leaves the block running keeps the start there', () => {
+    expect(spanOf(at('10:30'), at('10:35'), at('10:07'), [at('10:04')])).toEqual([at('10:04'), at('10:09')]);
+    expect(spanOf(at('10:30'), at('10:35'), at('10:07'), [at('10:01')])).toEqual([at('10:07'), at('10:12')]);
+  });
+
+  it('a block under a minute begins at the current second, one under a second at the press', () => {
+    const now = at('10:06') + 30 * S + 700;
+    expect(spanOf(at('10:30'), at('10:30') + 10 * S, now)).toEqual([at('10:06') + 30 * S, at('10:06') + 40 * S]);
+    expect(spanOf(at('10:30'), at('10:30') + 500, now)).toEqual([now, now + 500]);
+  });
+
+  it('holds for every length, press and start, with or without counted ends; a block of 7.5 minutes or more is untouched', () => {
+    for (let length = 30 * S; length <= 20 * M; length += 30 * S) {
+      for (let now = at('10:00'); now < at('10:15'); now += 25 * S) {
+        for (const startsAt of [now + 10 * S, now + 6 * M, at('12:00')]) {
+          for (const recentEnds of [[], [now - 3 * M], [now]]) {
+            const [start, end] = spanOf(startsAt, startsAt + length, now, recentEnds);
+            expect(end! > now).toBe(true);
+            expect(end! - start!).toBe(length);
+            expect(start! <= startsAt).toBe(true);
+            if (length >= 7.5 * M) expect(shortStartMs(startsAt, startsAt + length, now, recentEnds)).toBeNull();
+          }
+        }
+      }
+    }
+  });
+
+  it('never applies to a block that has begun or that keeps its times', () => {
+    expect(shortStartMs(at('10:05'), at('10:10'), at('10:07'))).toBeNull();
+    expect(shortStartMs(at('10:10'), at('10:15'), at('10:08'))).toBeNull(); // round15 = 10:15, after its start
   });
 });
