@@ -76,7 +76,7 @@ describe('BlockDetailCard', () => {
   });
 
   it('a Started block (pinned) that has ended: no Unpin (decision 2026-11-30) — "Remove from record" instead', () => {
-    const p = renderCard({ pinned: true, started: true, running: false, past: true });
+    const p = renderCard({ pinned: true, started: true, running: false, past: true, ended: true });
     expect(screen.getByTestId('detail-chip')).toHaveTextContent('Task · Ended');
     expect(screen.queryByTestId('detail-unpin')).toBeNull();
     expect(screen.getByTestId('detail-delete')).toHaveTextContent('Remove from record');
@@ -99,7 +99,7 @@ describe('BlockDetailCard', () => {
   });
 
   it('a stopped block: "Task · Stopped", also once it is past', () => {
-    renderCard({ pinned: true, started: true, stopped: true, running: false, past: true });
+    renderCard({ pinned: true, started: true, stopped: true, running: false, past: true, ended: true });
     expect(screen.getByTestId('detail-chip')).toHaveTextContent('Task · Stopped');
   });
 

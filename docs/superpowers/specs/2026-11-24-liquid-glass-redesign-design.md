@@ -106,7 +106,7 @@ All blocks: `rounded-event`, `px-[9px] py-1.5`, time label 11px tabular, title 1
 | Pinned task | block, `taskId`, `pinned` | `.block-task` dashed + slightly stronger fill (`bg-fg/[.08]`) | pin | Yes | yes | select | "Task · Pinned" | **Unpin** + Delete *(2026-12-19; "Not here" while still to come)* | `data-kind=task data-pinned=true` |
 | Habit | block, `habitId`, `!pinned` | `.block-habit` dashed lime/olive | — | Yes | yes | select | "Habit · Movable" | Delete block | `data-kind=habit data-pinned=false` |
 | Pinned habit | block, `habitId`, `pinned` | `.block-habit` + pin | pin | Yes | yes | select | "Habit · Pinned" | **Unpin** + Delete *(2026-12-19; "Not here" while still to come)* | `data-kind=habit data-pinned=true` |
-| Started task | block with `startedAt != null` | task look + 3px accent left bar + "Now" dot when running | play/clock | Yes (unchanged rules) | yes | select | "Task · In progress" ("Task · Ended" once its end has passed) | Stop (if running) / Unpin | `data-started=true` |
+| Started task | block with `startedAt != null` | task look + 3px accent left bar + "Now" dot when running | play/clock | Yes (unchanged rules) | yes | select | "Task · In progress" ("Task · Ended" once its end has passed; with automatic tracking a block never Started reads the same, 2026-12-25) | Stop (if running) / Unpin | `data-started=true` |
 
 Hover × delete stays on every block that has `onDelete` today. *(Updated 2026-12-19, owner decision: a touch screen shows no × on any tile — a tap opens the detail card, whose Delete replaces it. A fine pointer keeps the hover ×.)* The R9 Unpin button becomes the pin icon button (aria-label "Unpin") — still a separate `<button>`, never nested inside the block's focus target (see §5.2 structure).
 

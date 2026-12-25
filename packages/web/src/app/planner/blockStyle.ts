@@ -12,7 +12,7 @@ export interface BlockVariantInput {
   started?: boolean;
   /** A task block ended early (`stoppedAt`); it says so for good, also once its end has passed. */
   stopped?: boolean;
-  /** Its end has passed: a Started one is no longer in progress. */
+  /** A task block that ran to its end (the caller decides which ones ran: see BlockDetail.ended). */
   ended?: boolean;
   /** Category colour of the block's task (user data, inline style). */
   accent?: string;
@@ -67,6 +67,6 @@ export function blockVariant({ kind, source = null, pinned = false, started = fa
     style,
     locked: false,
     icon: pinned ? 'pin' : null,
-    chip: stopped ? 'Task · Stopped' : started ? (ended ? 'Task · Ended' : 'Task · In progress') : pinned ? 'Task · Pinned' : 'Task · Auto-scheduled',
+    chip: stopped ? 'Task · Stopped' : ended ? 'Task · Ended' : started ? 'Task · In progress' : pinned ? 'Task · Pinned' : 'Task · Auto-scheduled',
   };
 }

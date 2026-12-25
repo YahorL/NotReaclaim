@@ -19,6 +19,12 @@ export interface BlockDetail {
   running: boolean;
   /** A task block ended early (`stoppedAt`): no longer in progress. */
   stopped?: boolean;
+  /**
+   * A task block that ran and whose end has passed: a Started one, and with automatic tracking any
+   * other too (its time counted; owner decision 2026-12-25). One never Started with manual tracking
+   * never ran, so it is not.
+   */
+  ended?: boolean;
   /** A task block that has ended or was stopped: its Delete removes it from the record (decision 2026-11-30). */
   past?: boolean;
   /** A task block or habit occurrence still to come: its Delete is "Not here" (2026-12-01). */
@@ -75,7 +81,7 @@ export function BlockDetailCard({
 }: BlockDetailCardProps) {
   // A piece running without a Start (automatic tracking) is in progress too.
   const v = blockVariant({
-    kind: detail.kind, source: detail.source, pinned: detail.pinned, started: detail.running || detail.started, stopped: detail.stopped, ended: detail.past,
+    kind: detail.kind, source: detail.source, pinned: detail.pinned, started: detail.running || detail.started, stopped: detail.stopped, ended: detail.ended,
   });
   const headingRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {

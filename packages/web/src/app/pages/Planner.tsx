@@ -317,7 +317,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
       const stopped = b.stoppedAt != null;
       return { key: selectedKey, kind: cls.kind, source: null, title: b.title, startMs: Date.parse(b.startsAt), endMs,
         pinned: cls.pinned, started: b.startedAt != null, running: isRunningBlock(b, nowMs, trackingMode), taskId: b.taskId, event: null,
-        stopped, past: b.taskId != null && (stopped || endMs <= nowMs),
+        stopped, ended: b.taskId != null && endMs <= nowMs && (b.startedAt != null || trackingMode === 'automatic'), past: b.taskId != null && (stopped || endMs <= nowMs),
         future: (b.taskId != null || b.habitId != null) && Date.parse(b.startsAt) > nowMs };
     }
     const ev = (calendar.data ?? []).find((x) => `e:${x.id}` === selectedKey);

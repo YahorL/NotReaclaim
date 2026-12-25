@@ -1259,10 +1259,22 @@ describe('Planner: automatic tracking (U4)', () => {
 });
 
 describe('Planner: the detail card follows the clock', () => {
-  it.each([['manual', true], ['automatic', false]])('%s tracking: the open card of a Started block turns from "In progress" to "Ended" when its end passes, with nothing refetched', async (_label, requireStartToTrack) => {
+  const STARTED = { pinned: true, startedAt: new Date(NOW - 1_800_000).toISOString() };
+  // Never Started: automatic tracking counts it all the same, so it has ended too (owner decision
+  // 2026-12-25). In manual tracking it never ran: its label stays.
+  it.each([
+    ['manual: a Started block', true, STARTED, 'Task · In progress', 'Task · Ended'],
+    ['automatic: a Started block', false, STARTED, 'Task · In progress', 'Task · Ended'],
+    ['automatic: a never-Started, un-pinned block', false, { pinned: false }, 'Task · In progress', 'Task · Ended'],
+    ['automatic: a never-Started, pinned block', false, { pinned: true }, 'Task · In progress', 'Task · Ended'],
+    ['automatic: a stopped block', false, { ...STARTED, stoppedAt: new Date(NOW - 60_000).toISOString() }, 'Task · Stopped', 'Task · Stopped'],
+    ['manual: a never-Started, un-pinned block', true, { pinned: false }, 'Task · Auto-scheduled', 'Task · Auto-scheduled'],
+    ['manual: a never-Started, pinned block', true, { pinned: true }, 'Task · Pinned', 'Task · Pinned'],
+    ['automatic: a habit occurrence', false, { taskId: null, habitId: 'h1' }, 'Habit · Movable', 'Habit · Movable'],
+  ] as const)('%s: the open card shows the right label before the end and, by itself, after it, with nothing refetched', async (_label, requireStartToTrack, over, during, after) => {
     let clock = NOW;
     const end = NOW + 60_000;
-    const row: ScheduledBlock = { ...blocks[0]!, pinned: true, startsAt: new Date(NOW - 1_800_000).toISOString(), endsAt: new Date(end).toISOString(), startedAt: new Date(NOW - 1_800_000).toISOString() };
+    const row: ScheduledBlock = { ...blocks[0]!, startsAt: new Date(NOW - 1_800_000).toISOString(), endsAt: new Date(end).toISOString(), startedAt: null, ...over };
     const getSchedule = vi.fn(async () => [row]);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -1274,18 +1286,31 @@ describe('Planner: the detail card follows the clock', () => {
       const tile = within(screen.getByTestId('block-layer')).getAllByTestId('event-block').find((b) => b.textContent?.includes(row.title))!;
       fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
       fireEvent.pointerUp(tile, { clientX: 40, clientY: 80, pointerId: 1 });
-      expect(screen.getByTestId('detail-chip')).toHaveTextContent('Task · In progress');
-      expect(screen.getByTestId('detail-stop')).toBeInTheDocument();
+      expect(screen.getByTestId('detail-chip')).toHaveTextContent(during);
+      expect(screen.queryByTestId('detail-stop') !== null).toBe(during === 'Task · In progress');
       const fetches = getSchedule.mock.calls.length;
       clock = end + 1;
       await round(60_001);
-      expect(screen.getByTestId('detail-chip')).toHaveTextContent('Task · Ended');
+      expect(screen.getByTestId('detail-chip')).toHaveTextContent(after);
       expect(screen.queryByTestId('detail-stop')).toBeNull();
       expect(tile).not.toHaveAttribute('data-running');
       expect(getSchedule).toHaveBeenCalledTimes(fetches);
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('Planner: the detail card of a block still ahead (automatic tracking)', () => {
+  it.each([[false, 'Task · Auto-scheduled'], [true, 'Task · Pinned']])('pinned %s: "%s"', async (pinned, chip) => {
+    const row: ScheduledBlock = { ...blocks[0]!, pinned, startsAt: new Date(NOW + 3_600_000).toISOString(), endsAt: new Date(NOW + 7_200_000).toISOString(), startedAt: null };
+    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({
+      getSettings: vi.fn(async () => ({ requireStartToTrack: false, timezone: 'UTC', dayStartMinute: 0 })), getSchedule: vi.fn(async () => [row]),
+    }) });
+    const tile = await waitFor(() => within(screen.getByTestId('block-layer')).getAllByTestId('event-block').find((b) => b.textContent?.includes(row.title))!);
+    fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
+    fireEvent.pointerUp(tile, { clientX: 40, clientY: 80, pointerId: 1 });
+    expect(screen.getByTestId('detail-chip')).toHaveTextContent(chip);
   });
 });
 
