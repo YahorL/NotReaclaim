@@ -43,6 +43,17 @@ function makeApi(over = {}) {
   } as never);
 }
 
+/**
+ * Under fake timers (setTimeout at least): lets the page's fetches answer and the renders they
+ * cause settle, a round at a time — TanStack Query hands each answer over on a setTimeout(0), and
+ * React renders what an act queued only when that act ends, so a render that starts another fetch
+ * needs another round. Takes 100 ms of fake time. Replaces findBy/waitFor, whose 1 s window a
+ * loaded machine can overrun (and which would wait on a faked setTimeout).
+ */
+async function settle() {
+  for (let i = 0; i < 10; i++) await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+}
+
 describe('Planner', () => {
   // The desktop panel-hide toggle is persisted; never let one test's hide leak into the next.
   beforeEach(() => { localStorage.removeItem('nr.plannerPanelHidden'); });
@@ -195,17 +206,23 @@ describe('Planner', () => {
       getCalendarEvents: vi.fn(async () => [] as CalendarEvent[]),
       getSettings: async () => ({ id: 's', userId: 'u1', timezone: 'UTC', workingHours: [], horizonDays: 14, defaultMinChunkMs: 1, defaultMaxChunkMs: 1, meetingBufferMs: 0, taskBufferMs: 0, dayStartMinute: 180, createdAt: '', updatedAt: '' } as never),
     });
-    renderWithProviders(<Planner now={() => LATE} />, { api });
-    await waitFor(() => {
+    // Fake timers (see settle): the settings answer, the re-anchored render and its fetch play out
+    // in order. With real time they could take longer than waitFor's 1 s on a loaded machine.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      renderWithProviders(<Planner now={() => LATE} />, { api });
+      await settle();
       const calls = getSchedule.mock.calls as unknown[][];
       expect(calls.some((c) => c[0] === '2026-01-06T03:00:00.000Z' && c[1] === '2026-01-13T03:00:00.000Z')).toBe(true);
-    });
-    // the first column is Jan 6 (yesterday's date) and it is "today" at 01:30
-    expect(screen.getByTestId('day-header-0').dataset.today).toBe('true');
-    expect(screen.getByTestId('day-header-0').textContent).toMatch(/6/);
-    // and the hour gutter starts at the day-start hour
-    expect(screen.getByTestId('hour-gutter').textContent!.startsWith('3 AM')).toBe(true);
-  });
+      // the first column is Jan 6 (yesterday's date) and it is "today" at 01:30
+      expect(screen.getByTestId('day-header-0').dataset.today).toBe('true');
+      expect(screen.getByTestId('day-header-0').textContent).toMatch(/6/);
+      // and the hour gutter starts at the day-start hour
+      expect(screen.getByTestId('hour-gutter').textContent!.startsWith('3 AM')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 15_000);
 
   it('warns above the grid about what could not be scheduled, naming tasks and habits', async () => {
     const habit: Habit = {
@@ -1313,13 +1330,24 @@ describe('Planner: pause after Stop', () => {
   });
 
   it('the card\'s "Paused until" line leaves by itself at the pause end (the page re-renders then)', async () => {
-    // The real clock, and nothing else due to happen (no block boundary ahead): only the pause end
-    // can re-render the page once its queries have settled.
-    const end = Date.now() + 1000;
-    renderWithProviders(<Planner now={() => Date.now()} />, { api: makeApi({ listTasks: vi.fn(async () => [paused(new Date(end).toISOString())]) }) });
-    expect(await screen.findByTestId('panel-paused')).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByTestId('panel-paused')).toBeNull(), { timeout: 3000 });
-  });
+    // The clock and the timers are faked together, so the page's clock runs only as the test moves
+    // it. With the real clock the pause ran out while a loaded machine was still rendering the page,
+    // and the line was never there to be found. Nothing else is due near the pause end: the page's
+    // entrance is over by 1 s (its timer re-renders the page too) and the next block starts at 13:00.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+    try {
+      const end = NOW + 5000;
+      renderWithProviders(<Planner now={() => Date.now()} />, { api: makeApi({ listTasks: vi.fn(async () => [paused(new Date(end).toISOString())]) }) });
+      await settle();
+      expect(screen.getByTestId('panel-paused')).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(end - 1 - Date.now()); }); // 1 ms short of the end
+      expect(screen.getByTestId('panel-paused')).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2); }); // the timer is set for 1 ms past the end
+      expect(screen.queryByTestId('panel-paused')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 15_000);
 
   it('Resume on the card takes the line off at once and sends pausedUntil: null', async () => {
     const updateTask = vi.fn(() => new Promise(() => {}));
