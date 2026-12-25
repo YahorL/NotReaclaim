@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { exactStartMs, shortStartMs, startBlockPatch, stopBlockEndMs } from '../src/block-timer.js';
+import { exactStartMs, isShortStarted, shortStartMs, startBlockPatch, stopBlockEndMs } from '../src/block-timer.js';
 
 const at = (hm: string) => Date.parse(`2026-01-05T${hm}:00.000Z`);
 
@@ -261,6 +261,18 @@ describe('Start never leaves a block already over at the press (shortStartMs)', 
         }
       }
     }
+  });
+
+  it('isShortStarted: only a block with the very times such a Start gave it', () => {
+    const b = (start: number, end: number, startedAt: number | null) => ({ startsAt: new Date(start), endsAt: new Date(end), startedAt: startedAt == null ? null : new Date(startedAt) });
+    const press = at('10:06') + 30 * S;
+    expect(isShortStarted(b(at('10:06'), at('10:11'), press))).toBe(true);
+    expect(isShortStarted(b(at('10:06') + 30 * S, at('10:06') + 40 * S, press + 700))).toBe(true); // under a minute: the second
+    expect(isShortStarted(b(at('10:06'), at('10:11'), null))).toBe(false); // never Started
+    expect(isShortStarted(b(at('10:05'), at('10:10'), press))).toBe(false); // another start
+    expect(isShortStarted(b(at('10:06'), at('10:40'), press))).toBe(false); // resized: not short any more
+    expect(isShortStarted(b(at('10:15'), at('10:20'), at('10:08')))).toBe(false); // snapped ahead as usual
+    expect(isShortStarted(b(at('10:00'), at('10:10'), at('10:07')))).toBe(false); // snapped back as usual
   });
 
   it('never applies to a block that has begun or that keeps its times', () => {

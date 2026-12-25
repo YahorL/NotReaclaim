@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { computeDesiredSchedule, exactStartMs, horizonEndMs, isStoppable, planningHorizonDays, shortStartMs, startBlockPatch, stopBlockEndMs, stopPauseFor } from '@notreclaim/core';
+import { computeDesiredSchedule, exactStartMs, horizonEndMs, isShortStarted, isStoppable, planningHorizonDays, shortStartMs, startBlockPatch, stopBlockEndMs, stopPauseFor } from '@notreclaim/core';
 import { NotFoundError, type ScheduledBlock, type UpdateScheduledBlockInput } from '@notreclaim/db';
 import type { AppDeps, AfterMutation } from './app.js';
 import { isMirrored, prefetchAccessToken, type PrefetchedToken } from './google-writeback.js';
@@ -168,7 +168,9 @@ export function registerScheduleRoutes(app: FastifyInstance, deps: AppDeps, afte
       // exactly as it is (a second press changes nothing). Manual tracking keeps pulling the start
       // to round15(now): un-started time never counted there.
       const alreadyStarted = automatic && isRunningStarted(row, now);
-      let patch: UpdateScheduledBlockInput = alreadyStarted
+      // … except on a short block Started since its slot was over (isShortStarted): it stays as it is too,
+      // stopped since or not (pulled back, it would count minutes before the first press).
+      let patch: UpdateScheduledBlockInput = alreadyStarted || (!automatic && isShortStarted(row))
         ? { pinned: true }
         : startBlockPatch(row.startsAt.getTime(), row.endsAt.getTime(), now, recentEnds, undefined, automatic || row.stoppedAt != null);
       // A block too short for its snapped start begins at the press, an exact start like exactStartMs's:

@@ -243,6 +243,47 @@ describe('Start on a block too short for its snapped start: it begins at the pre
     expect(await a.row('x')).toMatchObject({ startsAt: iso('09:50'), endsAt: iso('10:06') });
   });
 
+  it.each([['automatic', false], ['manual', true]])('%s: pressing Start again while it runs changes nothing, however often (it became 10:00–10:11)', async (_label, manual) => {
+    const { a } = await press([short()], manual);
+    const first = { ...(await a.row('y'))!, updatedAt: expect.any(Date) }; // a copy: the fake store hands out its own row
+    for (const [hm, ms] of [['10:06', 50_000], ['10:07', 10_000], ['10:07', 20_000], ['10:07', 40_000], ['10:10', 59_000]] as const) {
+      a.setClock(hm, ms);
+      expect((await a.send('POST', '/schedule/y/start')).statusCode).toBe(200);
+      expect(await a.row('y')).toEqual(first);
+    }
+  });
+
+  it('manual: Stopped, then Started twice more: its start stays, and it runs again', async () => {
+    const { a } = await press([short()], true);
+    a.setClock('10:06', 50_000);
+    expect((await a.send('POST', '/schedule/y/stop')).statusCode).toBe(200);
+    for (const ms of [10_000, 20_000]) {
+      a.setClock('10:07', ms);
+      expect((await a.send('POST', '/schedule/y/start')).json()).toMatchObject({ startsAt: '2026-01-05T10:06:00.000Z', endsAt: '2026-01-05T10:11:00.000Z', stoppedAt: null });
+    }
+  });
+
+  it('manual: begun at the exact second (a stopped block began within the minute): that block\'s end holds its start at the second press', async () => {
+    // Started earlier, dragged here since and stopped, so its record is kept and cut (not removed).
+    const x = started('x', '10:06', '10:40', { startedAt: iso('09:00'), stoppedAt: iso('10:06') });
+    const { a, y } = await press([x, short()], true);
+    expect(y).toMatchObject({ startsAt: '2026-01-05T10:06:30.000Z', endsAt: '2026-01-05T10:11:30.000Z' });
+    a.setClock('10:06', 50_000);
+    expect((await a.send('POST', '/schedule/y/start')).json()).toMatchObject({ startsAt: '2026-01-05T10:06:30.000Z', endsAt: '2026-01-05T10:11:30.000Z' });
+  });
+
+  it('manual: a second Start on any other running block still pulls its start to the quarter hour', async () => {
+    // Dragged to an off-grid start after its Start; and a short one whose start is not the minute it was Started.
+    for (const [x, at, startsAt] of [
+      [started('x', '10:06', '10:40', { startedAt: iso('10:06') }), '10:07', '10:00'],
+      [started('x', '10:04', '10:12', { startedAt: iso('10:06') }), '10:07', '10:00'],
+      [started('x', '09:00', '11:00'), '10:08', '10:15'],
+    ] as const) {
+      const a = await app([x], at, { manual: true });
+      expect((await a.send('POST', '/schedule/x/start')).json()).toMatchObject({ startsAt: iso(startsAt).toISOString(), endsAt: x.endsAt.toISOString(), startedAt: iso(at).toISOString() });
+    }
+  });
+
   it('a 15-minute block is snapped as before (10:00–10:15), and the running one ends there', async () => {
     const { a, y } = await press([started('x', '09:50', '10:20'), { ...short(), endsAt: iso('10:45') }], false);
     expect(y).toMatchObject({ startsAt: '2026-01-05T10:00:00.000Z', endsAt: '2026-01-05T10:15:00.000Z' });

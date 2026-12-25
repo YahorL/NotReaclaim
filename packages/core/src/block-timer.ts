@@ -84,6 +84,22 @@ export function shortStartMs(
 }
 
 /**
+ * Whether a block still has the times such a Start gave it: its start is the one shortStartMs picks for
+ * its length at its press (`startedAt`). Another Start on it changes nothing in manual tracking, where a
+ * begun block is otherwise pulled to round15(now): that slot was over before the first press, so moving
+ * back there would only add minutes nobody worked. `startedAt` has to stay the first press for this to
+ * hold at the next one. A block resized, dragged or shortened by a hand-over since is judged by the times
+ * it has now, so it is usually no longer one.
+ */
+export function isShortStarted(b: { startsAt: Date; endsAt: Date; startedAt: Date | null }): boolean {
+  if (b.startedAt == null) return false;
+  const pressed = b.startedAt.getTime();
+  // As it was at the press: still to come (any start after it), with this length.
+  const planned = pressed + 1;
+  return shortStartMs(planned, planned + b.endsAt.getTime() - b.startsAt.getTime(), pressed) === b.startsAt.getTime();
+}
+
+/**
  * Start at the exact minute (automatic tracking, owner decision). `startsToCut` are the starts of
  * the OTHER running hand-placed, never-Started task blocks that begin at or after the Started
  * block's snapped start, so Start would leave them whole beside it (both counting). Returns where
