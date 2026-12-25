@@ -264,6 +264,22 @@ describe('applyDesiredSchedule (pinned blocks are mirrored too)', () => {
     expect(res).toEqual({ created: 0, updated: 0, deleted: 0, pinnedSynced: 1, pinnedFailed: 0, attached: 0, attachFailed: 0 });
   });
 
+  // A row's fraction of a second (its event keeps whole ones) is no app-side move; a whole second is
+  // (sameEventTimes). Each edge on its own, both ways.
+  it.each([
+    [1000, 0, 1], [-1000, 0, 1], [0, 1000, 1], [0, -1000, 1],
+    [999, 0, 0], [-999, 0, 0], [0, 999, 0], [0, -999, 0],
+  ])('a pinned block off its event by %i ms at the start and %i ms at the end: pushed %i time(s)', async (start, end, pushes) => {
+    const base = pinned({ googleEventId: 'g1', googleCalendarId: 'cal1' });
+    const repo = fakeRepo([{ ...base, startsAt: new Date(base.startsAt.getTime() + start), endsAt: new Date(base.endsAt.getTime() + end) }]);
+    const mirror = stubMirror();
+    const res = await applyDesiredSchedule(repo, 'u1', desired([]), {
+      now: NOW, horizonEnd: HORIZON, requireStartToTrack: false, requireStartSince: null, mirror, mirrorSnapshot: snapshot(),
+    });
+    expect(mirror.update).toHaveBeenCalledTimes(pushes);
+    expect(res.pinnedSynced).toBe(pushes);
+  });
+
   it('pushes a pinned block whose title diverges from the mirror snapshot', async () => {
     const repo = fakeRepo([pinned({ googleEventId: 'g1', googleCalendarId: 'cal1', title: 'Renamed' })]);
     const mirror = stubMirror();

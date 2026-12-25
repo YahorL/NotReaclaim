@@ -54,6 +54,31 @@ describe('detectDrift', () => {
     expect(store.all()[0]!.pinned).toBe(false);
   });
 
+  // Google keeps whole seconds, so a row with a fraction of one is up to 999 ms from its own event.
+  // From a whole second on it is an edit (sameEventTimes).
+  it.each([
+    ['the start only, by 1 s', '09:00:00.000', '09:30:00.000', '09:00:01', '09:30:00', 1],
+    ['the start only, 1 s earlier', '09:00:00.000', '09:30:00.000', '08:59:59', '09:30:00', 1],
+    ['the end only, by 1 s', '09:00:00.000', '09:30:00.000', '09:00:00', '09:30:01', 1],
+    ['the end only, 1 s earlier', '09:00:00.000', '09:30:00.000', '09:00:00', '09:29:59', 1],
+    ['the start, by 999 ms', '09:00:00.999', '09:30:00.000', '09:00:00', '09:30:00', 0],
+    ['the end, by 999 ms', '09:00:00.000', '09:30:00.999', '09:00:00', '09:30:00', 0],
+  ])('an event that differs at %s: pulled in from a whole second on', async (_label, rowStart, rowEnd, start, end, pinned) => {
+    const day = (t: string) => `2026-01-05T${t}`;
+    const store = fakeScheduledBlockStore([
+      makeScheduledBlock({ id: 'b1', googleEventId: 'g1', engineKey: 'task:t:0', startsAt: new Date(day(`${rowStart}Z`)), endsAt: new Date(day(`${rowEnd}Z`)) }),
+    ]);
+    const client = new FakeGoogleClient();
+    client.listQueue = [{ events: [gEvent('g1', day(`${start}Z`), day(`${end}Z`))] }];
+
+    const result = await detectDrift({ client, scheduledBlocks: store }, 'u1', 'cal-auto', 'access', NOW, HORIZON_END);
+
+    expect(result).toMatchObject({ pinned, removed: 0 });
+    expect(store.all()[0]).toMatchObject(pinned
+      ? { pinned: true, startsAt: new Date(day(`${start}Z`)), endsAt: new Date(day(`${end}Z`)) }
+      : { pinned: false, startsAt: new Date(day(`${rowStart}Z`)), endsAt: new Date(day(`${rowEnd}Z`)) });
+  });
+
   it('removes a block when its Google event is cancelled', async () => {
     const store = fakeScheduledBlockStore([
       makeScheduledBlock({ id: 'b1', googleEventId: 'g1', engineKey: 'task:t:0' }),
