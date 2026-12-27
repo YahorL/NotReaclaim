@@ -8,9 +8,16 @@ import { ToastProvider } from '../shell/ToastProvider';
 import { PlannerWriteFeedback } from '../shell/PlannerWriteFeedback';
 import { ENDED_SLOT_TEXT } from '../planner/endedSlot';
 import { minutesToPx } from '../planner/weekModel';
-import { HOLD_TIMEOUT_MS } from '../planner/WeekGrid';
+import { DROP_STAGGER_MS, LAND_MS } from '../planner/replanDiff';
+import { ENTER_STAGGER_MS, HOLD_TIMEOUT_MS } from '../planner/WeekGrid';
 import { ApiError } from '../../api/client';
+import { PENDING_DELAY_MS } from '../lib/useDelayed';
 import { installMatchMedia, type FakeMatchMedia } from '../../test/matchMedia';
+import { advance, settle } from '../../test/settle';
+
+// Every test here renders the whole page, which is CPU time and nothing else: 0.3-0.7 s on an idle
+// machine, past the default 5 s on a very busy one. Tests about time itself run on fake timers.
+vi.setConfig({ testTimeout: 15_000 });
 
 const NOW = Date.parse('2026-01-07T12:00:00.000Z'); // Wednesday
 
@@ -43,17 +50,6 @@ function makeApi(over = {}) {
   } as never);
 }
 
-/**
- * Under fake timers (setTimeout at least): lets the page's fetches answer and the renders they
- * cause settle, a round at a time — TanStack Query hands each answer over on a setTimeout(0), and
- * React renders what an act queued only when that act ends, so a render that starts another fetch
- * needs another round. Takes 100 ms of fake time. Replaces findBy/waitFor, whose 1 s window a
- * loaded machine can overrun (and which would wait on a faked setTimeout).
- */
-async function settle() {
-  for (let i = 0; i < 10; i++) await act(async () => { await vi.advanceTimersByTimeAsync(10); });
-}
-
 describe('Planner', () => {
   // The desktop panel-hide toggle is persisted; never let one test's hide leak into the next.
   beforeEach(() => { localStorage.removeItem('nr.plannerPanelHidden'); });
@@ -78,25 +74,40 @@ describe('Planner', () => {
     await waitFor(() => expect(replan).toHaveBeenCalledTimes(1));
   });
 
+  /**
+   * Presses Re-plan and plays it out on fake time (see settle), up to where the button is at rest
+   * again: by then the page has rendered the replan's answer, and the "without Google" note with it if
+   * there is one to show. The same steps for the two tests below, so the one that expects no note
+   * looks at a moment when the other one has it.
+   */
+  async function replanAnswering(answer: object) {
+    const replan = vi.fn(async () => answer);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ replan }) });
+      await settle();
+      expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument();
+      fireEvent.click(within(screen.getByTestId('unscheduled-warning')).getByRole('button', { name: /re-plan/i }));
+      await settle();
+      expect(replan).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('replan-button')).toHaveTextContent('Re-planning…');
+      await advance(REPLAN_MIN_SPIN_MS);
+      expect(screen.getByTestId('replan-button')).toHaveTextContent(/^Re-plan$/);
+      expect(screen.queryByText(/re-plan failed/i)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
   it('a Re-plan made without Google (unreachable) succeeds and says so calmly — not "Re-plan failed"', async () => {
-    const replan = vi.fn(async () => ({ created: 1, updated: 0, deleted: 0, pinned: 0, removed: 0, googleDeferred: true }));
-    const api = makeApi({ replan });
-    renderWithProviders(<Planner now={() => NOW} />, { api });
-    await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
-    fireEvent.click(within(screen.getByTestId('unscheduled-warning')).getByRole('button', { name: /re-plan/i }));
-    const note = await screen.findByTestId('replan-google-deferred');
+    await replanAnswering({ created: 1, updated: 0, deleted: 0, pinned: 0, removed: 0, googleDeferred: true });
+    const note = screen.getByTestId('replan-google-deferred');
     expect(note).toHaveAttribute('role', 'status');
     expect(note).toHaveTextContent("Google Calendar can't be reached — changes will sync when it's back");
-    expect(screen.queryByText(/re-plan failed/i)).toBeNull();
   });
 
   it('a Re-plan that used Google shows no such note', async () => {
-    const replan = vi.fn(async () => ({ created: 0, updated: 0, deleted: 0, pinned: 0, removed: 0 }));
-    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ replan }) });
-    await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
-    fireEvent.click(within(screen.getByTestId('unscheduled-warning')).getByRole('button', { name: /re-plan/i }));
-    await waitFor(() => expect(replan).toHaveBeenCalledTimes(1));
-    await new Promise((r) => setTimeout(r, 20));
+    await replanAnswering({ created: 0, updated: 0, deleted: 0, pinned: 0, removed: 0 });
     expect(screen.queryByTestId('replan-google-deferred')).toBeNull();
   });
 
@@ -190,12 +201,17 @@ describe('Planner', () => {
     // with NY zone, today's column start is NY midnight (04:00Z in EDT; but NOW is Jan, so EST UTC-5 → 05:00Z)
     const getSchedule = vi.fn(async () => blocks);
     const api = makeApi({ getSchedule, getSettings: async () => ({ id:'s', userId:'u1', timezone:'America/New_York', workingHours:[], horizonDays:14, defaultMinChunkMs:1, defaultMaxChunkMs:1, meetingBufferMs:0, taskBufferMs:0, createdAt:'', updatedAt:'' } as never) });
-    renderWithProviders(<Planner now={() => NOW} />, { api });
-    // Wait until the planner re-anchors after settings load: the NY-zone from must be 05:00Z (EST UTC-5)
-    await waitFor(() => {
+    // Fake timers (see settle): the settings answer, the re-anchored render and its fetch play out in order.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      renderWithProviders(<Planner now={() => NOW} />, { api });
+      await settle();
+      // The planner re-anchored once the settings landed: the NY-zone from must be 05:00Z (EST UTC-5)
       const calls = getSchedule.mock.calls as unknown[][];
       expect(calls.some((c) => c[0] === '2026-01-07T05:00:00.000Z')).toBe(true);
-    });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('anchors the planner to the configured day start (01:30 sits on the previous date column)', async () => {
@@ -222,7 +238,7 @@ describe('Planner', () => {
     } finally {
       vi.useRealTimers();
     }
-  }, 15_000);
+  });
 
   it('warns above the grid about what could not be scheduled, naming tasks and habits', async () => {
     const habit: Habit = {
@@ -677,32 +693,54 @@ describe('Planner Re-plan drop-in', () => {
 
   it('newly placed blocks drop in (data-new + staggered land); blocks that were there do not', async () => {
     const { api, replan } = replanApi([b3, b2]);
-    renderWithProviders(<Planner now={() => NOW} />, { api });
-    await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
-    fireEvent.click(screen.getByTestId('replan-button'));
-    await waitFor(() => expect(replan).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(tileOf('Tax filing')).toHaveAttribute('data-new', 'true'));
-    expect(tileOf('Tax filing')!.className).toContain('animate-land');
-    expect(tileOf('Tax filing')!.style.animationDelay).toBe('0ms');
-    expect(tileOf('Later one')).toHaveAttribute('data-new', 'true');
-    expect(tileOf('Later one')!.style.animationDelay).toBe('180ms');
-    expect(tileOf('Write spec')).not.toHaveAttribute('data-new');
-    expect(tileOf('Standup')).not.toHaveAttribute('data-new');
-    // The flags clear once the last one has landed.
-    await waitFor(() => expect(tileOf('Later one')).not.toHaveAttribute('data-new'), { timeout: 2500 });
+    // Fake timers: the flags are gone 1.18 s after the refetch lands, which a loaded machine can let
+    // pass before it looks. Played out in rounds of fake time instead (see settle).
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      renderWithProviders(<Planner now={() => NOW} />, { api });
+      await settle();
+      expect(tileOf('Write spec')).toBeTruthy();
+      fireEvent.click(screen.getByTestId('replan-button'));
+      await settle(); // the replan answers and its schedule refetch lands, somewhere in these 100 ms
+      expect(replan).toHaveBeenCalledTimes(1);
+      expect(tileOf('Tax filing')).toHaveAttribute('data-new', 'true');
+      expect(tileOf('Tax filing')!.className).toContain('animate-land');
+      expect(tileOf('Tax filing')!.style.animationDelay).toBe('0ms');
+      expect(tileOf('Later one')).toHaveAttribute('data-new', 'true');
+      expect(tileOf('Later one')!.style.animationDelay).toBe('180ms');
+      expect(tileOf('Write spec')).not.toHaveAttribute('data-new');
+      expect(tileOf('Standup')).not.toHaveAttribute('data-new');
+      // The flags stay while the last one is still landing (its delay + the .9 s animation)…
+      await advance(DROP_STAGGER_MS + LAND_MS - 100);
+      expect(tileOf('Later one')).toHaveAttribute('data-new', 'true');
+      // …and clear once it has landed.
+      await advance(200);
+      expect(tileOf('Later one')).not.toHaveAttribute('data-new');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a refetch that is not a Re-plan (here: after a drag) never drops anything in', async () => {
-    let refetches = 0;
-    const getSchedule = vi.fn(async () => (refetches++ > 0 ? [...blocks, b2] : blocks));
-    const api = makeApi({ getSchedule });
-    renderWithProviders(<Planner now={() => NOW} />, { api });
-    await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
-    const tile = tileOf('Write spec')!;
-    fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
-    fireEvent.pointerUp(tile, { clientX: 40, clientY: 200, pointerId: 1 });
-    await waitFor(() => expect(tileOf('Tax filing')).toBeTruthy());
-    expect(tileOf('Tax filing')).not.toHaveAttribute('data-new');
+    let placed = false; // flipped by hand: the first load alone asks twice (the grid and the Next-up card)
+    const getSchedule = vi.fn(async () => (placed ? [...blocks, b2] : blocks));
+    // Fake timers (see settle): the flag would be set just after the new tile is first on screen, so
+    // look once everything has settled, well before the flag would clear (1 s).
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule }) });
+      await settle();
+      expect(tileOf('Tax filing')).toBeUndefined();
+      placed = true;
+      const tile = tileOf('Write spec')!;
+      fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
+      fireEvent.pointerUp(tile, { clientX: 40, clientY: 200, pointerId: 1 });
+      await settle();
+      expect(tileOf('Tax filing')).toBeTruthy();
+      expect(tileOf('Tax filing')).not.toHaveAttribute('data-new');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('the button spins ("Re-planning…") for at least 600ms even when the replan is instant', async () => {
@@ -711,82 +749,116 @@ describe('Planner Re-plan drop-in', () => {
     await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
     // Fake timers from the click on: the minimum spin is a 600 ms timer, and with real time a
     // loaded machine could let it run out before waitFor saw the replan called. No waitFor below:
-    // it would wait on a faked setTimeout. Each round lets TanStack Query hand an answer over (on a
-    // setTimeout(0)) and React render what it queued (when the act ends).
+    // it would wait on a faked setTimeout (see settle).
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      const round = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
       fireEvent.click(screen.getByTestId('replan-button'));
-      for (let i = 0; i < 5; i++) await round(10); // the replan answers at once; its schedule refetch lands
+      await settle(5); // the replan answers at once; its schedule refetch lands
       expect(replan).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId('replan-button')).toHaveTextContent('Re-planning…');
       expect(screen.getByTestId('replan-button')).toBeDisabled();
-      await round(REPLAN_MIN_SPIN_MS - 50 - 1); // 1 ms short of the minimum spin
+      await advance(REPLAN_MIN_SPIN_MS - 50 - 1); // 1 ms short of the minimum spin
       expect(screen.getByTestId('replan-button')).toHaveTextContent('Re-planning…');
-      await round(1);
+      await advance(1);
       expect(screen.getByTestId('replan-button')).toHaveTextContent(/^Re-plan$/);
     } finally {
       vi.useRealTimers();
     }
-  }, 15_000);
+  });
 
   it('under reduced motion nothing drops in (the blocks simply appear)', async () => {
     const mm = installMatchMedia({ '(prefers-reduced-motion: reduce)': true });
     try {
       const { api } = replanApi([b2]);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); // see settle: look once everything has settled
       renderWithProviders(<Planner now={() => NOW} />, { api });
-      await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
+      await settle();
       fireEvent.click(screen.getByTestId('replan-button'));
-      await waitFor(() => expect(tileOf('Tax filing')).toBeTruthy());
+      await settle();
+      expect(tileOf('Tax filing')).toBeTruthy();
       expect(tileOf('Tax filing')).not.toHaveAttribute('data-new');
     } finally {
+      vi.useRealTimers();
       mm.restore();
     }
   });
 });
 
 describe('Planner entrance motion', () => {
+  /** The blocks' entrance over the week's 7 columns: `animate-ev-in` (.55 s) after the last column's stagger. */
+  const ENTRANCE_MS = 550 + 6 * ENTER_STAGGER_MS;
   beforeEach(() => { localStorage.removeItem('nr.plannerPanelHidden'); });
   const tileOf = (title: string) => within(screen.getByTestId('block-layer')).getAllByTestId('event-block').find((b) => b.textContent?.includes(title));
 
   it('blocks pop in on the first data and not after a refetch', async () => {
-    let calls = 0;
-    const getSchedule = vi.fn(async () => { calls++; return blocks; });
-    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule }) });
-    await waitFor(() => expect(tileOf('Write spec')).toHaveAttribute('data-entering', 'true'));
-    await waitFor(() => expect(tileOf('Write spec')).not.toHaveAttribute('data-entering'), { timeout: 2000 });
-    // A refetch (here: the one a drag's mutation triggers) keeps the tiles still.
-    const before = calls;
-    const tile = tileOf('Write spec')!;
-    fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
-    fireEvent.pointerUp(tile, { clientX: 40, clientY: 200, pointerId: 1 });
-    await waitFor(() => expect(calls).toBeGreaterThan(before));
-    expect(tileOf('Write spec')).not.toHaveAttribute('data-entering');
+    const later: ScheduledBlock = { ...blocks[0]!, id: 'b2', title: 'Added since', startsAt: '2026-01-08T09:00:00.000Z', endsAt: '2026-01-08T10:00:00.000Z' };
+    let changed = false;
+    const getSchedule = vi.fn(async () => (changed ? [...blocks, later] : blocks));
+    // Fake timers: the entrance is over 0.92 s after the blocks land, which a loaded machine can let
+    // pass before it looks. Played out in rounds of fake time instead (see settle).
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule }) });
+      await settle(); // the blocks land somewhere in these 100 ms
+      expect(tileOf('Write spec')).toHaveAttribute('data-entering', 'true');
+      await advance(ENTRANCE_MS - 100); // …so the last column's entrance is still playing here
+      expect(tileOf('Write spec')).toHaveAttribute('data-entering', 'true');
+      await advance(200);
+      expect(tileOf('Write spec')).not.toHaveAttribute('data-entering');
+      // A refetch (here: the one a drag's mutation triggers) keeps the tiles still.
+      changed = true;
+      const tile = tileOf('Write spec')!;
+      fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
+      fireEvent.pointerUp(tile, { clientX: 40, clientY: 200, pointerId: 1 });
+      await settle();
+      expect(tileOf('Added since')).toBeTruthy(); // the refetch is on screen
+      expect(tileOf('Write spec')).not.toHaveAttribute('data-entering');
+      expect(tileOf('Added since')).not.toHaveAttribute('data-entering');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('tiles wait for BOTH ranged queries, then all pop in together', async () => {
     let release: (v: CalendarEvent[]) => void = () => {};
     const getCalendarEvents = vi.fn(() => new Promise<CalendarEvent[]>((r) => { release = r; }));
     const getSchedule = vi.fn(async () => blocks);
-    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getCalendarEvents, getSchedule }) });
-    await waitFor(() => expect(getCalendarEvents).toHaveBeenCalled());
-    // The schedule has landed (both the grid's ranged query and the Next-up card's unranged one):
-    // awaited on screen rather than slept on, so every update it causes happens inside act.
-    await waitFor(() => expect(getSchedule).toHaveBeenCalledTimes(2));
-    expect(await within(screen.getByTestId('next-up-card')).findByTestId('next-task')).toHaveTextContent('Write spec');
-    expect(within(screen.getByTestId('block-layer')).queryAllByTestId('event-block')).toHaveLength(0);
-    release(events);
-    await waitFor(() => expect(tileOf('Standup')).toHaveAttribute('data-entering', 'true'));
-    expect(tileOf('Write spec')).toHaveAttribute('data-entering', 'true');
+    // Fake timers: the entrance is over 0.92 s after the tiles appear (see the test above).
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getCalendarEvents, getSchedule }) });
+      await settle();
+      expect(getCalendarEvents).toHaveBeenCalled();
+      // The schedule has landed (both the grid's ranged query and the Next-up card's unranged one).
+      expect(getSchedule).toHaveBeenCalledTimes(2);
+      expect(within(screen.getByTestId('next-up-card')).getByTestId('next-task')).toHaveTextContent('Write spec');
+      expect(within(screen.getByTestId('block-layer')).queryAllByTestId('event-block')).toHaveLength(0);
+      release(events);
+      await settle();
+      expect(tileOf('Standup')).toHaveAttribute('data-entering', 'true');
+      expect(tileOf('Write spec')).toHaveAttribute('data-entering', 'true');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('the glass panels rise in on mount, then drop the animation', async () => {
-    renderWithProviders(<Planner now={() => NOW} />, { api: makeApi() });
-    await waitFor(() => expect(screen.getByTestId('planner-grid-pane')).toBeInTheDocument());
-    expect(screen.getByTestId('unscheduled-warning').className).toContain('animate-rise');
-    expect(screen.getByTestId('planner-grid-pane').className).toContain('animate-rise [animation-delay:120ms]');
-    expect(screen.getByTestId('planner-side-column').className).toContain('animate-rise [animation-delay:180ms]');
-    await waitFor(() => expect(screen.getByTestId('planner-grid-pane').className).not.toContain('animate-rise'), { timeout: 2000 });
+    // Fake timers: the classes come off 0.88 s after mount, which a loaded machine can take to render
+    // the page. The time below is counted from the mount.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi() });
+      await settle();
+      expect(screen.getByTestId('unscheduled-warning').className).toContain('animate-rise');
+      expect(screen.getByTestId('planner-grid-pane').className).toContain('animate-rise [animation-delay:120ms]');
+      expect(screen.getByTestId('planner-side-column').className).toContain('animate-rise [animation-delay:180ms]');
+      await advance(680); // 0.78 s: the last panel's .6 s rise, 180 ms late, ends only now
+      expect(screen.getByTestId('planner-side-column').className).toContain('animate-rise');
+      await advance(200);
+      for (const id of ['unscheduled-warning', 'planner-grid-pane', 'planner-side-column']) expect(screen.getByTestId(id).className).not.toContain('animate-rise');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('under reduced motion nothing rises or pops in', async () => {
@@ -1120,8 +1192,15 @@ describe('Planner range query in the settings zone', () => {
       getSchedule,
       getSettings: vi.fn().mockResolvedValue({ id: 's', userId: 'u', timezone: 'America/New_York', workingHours: [], horizonDays: 14, defaultMinChunkMs: 1800000, defaultMaxChunkMs: 7200000, createdAt: '', updatedAt: '' }),
     });
-    renderWithProviders(<Planner now={() => Date.parse('2026-10-28T16:00:00.000Z')} />, { api });
-    await waitFor(() => expect(getSchedule).toHaveBeenLastCalledWith('2026-10-28T04:00:00.000Z', '2026-11-04T05:00:00.000Z'));
+    // Fake timers (see settle): the settings answer, the re-anchored render and its fetch play out in order.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      renderWithProviders(<Planner now={() => Date.parse('2026-10-28T16:00:00.000Z')} />, { api });
+      await settle();
+      expect(getSchedule).toHaveBeenLastCalledWith('2026-10-28T04:00:00.000Z', '2026-11-04T05:00:00.000Z');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1148,14 +1227,25 @@ describe('Planner: block writes that are still saving (U1)', () => {
     renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule: vi.fn(async () => pinned), updateScheduledBlock, listTasks: vi.fn(async () => [task]) }) });
     await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
     tap(tileOf('Write spec')!);
-    fireEvent.click(screen.getByTestId('detail-unpin'));
-    await waitFor(() => expect(updateScheduledBlock).toHaveBeenCalledTimes(1));
-    // Not at once: a normal fast save must not flicker.
-    expect(tileOf('Write spec')).not.toHaveAttribute('data-pending');
-    await waitFor(() => expect(tileOf('Write spec')).toHaveAttribute('data-pending', 'true'));
-    expect(tileOf('Write spec')).toHaveAttribute('aria-busy', 'true');
-    release(pinned[0]);
-    await waitFor(() => expect(tileOf('Write spec')).not.toHaveAttribute('data-pending'));
+    // Fake timers from the click on: the delay is a 400 ms timer, which a loaded machine can let run
+    // out before it looks for a tile that is not marked yet (see settle).
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.click(screen.getByTestId('detail-unpin'));
+      await settle();
+      expect(updateScheduledBlock).toHaveBeenCalledTimes(1);
+      // Not at once: a normal fast save must not flicker.
+      await advance(PENDING_DELAY_MS - 100 - 1); // 1 ms short of the delay, counted from the click
+      expect(tileOf('Write spec')).not.toHaveAttribute('data-pending');
+      await advance(100); // the write shows as pending a little after the click
+      expect(tileOf('Write spec')).toHaveAttribute('data-pending', 'true');
+      expect(tileOf('Write spec')).toHaveAttribute('aria-busy', 'true');
+      release(pinned[0]);
+      await settle();
+      expect(tileOf('Write spec')).not.toHaveAttribute('data-pending');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a task pinned at a slot shows a placeholder there while the POST waits, then the real tile', async () => {
@@ -1281,16 +1371,16 @@ describe('Planner: the detail card follows the clock', () => {
       renderWithProviders(<Planner now={() => clock} />, { api: makeApi({
         getSettings: vi.fn(async () => ({ requireStartToTrack, timezone: 'UTC', dayStartMinute: 0 })), getSchedule,
       }) });
-      const round = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-      for (let i = 0; i < 10; i++) await round(10); // the queries land
+      await settle(); // the queries land
       const tile = within(screen.getByTestId('block-layer')).getAllByTestId('event-block').find((b) => b.textContent?.includes(row.title))!;
       fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
       fireEvent.pointerUp(tile, { clientX: 40, clientY: 80, pointerId: 1 });
       expect(screen.getByTestId('detail-chip')).toHaveTextContent(during);
       expect(screen.queryByTestId('detail-stop') !== null).toBe(during === 'Task · In progress');
       const fetches = getSchedule.mock.calls.length;
+      await advance(1000); // the page's entrance is over: its timers re-render the page too
       clock = end + 1;
-      await round(60_001);
+      await advance(60_001);
       expect(screen.getByTestId('detail-chip')).toHaveTextContent(after);
       expect(screen.queryByTestId('detail-stop')).toBeNull();
       expect(tile).not.toHaveAttribute('data-running');
@@ -1339,12 +1429,12 @@ describe('Planner: the panel\'s "Next:" follows the clock', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       renderWithProviders(<Planner now={() => clock} />, { api: makeApi({ listTasks: vi.fn(async () => [t1]), getSchedule: vi.fn(async () => [row]), getSchedulePreview }) });
-      const round = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-      for (let i = 0; i < 10; i++) await round(10); // the queries land
+      await settle(); // the queries land
       expect(screen.getByTestId('panel-next')).toHaveTextContent('Next: Today 12:01 PM');
       const fetches = getSchedulePreview.mock.calls.length;
+      await advance(1000); // the page's entrance is over: its timers re-render the page too
       clock = start + 1;
-      await round(60_000);
+      await advance(60_000);
       expect(screen.getByTestId('panel-next')).toHaveTextContent('Next: Today 2:00 PM');
       expect(getSchedulePreview).toHaveBeenCalledTimes(fetches);
     } finally {
@@ -1396,14 +1486,14 @@ describe('Planner: pause after Stop', () => {
       renderWithProviders(<Planner now={() => Date.now()} />, { api: makeApi({ listTasks: vi.fn(async () => [paused(new Date(end).toISOString())]) }) });
       await settle();
       expect(screen.getByTestId('panel-paused')).toBeInTheDocument();
-      await act(async () => { await vi.advanceTimersByTimeAsync(end - 1 - Date.now()); }); // 1 ms short of the end
+      await advance(end - 1 - Date.now()); // 1 ms short of the end
       expect(screen.getByTestId('panel-paused')).toBeInTheDocument();
-      await act(async () => { await vi.advanceTimersByTimeAsync(2); }); // the timer is set for 1 ms past the end
+      await advance(2); // the timer is set for 1 ms past the end
       expect(screen.queryByTestId('panel-paused')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
-  }, 15_000);
+  });
 
   it('Resume on the card takes the line off at once and sends pausedUntil: null', async () => {
     const updateTask = vi.fn(() => new Promise(() => {}));
@@ -1461,11 +1551,19 @@ describe('Planner: a tile moved to end at or before now (manual tracking)', () =
     // Automatic on the web (so it is sent), refused by the server anyway.
     await render(pastTask, { getSettings: settingsOf(false), updateScheduledBlock });
     const topBefore = tileOf('Past piece').style.top;
-    dragDownAnHour(tileOf('Past piece'));
-    await waitFor(() => expect(updateScheduledBlock).toHaveBeenCalledTimes(1));
-    expect(await screen.findByTestId('toast')).toHaveTextContent(ENDED_SLOT_TEXT);
-    // At once when a render sees the optimistic write, else when the WeekGrid hold expires.
-    await waitFor(() => expect(tileOf('Past piece').style.top).toBe(topBefore), { timeout: HOLD_TIMEOUT_MS + 1500 });
+    // Fake timers from the drop on: the hold is a 1.5 s timer (see settle).
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      dragDownAnHour(tileOf('Past piece'));
+      await settle();
+      expect(updateScheduledBlock).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('toast')).toHaveTextContent(ENDED_SLOT_TEXT);
+      // At once when a render sees the optimistic write, else when the WeekGrid hold expires.
+      await advance(HOLD_TIMEOUT_MS);
+      expect(tileOf('Past piece').style.top).toBe(topBefore);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
