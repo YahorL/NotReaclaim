@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { act, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { Settings } from '../../api/types';
 import { ApiError } from '../../api/client';
 import { renderWithProviders, fakeApiClient, gatewayError } from '../../test/fakes';
+import { settle } from '../../test/settle';
 import { Settings as SettingsPage } from './Settings';
 import { tokenStore } from '../../auth/tokenStore';
 
@@ -12,17 +13,6 @@ const settings = (over: Partial<Settings> = {}): Settings => ({
   horizonDays: 7, defaultMinChunkMs: 1_800_000, defaultMaxChunkMs: 7_200_000,
   createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', ...over,
 });
-
-/**
- * Under fake timers (setTimeout only): lets the page's fetches answer and the renders they cause
- * settle, a round at a time — TanStack Query hands each answer over on a setTimeout(0), and React
- * renders what an act queued only when that act ends, so a render that starts another fetch (a
- * section mounting) needs another round. Replaces findBy/waitFor, which would wait on a faked
- * setTimeout, and any wall-clock wait.
- */
-async function settle(rounds = 10) {
-  for (let i = 0; i < rounds; i++) await act(async () => { await vi.advanceTimersByTimeAsync(10); });
-}
 
 describe('Settings page', () => {
   it('shows a loading state', () => {
