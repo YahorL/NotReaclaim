@@ -18,6 +18,8 @@ const UNTICK_AFTER_MS = 4000;
 
 export interface PlannerTaskPanelProps {
   tasks: Task[];
+  /** No answer from the server yet, or none to be had: an empty `tasks` then does not mean there are none. */
+  unknown?: 'loading' | 'failed';
   preview: SchedulePreview | undefined;
   /** The stored blocks from now on: which are Started or stopped (for "Next:"). */
   rows?: readonly ScheduledBlock[];
@@ -185,7 +187,7 @@ function TaskCard({ task, nowMs, zone, nextMs, atRisk, showPriority, coarse, onC
   );
 }
 
-export function PlannerTaskPanel({ tasks, preview, rows, nowMs, zone, onComplete, onEdit, onDelete, onResume, resumingId = null, compact = false, coarse = false, tab: tabProp, onTabChange }: PlannerTaskPanelProps) {
+export function PlannerTaskPanel({ tasks, unknown, preview, rows, nowMs, zone, onComplete, onEdit, onDelete, onResume, resumingId = null, compact = false, coarse = false, tab: tabProp, onTabChange }: PlannerTaskPanelProps) {
   const [tabState, setTabState] = useState<PanelTab>('priorities');
   const tab = tabProp ?? tabState;
   const setTab = (t: PanelTab) => { setTabState(t); onTabChange?.(t); };
@@ -279,7 +281,11 @@ export function PlannerTaskPanel({ tasks, preview, rows, nowMs, zone, onComplete
         aria-labelledby={`${idBase}-tab-${tab}`}
         className={`min-h-0 flex-1 space-y-4 overflow-y-auto ${compact ? 'px-1 pb-2' : 'px-3.5 pb-3.5 pt-4'}`}
       >
-        {active.length === 0 && <p className="px-1 py-6 text-center text-[13px] text-fg-2">No active tasks.</p>}
+        {active.length === 0 && (
+          <p className="px-1 py-6 text-center text-[13px] text-fg-2">
+            {unknown === 'failed' ? "Couldn't load your tasks." : unknown === 'loading' ? 'Loading your tasks…' : 'No active tasks.'}
+          </p>
+        )}
 
         {tab === 'priorities' && grouped.map((g) => {
           const isExpanded = expanded[g.bucket] === true;

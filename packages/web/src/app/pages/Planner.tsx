@@ -397,7 +397,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
     [preview.data, tasksQ.data, habitsQ.data],
   );
 
-  const isLoading = schedule.isLoading || calendar.isLoading || preview.isLoading;
+  const isLoading = schedule.isLoading || calendar.isLoading || preview.isLoading || tasksQ.isLoading;
   const rangedLoading = schedule.isLoading || calendar.isLoading;
   // The error card replaces the planner only when there is nothing to show: the days have never
   // loaded on this visit. After that a failure keeps everything in place (the grid, an open drawer
@@ -407,10 +407,16 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
   if (!everLoaded && schedule.data && calendar.data) setEverLoaded(true);
   const daysFailed = schedule.isLoadingError || calendar.isLoadingError;
   const showErrorCard = daysFailed && !everLoaded;
-  const isError = schedule.isError || calendar.isError || preview.isError;
+  const scheduleFailed = schedule.isError || calendar.isError || preview.isError;
+  const tasksFailed = tasksQ.isError;
+  const isError = scheduleFailed || tasksFailed;
+  // One note whatever failed: its Retry asks for all of it.
+  const failedText = scheduleFailed
+    ? `Couldn't ${daysFailed ? 'load these days' : 'refresh the schedule'}${tasksFailed ? ' or your tasks' : ''}.`
+    : `Couldn't ${tasksQ.data ? 'refresh' : 'load'} your tasks.`;
 
-  // Retry asks again for everything on screen that failed, not only the three above: the tasks,
-  // habits and settings go down with them, and nothing else would refetch them.
+  // Retry asks again for everything on screen that failed, not only the four above: the habits
+  // and settings go down with them, and nothing else would refetch them.
   const retryRef = useRef<HTMLButtonElement>(null);
   const retriedRef = useRef(false);
   const retry = () => {
@@ -427,6 +433,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
 
   const panelProps = {
     tasks,
+    unknown: tasksQ.data ? undefined : tasksFailed ? 'failed' as const : 'loading' as const,
     preview: preview.data,
     rows: upcoming.data,
     nowMs,
@@ -656,7 +663,7 @@ export function Planner({ now = () => Date.now() }: { now?: () => number }) {
         >
           {isError && (
             <div className="glass-dialog flex items-center gap-3 rounded-card py-2 pl-4 pr-2">
-              {daysFailed ? "Couldn't load these days." : "Couldn't refresh the schedule."}
+              {failedText}
               <button type="button" onClick={retry} className="btn-glass rounded-pill px-3 py-1.5 font-medium text-fg coarse:py-2.5">Retry</button>
             </div>
           )}

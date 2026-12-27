@@ -1668,7 +1668,7 @@ describe('Planner when the API fails', () => {
       durationMs: 3_600_000, dueBy: '2026-01-10T17:00:00.000Z', minChunkMs: 1_800_000, maxChunkMs: 3_600_000,
       categoryId: null, status: 'pending', completedAt: null, createdAt: '', updatedAt: '',
     };
-    const REFRESH = "Couldn't refresh the schedule.";
+    const REFRESH = /^Couldn't refresh the schedule/;
     const note = () => screen.getByTestId('planner-refresh-note');
 
     /** A loaded planner whose API has since gone down, with a failed refetch behind it. */
@@ -1726,6 +1726,37 @@ describe('Planner when the API fails', () => {
       expect(document.body).toHaveFocus();
     });
 
+    it('when only the tasks fail to refresh, the note says so; the grid, the listed tasks and a drawer with typed text stay', async () => {
+      const { api, grid } = await loadedThenDown();
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Spec task' }));
+      const title = within(screen.getByTestId('task-drawer')).getByDisplayValue('Spec task');
+      fireEvent.change(title, { target: { value: 'Typed, not saved' } });
+      vi.mocked(api.listTasks).mockImplementation(down);
+      refetchOnFocus();
+      await waitFor(() => expect(note()).toHaveTextContent("Couldn't refresh your tasks."));
+      expect(screen.getByTestId('hours-scroll')).toHaveClass('pb-[72px]');
+      expect(screen.getByTestId('block-layer')).toBe(grid);
+      expect(screen.getByTestId('planner-task-panel')).toHaveTextContent('Spec task');
+      expect(title).toHaveValue('Typed, not saved');
+      vi.mocked(api.listTasks).mockImplementation(async () => [task]);
+      const button = within(note()).getByRole('button', { name: 'Retry' });
+      fireEvent.pointerDown(button); // the drawer closes on a press outside it
+      fireEvent.click(button);
+      await waitFor(() => expect(note()).toBeEmptyDOMElement());
+      expect(title).toBeInTheDocument();
+      expect(title).toHaveValue('Typed, not saved');
+    });
+
+    it('several failures at once are one note, naming the tasks too, with one Retry', async () => {
+      const { up, fail } = await loadedThenDown();
+      await fail();
+      await waitFor(() => expect(note()).toHaveTextContent("Couldn't refresh the schedule or your tasks."));
+      expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+      up();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(note()).toBeEmptyDOMElement());
+    });
+
     it('a page of days that was never loaded says so, and the user can page back', async () => {
       const getSchedule = vi.fn(async (from?: string) => (from?.startsWith('2026-01-14') ? down() : blocks));
       renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSchedule }) });
@@ -1737,6 +1768,57 @@ describe('Planner when the API fails', () => {
       fireEvent.click(screen.getByRole('button', { name: /^previous$/i }));
       await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
       await waitFor(() => expect(note()).toBeEmptyDOMElement());
+    });
+  });
+
+  describe('when the tasks alone never loaded', () => {
+    /** The days are here; each GET /tasks waits for its answer to be given by hand. */
+    async function withTasksPending() {
+      const answers: { resolve: (t: Task[]) => void; reject: (e: Error) => void }[] = [];
+      const listTasks = vi.fn(() => new Promise<Task[]>((resolve, reject) => { answers.push({ resolve, reject }); }));
+      const api = makeApi({ listTasks });
+      renderWithProviders(<Planner now={() => NOW} />, { api });
+      await waitFor(() => expect(within(screen.getByTestId('block-layer')).getByText('Write spec')).toBeInTheDocument());
+      return { api, answers, fail: (i: number) => act(() => { answers[i]!.reject(new ApiError(500, 'internal_error', 'Internal Server Error')); }) };
+    }
+    const panel = () => screen.getByTestId('planner-task-panel');
+    const note = () => screen.getByTestId('planner-refresh-note');
+
+    it('the panel says it is loading, then that it failed: never that there are no tasks', async () => {
+      const { answers, fail } = await withTasksPending();
+      expect(panel()).toHaveTextContent('Loading your tasks…');
+      expect(note()).toBeEmptyDOMElement();
+      fail(0);
+      await waitFor(() => expect(panel()).toHaveTextContent("Couldn't load your tasks."));
+      expect(panel()).not.toHaveTextContent('No active tasks.');
+      expect(note()).toHaveTextContent("Couldn't load your tasks.");
+      expect(screen.queryByRole('alert')).toBeNull();
+      // Retry asks for the tasks alone, and focus does not fall to <body> with the note.
+      const button = within(note()).getByRole('button', { name: 'Retry' });
+      button.focus();
+      fireEvent.click(button);
+      await waitFor(() => expect(panel()).toHaveTextContent('Loading your tasks…'));
+      expect(screen.getByTestId('planner-grid-pane')).toHaveFocus();
+      act(() => { answers[1]!.resolve([]); });
+      await waitFor(() => expect(panel()).toHaveTextContent('No active tasks.'));
+      expect(note()).toBeEmptyDOMElement();
+    });
+
+    it('the grid stays usable: a block is still moved and selected, and the days paged', async () => {
+      const { api, fail } = await withTasksPending();
+      fail(0);
+      await waitFor(() => expect(note()).toHaveTextContent("Couldn't load your tasks."));
+      const tile = screen.getAllByTestId('event-block').find((b) => b.textContent?.includes('Write spec'))!;
+      const body = within(tile).getByTestId('block-body');
+      body.focus();
+      fireEvent.keyDown(body, { key: 'ArrowDown' });
+      await waitFor(() => expect(api.updateScheduledBlock).toHaveBeenCalled());
+      fireEvent.pointerDown(tile, { clientX: 40, clientY: 80, pointerId: 1 });
+      fireEvent.pointerUp(tile, { clientX: 40, clientY: 80, pointerId: 1 });
+      expect(screen.getByTestId('block-detail-card')).toHaveTextContent('Write spec');
+      const asked = vi.mocked(api.getSchedule).mock.calls.length;
+      fireEvent.click(screen.getByRole('button', { name: /^next$/i }));
+      await waitFor(() => expect(vi.mocked(api.getSchedule).mock.calls.length).toBeGreaterThan(asked));
     });
   });
 
