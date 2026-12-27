@@ -227,7 +227,7 @@ async function calendarFetch(
   if (!res.ok && !handled.includes(res.status)) {
     const { reason, domain } = googleErrorDetail(body);
     // Google's body stays here: it is unbounded text of Google's, and the message reaches the log.
-    throw new GoogleApiError(res.status, reason ? `${reason}${domain ? ` (${domain})` : ''}` : 'no reason given', reason, domain);
+    throw new GoogleApiError(res.status, reason ? `${reason}${domain ? ` (${domain})` : ''}` : 'no usable reason', reason, domain);
   }
   return {
     status: res.status,
@@ -260,7 +260,7 @@ function isNetworkFailure(error: unknown): boolean {
   return typeof code === 'string' && NETWORK_CODE.test(code);
 }
 
-const isClassification = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z._]{1,60}$/.test(v);
+const isClassification = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z][A-Za-z0-9._]{0,59}$/.test(v);
 
 /**
  * Google's classification of an error answer, `error.errors[0].reason` / `.domain` of its JSON

@@ -149,7 +149,7 @@ describe('a failed token refresh in the server log', () => {
 describe('a failed Calendar request in the server log', () => {
   it.each<[string, Reply, string]>([
     ['a refusal with a classification', json(403, { error: { code: 403, message: `${PLANTED}-message`, errors: [{ reason: 'forbiddenForNonOrganizer', domain: 'calendar', message: PLANTED }] } }), 'Google API error 403: forbiddenForNonOrganizer (calendar)'],
-    ['a refusal whose reason is not a word', json(400, { error: { errors: [{ reason: `${PLANTED} 1`, domain: `${PLANTED} 2` }] } }), 'Google API error 400'],
+    ['a refusal whose reason is not a word', json(400, { error: { errors: [{ reason: `${PLANTED} 1`, domain: `${PLANTED} 2` }] } }), 'Google API error 400: no usable reason'],
     ['a refusal that is not JSON', { status: 404, body: `<html>${PLANTED}</html>`, type: 'text/html' }, 'Google API error 404'],
     ['a 500', { status: 500, body: `${PLANTED}-body`, type: 'text/plain' }, 'Google API error 500'],
     ['a 401', json(401, { error: { message: `ya29.${PLANTED}`, errors: [{ reason: 'authError', domain: 'global' }] } }), 'Google API error 401: authError (global)'],

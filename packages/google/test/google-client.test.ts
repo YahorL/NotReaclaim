@@ -110,7 +110,7 @@ describe('GoogleApiError reason and domain', () => {
     expect(err).toBeInstanceOf(GoogleApiError);
     expect((err as GoogleApiError).reason).toBeUndefined();
     expect((err as GoogleApiError).domain).toBeUndefined();
-    expect((err as Error).message).toBe('Google API error 403: no reason given'); // never the body: it reaches the log
+    expect((err as Error).message).toBe('Google API error 403: no usable reason'); // never the body: it reaches the log
   });
 });
 
@@ -119,6 +119,12 @@ describe('an error reaches the server log, so it quotes no answer and no token',
     const body = JSON.stringify({ error: { errors: [{ domain: 'calendar', reason: 'forbiddenForNonOrganizer', message: 'owner@example.com' }], message: 'owner@example.com' } });
     fetchMock.mockResolvedValueOnce(new Response(body, { status: 403 }));
     await expect(client.patchEvent('at-1', 'cal one', 'g:1', write)).rejects.toThrow(/^Google API error 403: forbiddenForNonOrganizer \(calendar\)$/);
+  });
+
+  it('a reason with digits in it is one word too', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{"error":{"errors":[{"reason":"dailyLimitExceeded402","domain":"usageLimits"}]}}', { status: 403 }));
+    const err = await client.patchEvent('at-1', 'cal one', 'g:1', write).catch((e: unknown) => e);
+    expect(err).toMatchObject({ message: 'Google API error 403: dailyLimitExceeded402 (usageLimits)', reason: 'dailyLimitExceeded402', domain: 'usageLimits' });
   });
 
   it('a 200 that is not JSON stays a SyntaxError (a bug, not an outage), without the body', async () => {
