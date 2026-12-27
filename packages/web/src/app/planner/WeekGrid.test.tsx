@@ -208,6 +208,27 @@ describe('WeekGrid', () => {
         expect(top).toBe(WANTED);
       });
 
+      it.each([
+        ['all the way', 607, 833],
+        ['part of the way', 610, 830],
+      ])('nor is it when the browser then puts the scroll back down, %s', (_label, view2, back) => {
+        const { rerender } = open();
+        resize(643);
+        view = view2;
+        userTo(back); // seen in Chromium: it returns to where it was, as far as the bottom allows
+        rerender(grid({ dayStartMinute: 180 }));
+        expect(top).toBe(WANTED);
+      });
+
+      it('but the user stopping anywhere else in that room is', () => {
+        const { rerender } = open();
+        resize(643);
+        resize(607);
+        userTo(815);
+        rerender(grid({ dayStartMinute: 180 }));
+        expect(top).toBe(815);
+      });
+
       // What counts is where the browser put the scroll (833), not the 836 it was asked for: here the
       // settings come before the page hears of the first scroll, with room below that by then.
       it('nor is the first scroll having been capped', () => {

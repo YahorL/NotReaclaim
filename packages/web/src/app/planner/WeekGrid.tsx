@@ -389,17 +389,19 @@ export function WeekGrid(props: WeekGridProps) {
   // On mount, scroll so the current time-of-day sits near the top (a little context above). The
   // settings can land after that (until then `zone` is the browser's and the day starts at midnight):
   // scroll once more to where they put "now", unless the user has scrolled since.
-  const autoScrollRef = useRef<{ top: number; userScrolled: boolean } | null>(null);
+  // `top`: where that scroll went. `at`: where the browser has moved it since.
+  const autoScrollRef = useRef<{ top: number; at: number; userScrolled: boolean } | null>(null);
   // Scrolls are told apart by where they end, so any way of scrolling counts (wheel, touch, keys, the
-  // scrollbar, focus moving to a tile). One is not the user's: when the box grows (the "Loading your
-  // days…" line leaves) the browser pulls a scroll that is now too far up to the new bottom.
+  // scrollbar, focus moving to a tile). Not the user's: when the box grows (the "Loading your days…"
+  // line leaves) the browser pulls a scroll that is now too far down up to the new bottom, and when
+  // the box shrinks again it either leaves it there or puts it back, as far as the bottom allows.
   const noteScroll = () => {
     const el = scrollRef.current;
     const auto = autoScrollRef.current;
-    if (!el || !auto || Math.abs(el.scrollTop - auto.top) <= 1) return; // up to 1px: rounding on a scaled screen
-    const atBottom = Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) < 2;
-    if (el.scrollTop < auto.top && atBottom) auto.top = el.scrollTop;
-    else auto.userScrolled = true;
+    if (!el || !auto) return;
+    const is = (top: number) => Math.abs(el.scrollTop - top) < 2; // rounding on a scaled screen
+    if (is(Math.min(auto.top, el.scrollHeight - el.clientHeight))) auto.at = el.scrollTop;
+    else if (!is(auto.at)) auto.userScrolled = true;
   };
   useEffect(() => {
     const el = scrollRef.current;
@@ -408,7 +410,7 @@ export function WeekGrid(props: WeekGridProps) {
     if (autoScrollRef.current?.userScrolled) return;
     const minOfDay = Math.max(0, Math.min(WINDOW_END_MIN, (nowMs - dayAnchor(nowMs, zone, dayStartMinute)) / MS_PER_MIN));
     el.scrollTop = Math.max(0, (minOfDay / (WINDOW_END_MIN - WINDOW_START_MIN)) * GRID_COLUMN_PX - 64);
-    autoScrollRef.current = { top: el.scrollTop, userScrolled: false }; // as the browser took it (it stops at the bottom)
+    autoScrollRef.current = { top: el.scrollTop, at: el.scrollTop, userScrolled: false }; // as the browser took it (it stops at the bottom)
     // `nowMs` left out on purpose: time passing does not scroll the grid.
   }, [zone, dayStartMinute]);
 
