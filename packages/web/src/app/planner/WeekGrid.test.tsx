@@ -151,9 +151,114 @@ describe('WeekGrid', () => {
       expect(scroller.scrollTop).toBe(12 * 60 - 64);
       rerender(grid({ zone: NY }));
       expect(scroller.scrollTop).toBe(7 * 60 - 64);
+      rerender(grid({ zone: NY, dayStartMinute: 180 })); // the day start alone
+      expect(scroller.scrollTop).toBe(4 * 60 - 64);
       scroller.scrollTop = 900;
-      rerender(grid({ zone: NY, dayStartMinute: 180 }));
+      rerender(grid({ zone: NY }));
       expect(scroller.scrollTop).toBe(900);
+    });
+
+    // jsdom has no layout and takes any scrollTop. This gives the hours the browser's rule: the
+    // scroll never passes the bottom, and a box that grows takes its scroll back by itself, telling
+    // the page with a scroll event (at the next frame, so possibly after the settings).
+    describe('in a box that caps the scroll', () => {
+      const CONTENT = 1440;
+      let view = 0;
+      let top = 0;
+      const cap = (v: number) => Math.max(0, Math.min(v, CONTENT - view));
+      beforeEach(() => {
+        top = 0;
+        vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(() => CONTENT);
+        vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(() => view);
+        vi.spyOn(Element.prototype, 'scrollTop', 'get').mockImplementation(() => top);
+        vi.spyOn(Element.prototype, 'scrollTop', 'set').mockImplementation((v: number) => { top = cap(v); });
+      });
+      afterEach(() => { vi.restoreAllMocks(); });
+
+      const FIFTEEN = Date.parse('2026-01-07T15:00:00.000Z');
+      const grid = (props: Partial<WeekGridProps> = {}) => (
+        <WeekGrid
+          days={days} nowMs={FIFTEEN} weekLabel="Jan 5 – 11" blocks={[]} events={[]} zone="UTC"
+          onPrev={vi.fn()} onToday={vi.fn()} onNext={vi.fn()} onCommit={vi.fn()} {...props}
+        />
+      );
+      const scrolled = () => fireEvent.scroll(screen.getByTestId('hours-scroll'));
+      /** The space around the hours changes: the browser moves the scroll only if it must. */
+      const resize = (to: number, tell = true) => { view = to; const was = top; top = cap(top); if (tell && top !== was) scrolled(); };
+      const userTo = (to: number) => { top = cap(to); scrolled(); };
+      const open = () => { view = 607; const r = render(grid()); scrolled(); expect(top).toBe(833); return r; };
+      const WANTED = 12 * 60 - 64; // 15:00 under a 03:00 day start
+
+      it.each([
+        ['told before the settings', true],
+        ['not told yet', false],
+      ])('the box growing is not the user scrolling (%s)', (_label, tell) => {
+        const { rerender } = open();
+        resize(643, tell); // "Loading your days…" leaves: 833 becomes 797
+        expect(top).toBe(797);
+        rerender(grid({ dayStartMinute: 180 }));
+        expect(top).toBe(WANTED);
+      });
+
+      it('nor is it when the box shrinks again after that', () => {
+        const { rerender } = open();
+        resize(643);
+        resize(607); // paging: the loading line is back, and the scroll stays at 797
+        rerender(grid({ dayStartMinute: 180 }));
+        expect(top).toBe(WANTED);
+      });
+
+      // What counts is where the browser put the scroll (833), not the 836 it was asked for: here the
+      // settings come before the page hears of the first scroll, with room below that by then.
+      it('nor is the first scroll having been capped', () => {
+        view = 607;
+        const { rerender } = render(grid());
+        resize(571);
+        expect(top).toBe(833);
+        rerender(grid({ dayStartMinute: 180 }));
+        expect(top).toBe(WANTED);
+      });
+
+      it('but the user going down into the room that made is', () => {
+        view = 607;
+        const { rerender } = render(grid({ nowMs: Date.parse('2026-01-07T23:00:00.000Z') })); // asks for 1316
+        expect(top).toBe(833);
+        scrolled();
+        resize(571);
+        userTo(9999);
+        rerender(grid({ nowMs: Date.parse('2026-01-07T23:00:00.000Z'), dayStartMinute: 180 }));
+        expect(top).toBe(869);
+      });
+
+      it('nor is a scroll the browser rounds to its own pixels', () => {
+        const { rerender } = open();
+        top = 832.4;
+        scrolled();
+        rerender(grid({ dayStartMinute: 180 }));
+        expect(top).toBe(WANTED);
+      });
+
+      it.each([
+        ['up, after the box grew', () => { resize(643); userTo(700); }, 700],
+        ['up a little, a pixel at a time', () => { for (let t = 832; t >= 825; t--) userTo(t); }, 825],
+        ['up and back down to the very bottom', () => { userTo(400); userTo(9999); }, 833],
+        ['up, before the box grew under them', () => { userTo(810); resize(643); }, 797],
+      ])('the user scrolling keeps their place: %s', (_label, act_, kept) => {
+        const { rerender } = open();
+        act_();
+        rerender(grid({ dayStartMinute: 180 }));
+        expect(top).toBe(kept);
+      });
+
+      it('the user going to the very bottom from a scroll that was not capped keeps it', () => {
+        view = 607;
+        const { rerender } = render(grid({ nowMs: WED_NOON }));
+        scrolled();
+        expect(top).toBe(656);
+        userTo(9999);
+        rerender(grid({ nowMs: WED_NOON, dayStartMinute: 180 }));
+        expect(top).toBe(833);
+      });
     });
   });
 

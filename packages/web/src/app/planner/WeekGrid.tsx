@@ -389,13 +389,26 @@ export function WeekGrid(props: WeekGridProps) {
   // On mount, scroll so the current time-of-day sits near the top (a little context above). The
   // settings can land after that (until then `zone` is the browser's and the day starts at midnight):
   // scroll once more to where they put "now", unless the user has scrolled since.
-  const autoScrollTopRef = useRef<number | null>(null);
+  const autoScrollRef = useRef<{ top: number; userScrolled: boolean } | null>(null);
+  // Scrolls are told apart by where they end, so any way of scrolling counts (wheel, touch, keys, the
+  // scrollbar, focus moving to a tile). One is not the user's: when the box grows (the "Loading your
+  // days…" line leaves) the browser pulls a scroll that is now too far up to the new bottom.
+  const noteScroll = () => {
+    const el = scrollRef.current;
+    const auto = autoScrollRef.current;
+    if (!el || !auto || Math.abs(el.scrollTop - auto.top) <= 1) return; // up to 1px: rounding on a scaled screen
+    const atBottom = Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) < 2;
+    if (el.scrollTop < auto.top && atBottom) auto.top = el.scrollTop;
+    else auto.userScrolled = true;
+  };
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || (autoScrollTopRef.current !== null && el.scrollTop !== autoScrollTopRef.current)) return;
+    if (!el) return;
+    noteScroll(); // a scroll event comes a frame late
+    if (autoScrollRef.current?.userScrolled) return;
     const minOfDay = Math.max(0, Math.min(WINDOW_END_MIN, (nowMs - dayAnchor(nowMs, zone, dayStartMinute)) / MS_PER_MIN));
     el.scrollTop = Math.max(0, (minOfDay / (WINDOW_END_MIN - WINDOW_START_MIN)) * GRID_COLUMN_PX - 64);
-    autoScrollTopRef.current = el.scrollTop; // as the browser took it: clamped, or rounded to its pixels
+    autoScrollRef.current = { top: el.scrollTop, userScrolled: false }; // as the browser took it (it stops at the bottom)
     // `nowMs` left out on purpose: time passing does not scroll the grid.
   }, [zone, dayStartMinute]);
 
@@ -507,7 +520,7 @@ export function WeekGrid(props: WeekGridProps) {
               the grid collapsing. `overscroll-contain` keeps a rubber-band flick at the top or
               bottom of the hours from scrolling the page behind it — a phone concern, so `md+`
               restores native scroll chaining. */}
-          <div ref={scrollRef} data-testid="hours-scroll" className={`min-h-[240px] flex-1 overflow-y-auto overscroll-contain md:overscroll-auto ${noteOverlay ? 'pb-[72px]' : ''}`}>
+          <div ref={scrollRef} onScroll={noteScroll} data-testid="hours-scroll" className={`min-h-[240px] flex-1 overflow-y-auto overscroll-contain md:overscroll-auto ${noteOverlay ? 'pb-[72px]' : ''}`}>
           <div className="grid" style={{ gridTemplateColumns: `${timeGutterPx(compact)}px minmax(0, 1fr)` }}>
             <div data-testid="hour-gutter">
               {HOURS.map((h) => (

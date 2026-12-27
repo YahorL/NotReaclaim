@@ -236,6 +236,10 @@ describe('Planner', () => {
       expect((await openThenSettings({ timezone: 'America/New_York', dayStartMinute })).scrollTop).toBe(top);
     });
 
+    it('follows a 03:00 day start when the zone was right all along', async () => {
+      expect((await openThenSettings({ timezone: 'UTC', dayStartMinute: 180 })).scrollTop).toBe(9 * 60 - 64);
+    });
+
     it('stays where the user has already scrolled to', async () => {
       const scroller = await openThenSettings({ timezone: 'America/New_York', dayStartMinute: 0 }, (el) => { el.scrollTop = 1000; });
       expect(scroller.scrollTop).toBe(1000);
