@@ -80,8 +80,8 @@ export function mapDomainError(error: unknown): MappedError {
   if (error instanceof GoogleAuthError) {
     return { status: 409, code: 'google_auth_broken', message: 'Google connection needs reconnecting' };
   }
-  // A GoogleApiError's message carries Google's raw response body: unbounded, and not for a
-  // user. The client gets a generic line; the error itself is logged (app.ts, at warn).
+  // A GoogleApiError's reason means nothing to a user. The client gets a generic line; the error
+  // itself is logged (app.ts, at warn).
   if (error instanceof GoogleTimeoutError) {
     return { status: 502, code: 'google_api_error', message: 'Google Calendar did not respond in time' };
   }

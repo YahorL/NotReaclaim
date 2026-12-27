@@ -102,6 +102,7 @@ describe('GoogleApiError reason and domain', () => {
     ['a non-JSON body', 'nope'],
     ['JSON without an errors list', '{"error":{"code":403}}'],
     ['a non-string reason', '{"error":{"errors":[{"reason":42,"domain":null}]}}'],
+    ['a reason that is not one word', '{"error":{"errors":[{"reason":"at-1 leaked","domain":"a b"}]}}'],
     ['JSON null', 'null'],
   ])('are undefined for %s', async (_name, body) => {
     fetchMock.mockResolvedValueOnce(new Response(body, { status: 403 }));
@@ -109,6 +110,30 @@ describe('GoogleApiError reason and domain', () => {
     expect(err).toBeInstanceOf(GoogleApiError);
     expect((err as GoogleApiError).reason).toBeUndefined();
     expect((err as GoogleApiError).domain).toBeUndefined();
+    expect((err as Error).message).toBe('Google API error 403: no reason given'); // never the body: it reaches the log
+  });
+});
+
+describe('an error reaches the server log, so it quotes no answer and no token', () => {
+  it('a refusal says its status and classification only', async () => {
+    const body = JSON.stringify({ error: { errors: [{ domain: 'calendar', reason: 'forbiddenForNonOrganizer', message: 'owner@example.com' }], message: 'owner@example.com' } });
+    fetchMock.mockResolvedValueOnce(new Response(body, { status: 403 }));
+    await expect(client.patchEvent('at-1', 'cal one', 'g:1', write)).rejects.toThrow(/^Google API error 403: forbiddenForNonOrganizer \(calendar\)$/);
+  });
+
+  it('a 200 that is not JSON stays a SyntaxError (a bug, not an outage), without the body', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('owner@example.com', { status: 200 }));
+    const err = await client.listEvents({ accessToken: 'at-1', calendarId: 'cal' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SyntaxError);
+    expect((err as Error).message).toBe('Google Calendar answered HTTP 200 with a body that is not JSON');
+  });
+
+  it('a token no header can carry stays a TypeError, with the token cut out', async () => {
+    fetchMock.mockImplementationOnce(realFetch); // refused before anything is sent
+    const err = await client.listEvents({ accessToken: 'at-1\nx', calendarId: 'cal' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TypeError);
+    expect((err as Error).message).toContain('[redacted]');
+    expect(String((err as Error).stack)).not.toContain('at-1');
   });
 });
 

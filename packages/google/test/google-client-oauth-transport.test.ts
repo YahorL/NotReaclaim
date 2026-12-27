@@ -150,6 +150,25 @@ describe('token refresh through the real google-auth-library', () => {
     expect(seen).toHaveLength(3);
   });
 
+  // The library's message can be Google's whole answer or the request's URL, and ours reaches the
+  // server log (server/test/google-log-privacy.test.ts checks the log itself).
+  it.each<[string, Reply, string]>([
+    ['a revoked grant', json(400, { error: 'invalid_grant', error_description: 'rt-1 owner@example.com' }), 'Google refused the stored refresh token (HTTP 400, invalid_grant)'],
+    ['another refusal', json(401, { error: 'invalid_client', error_description: 'the-client-secret' }), 'Google token refresh failed (HTTP 401, invalid_client)'],
+    ['a refusal that is not JSON', { status: 403, body: '<html>rt-1</html>', contentType: 'text/html' }, 'Google token refresh failed (HTTP 403)'],
+    ['an error that is not a plain word', json(400, { error: 'rt-1 owner@example.com' }), 'Google token refresh failed (HTTP 400)'],
+    ['a lost connection', 'reset', 'Google token refresh failed (no usable answer: ECONNRESET)'],
+    ['a hung request', 'hang', 'Google token refresh failed (no response within 150 ms)'],
+    ['an answer without an access token', json(200, { id_token: 'eyJ' }), 'No access token after refresh'],
+  ])('the error for %s is in our words and carries nothing of the request or the answer', async (_label, reply, message) => {
+    replies['/token'] = reply;
+    const err = (await client(150).refreshAccessToken('rt-1').catch((e: unknown) => e)) as Error;
+    expect(err).toBeInstanceOf(GoogleAuthError);
+    expect(err.message).toBe(message);
+    const everything = [inspect(err, { depth: 20, showHidden: true }), JSON.stringify(err), String(err.stack), String(err.cause)].join('\n');
+    for (const secret of ['rt-1', 'the-client-secret', 'owner@example.com', 'eyJ', '127.0.0.1']) expect(everything).not.toContain(secret);
+  });
+
   it('a refused connection is not taken for a revocation', async () => {
     const closed = http.createServer();
     await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));

@@ -15,10 +15,10 @@ export class SyncTokenExpiredError extends Error {
 }
 
 /**
- * A non-2xx response from the Google Calendar API. `message` carries Google's raw body (for the
- * server log only — never send it to a client). `reason` and `domain` are Google's own error
+ * A non-2xx response from the Google Calendar API. `reason` and `domain` are Google's own error
  * classification (`error.errors[0]` of a JSON body, e.g. reason "rateLimitExceeded" in domain
- * "usageLimits"); undefined when the body did not carry them.
+ * "usageLimits"); undefined when the body did not carry them. `message` goes to the server log, so
+ * it says no more than these: never Google's body.
  */
 export class GoogleApiError extends Error {
   constructor(
@@ -60,7 +60,10 @@ export class GoogleNetworkError extends GoogleApiError {
   }
 }
 
-/** OAuth/token failure. May be transient (outage, timeout) — see GoogleGrantRevokedError. */
+/**
+ * OAuth/token failure. May be transient (outage, timeout) — see GoogleGrantRevokedError. `message`
+ * goes to the server log: our own words, never the library's (it can be Google's whole answer).
+ */
 export class GoogleAuthError extends Error {
   constructor(message: string) {
     super(message);

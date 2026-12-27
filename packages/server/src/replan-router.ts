@@ -32,7 +32,7 @@ const MAX_MESSAGE = 300;
 /**
  * One log-friendly line: a Prisma known-request error (code `P####`) keeps only its last
  * non-empty line — the rest is an invocation header and a code frame — and all whitespace
- * runs (pretty-printed Google JSON bodies) collapse to one space before the cap.
+ * runs collapse to one space before the cap.
  */
 function logMessage(message: unknown, code: unknown): string {
   const full = toText(message);

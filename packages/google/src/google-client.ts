@@ -66,6 +66,15 @@ function isRevokedGrant(error: unknown): boolean {
   return oauthErrorCode(response?.data) === 'invalid_grant';
 }
 
+/** Google's one-word OAuth error when the body carries one shaped like it: any other text could be a secret. */
+function safeOauthError(data: unknown): string | undefined {
+  const word = oauthErrorCode(data);
+  return word !== undefined && /^[a-z_]{1,40}$/.test(word) ? word : undefined;
+}
+
+/** A failed request's network code, only when shaped like a system error code. */
+const safeNetworkCode = (code: unknown) => (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,59}$/.test(code) ? code : undefined);
+
 /** The library's error for a request it made (a GaxiosError): the only kind that carries the request's config. */
 const isFailedRequest = (error: unknown) => typeof error === 'object' && error !== null && 'config' in error;
 
@@ -86,8 +95,7 @@ const isTransientStatus = (status: number) => status === 408 || status === 429 |
 function signInRequestError(error: unknown, step: 'code' | 'certificates', timeoutMs: number): GoogleApiError | GoogleAuthError {
   const { response, code } = (error ?? {}) as { response?: { status: number; data?: unknown }; code?: unknown };
   if (response) {
-    const word = oauthErrorCode(response.data);
-    const oauthError = word !== undefined && /^[a-z_]{1,40}$/.test(word) ? word : undefined;
+    const oauthError = safeOauthError(response.data);
     if (step === 'certificates' || isTransientStatus(response.status)) {
       return new GoogleApiError(response.status, `sign-in request failed${oauthError ? ` (${oauthError})` : ''}`, oauthError);
     }
@@ -95,11 +103,26 @@ function signInRequestError(error: unknown, step: 'code' | 'certificates', timeo
   }
   if (code === 'TimeoutError') return new GoogleTimeoutError(timeoutMs);
   // Sent, but no usable answer: DNS, TLS, a lost connection, a body that cannot be decompressed. The
-  // code says which; only one shaped like a system error code is kept.
-  if (isFailedRequest(error)) {
-    return new GoogleNetworkError(typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,59}$/.test(code) ? code : 'unknown cause');
-  }
+  // code says which.
+  if (isFailedRequest(error)) return new GoogleNetworkError(safeNetworkCode(code) ?? 'unknown cause');
   return new GoogleAuthError(`Google sign-in failed (${error instanceof Error ? error.name : typeof error})`);
+}
+
+/**
+ * What a failed token refresh becomes: GoogleGrantRevokedError for a dead grant, else a plain
+ * (transient) GoogleAuthError, whatever went wrong. The message is ours, with the HTTP status and
+ * Google's one-word error, or the network code: the library's own message can be Google's whole
+ * answer or the request's URL, and this one reaches the server log.
+ */
+function refreshError(error: unknown, timeoutMs: number): GoogleAuthError {
+  if (error instanceof GoogleAuthError) return error; // ours: an answer without an access token
+  const { response, code } = (error ?? {}) as { response?: { status?: number; data?: unknown }; code?: unknown };
+  if (isRevokedGrant(error)) return new GoogleGrantRevokedError(`Google refused the stored refresh token (HTTP ${response?.status}, invalid_grant)`);
+  const oauthError = safeOauthError(response?.data);
+  const why = response ? `HTTP ${response.status}${oauthError ? `, ${oauthError}` : ''}`
+    : code === 'TimeoutError' ? `no response within ${timeoutMs} ms`
+      : `no usable answer: ${safeNetworkCode(code) ?? 'unknown cause'}`;
+  return new GoogleAuthError(`Google token refresh failed (${why})`);
 }
 
 /**
@@ -191,7 +214,7 @@ async function calendarFetch(
     // invalid header value, a URL it cannot parse) is a bug of ours and is rethrown as it is, so it
     // stays loud instead of reading as "Google unreachable" (Review A and re-review, 2026-11-29).
     if (isNetworkFailure(error)) throw new GoogleNetworkError(error);
-    throw error;
+    throw withoutToken(error, accessToken);
   }
   try {
     body = await res.text();
@@ -203,9 +226,27 @@ async function calendarFetch(
   }
   if (!res.ok && !handled.includes(res.status)) {
     const { reason, domain } = googleErrorDetail(body);
-    throw new GoogleApiError(res.status, body, reason, domain);
+    // Google's body stays here: it is unbounded text of Google's, and the message reaches the log.
+    throw new GoogleApiError(res.status, reason ? `${reason}${domain ? ` (${domain})` : ''}` : 'no reason given', reason, domain);
   }
-  return { status: res.status, json: <T>() => JSON.parse(body) as T };
+  return {
+    status: res.status,
+    json: <T>() => {
+      try {
+        return JSON.parse(body) as T;
+      } catch {
+        // The parser's own message quotes the start of the body.
+        throw new SyntaxError(`Google Calendar answered HTTP ${res.status} with a body that is not JSON`);
+      }
+    },
+  };
+}
+
+/** An error of ours as it is, unless it quotes the access token (fetch quotes a header value it refuses). */
+function withoutToken(error: unknown, accessToken: string): unknown {
+  const token = accessToken.trim(); // fetch trims the value before it quotes it
+  if (!(error instanceof TypeError) || token === '' || !error.message.includes(token)) return error;
+  return new TypeError(error.message.replaceAll(token, '[redacted]'));
 }
 
 /** Network error codes undici and Node put on a failed request's cause. */
@@ -219,10 +260,12 @@ function isNetworkFailure(error: unknown): boolean {
   return typeof code === 'string' && NETWORK_CODE.test(code);
 }
 
+const isClassification = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z._]{1,60}$/.test(v);
+
 /**
  * Google's classification of an error answer, `error.errors[0].reason` / `.domain` of its JSON
  * body (see "Handle API errors" in the Calendar docs). Any other body — not JSON, another shape,
- * non-string fields — yields undefined: the status alone then decides.
+ * fields that are not one word (they reach the log) — yields undefined: the status alone then decides.
  */
 function googleErrorDetail(body: string): { reason?: string; domain?: string } {
   let parsed: unknown;
@@ -234,8 +277,8 @@ function googleErrorDetail(body: string): { reason?: string; domain?: string } {
   const first = (parsed as { error?: { errors?: unknown } } | null)?.error?.errors;
   const entry = Array.isArray(first) ? (first[0] as { reason?: unknown; domain?: unknown } | undefined) : undefined;
   return {
-    ...(typeof entry?.reason === 'string' ? { reason: entry.reason } : {}),
-    ...(typeof entry?.domain === 'string' ? { domain: entry.domain } : {}),
+    ...(isClassification(entry?.reason) ? { reason: entry.reason } : {}),
+    ...(isClassification(entry?.domain) ? { domain: entry.domain } : {}),
   };
 }
 
@@ -346,8 +389,7 @@ export function createGoogleClient(config: GoogleClientConfig): GoogleClient {
         if (!credentials.access_token) throw new GoogleAuthError('No access token after refresh');
         return { accessToken: credentials.access_token, expiresAt: credentials.expiry_date ?? 0 };
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Token refresh failed';
-        throw isRevokedGrant(error) ? new GoogleGrantRevokedError(message) : new GoogleAuthError(message);
+        throw refreshError(error, timeoutMs);
       }
     },
 
