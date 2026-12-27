@@ -624,17 +624,26 @@ describe('Planner block selection', () => {
       const undoNotHere = vi.fn(async () => undefined);
       const getSettings = vi.fn(async () => ({ requireStartToTrack: false, timezone: 'America/New_York', dayStartMinute: 0 }));
       const getSchedule = vi.fn(async () => blocks);
-      renderWithProviders(<ToastProvider><Planner now={() => NOW} /></ToastProvider>, { api: makeApi({ getSchedule, getNotHere, deleteScheduledBlock, undoNotHere, getSettings }) });
-      // Settings landed: the grid re-anchors in New York (its range starts at NY midnight, 05:00Z).
-      await waitFor(() => expect((getSchedule.mock.calls as unknown[][]).some((c) => c[0] === '2026-01-07T05:00:00.000Z')).toBe(true));
-      await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
-      expect(screen.queryByTestId('skipped-slots')).toBeNull(); // nothing skipped yet: no row
-      fireEvent.click(within(tileOf('Write spec')!).getByRole('button', { name: /not here/i, hidden: true }));
-      const toggle = await screen.findByRole('button', { name: 'Skipped (1)' });
-      expect(screen.getByTestId('planner-summary').nextElementSibling).toBe(screen.getByTestId('skipped-slots'));
-      fireEvent.click(toggle);
-      fireEvent.click(screen.getByRole('button', { name: 'Undo: Write spec, Wed, Jan 7 · 8:00 AM – 9:00 AM' }));
-      await waitFor(() => expect(undoNotHere).toHaveBeenCalledWith('b1'));
+      // Fake timers (see settle): the settings answer, the re-anchored render and its fetch play out in order.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        renderWithProviders(<ToastProvider><Planner now={() => NOW} /></ToastProvider>, { api: makeApi({ getSchedule, getNotHere, deleteScheduledBlock, undoNotHere, getSettings }) });
+        await settle();
+        // Settings landed: the grid re-anchors in New York (its range starts at NY midnight, 05:00Z).
+        expect((getSchedule.mock.calls as unknown[][]).some((c) => c[0] === '2026-01-07T05:00:00.000Z')).toBe(true);
+        expect(tileOf('Write spec')).toBeTruthy();
+        expect(screen.queryByTestId('skipped-slots')).toBeNull(); // nothing skipped yet: no row
+        fireEvent.click(within(tileOf('Write spec')!).getByRole('button', { name: /not here/i, hidden: true }));
+        await settle();
+        const toggle = screen.getByRole('button', { name: 'Skipped (1)' });
+        expect(screen.getByTestId('planner-summary').nextElementSibling).toBe(screen.getByTestId('skipped-slots'));
+        fireEvent.click(toggle);
+        fireEvent.click(screen.getByRole('button', { name: 'Undo: Write spec, Wed, Jan 7 · 8:00 AM – 9:00 AM' }));
+        await settle();
+        expect(undoNotHere).toHaveBeenCalledWith('b1');
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('the card of a FUTURE block offers "Not here"', async () => {
@@ -833,6 +842,8 @@ describe('Planner entrance motion', () => {
       expect(getSchedule).toHaveBeenCalledTimes(2);
       expect(within(screen.getByTestId('next-up-card')).getByTestId('next-task')).toHaveTextContent('Write spec');
       expect(within(screen.getByTestId('block-layer')).queryAllByTestId('event-block')).toHaveLength(0);
+      // Longer than the entrance itself: it must start when the tiles appear, not when the page does.
+      await advance(ENTRANCE_MS + 200);
       release(events);
       await settle();
       expect(tileOf('Standup')).toHaveAttribute('data-entering', 'true');
@@ -864,11 +875,16 @@ describe('Planner entrance motion', () => {
   it('under reduced motion nothing rises or pops in', async () => {
     const mm = installMatchMedia({ '(prefers-reduced-motion: reduce)': true });
     try {
+      // Fake timers (see settle): both animations take themselves off within a second, so with real
+      // time a slow machine would find nothing even if they had played.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       renderWithProviders(<Planner now={() => NOW} />, { api: makeApi() });
-      await waitFor(() => expect(tileOf('Write spec')).toBeTruthy());
+      await settle();
+      expect(tileOf('Write spec')).toBeTruthy();
       expect(tileOf('Write spec')).not.toHaveAttribute('data-entering');
       expect(screen.getByTestId('planner-grid-pane').className).not.toContain('animate-rise');
     } finally {
+      vi.useRealTimers();
       mm.restore();
     }
   });
@@ -1529,10 +1545,18 @@ describe('Planner: a tile moved to end at or before now (manual tracking)', () =
     const updateScheduledBlock = vi.fn(async () => pastTask);
     await render(pastTask, { getSettings: settingsOf(true), updateScheduledBlock });
     const topBefore = tileOf('Past piece').style.top;
-    dragDownAnHour(tileOf('Past piece'));
-    expect(await screen.findByTestId('toast')).toHaveTextContent(ENDED_SLOT_TEXT);
-    expect(updateScheduledBlock).not.toHaveBeenCalled();
-    expect(tileOf('Past piece').style.top).toBe(topBefore);
+    // Fake timers from the drop on (see settle): a tile left where it was dropped would go back by
+    // itself when the 1.5 s hold expires, so with real time a slow machine would not see it.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      dragDownAnHour(tileOf('Past piece'));
+      await settle();
+      expect(screen.getByTestId('toast')).toHaveTextContent(ENDED_SLOT_TEXT);
+      expect(updateScheduledBlock).not.toHaveBeenCalled();
+      expect(tileOf('Past piece').style.top).toBe(topBefore);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
