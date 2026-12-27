@@ -72,3 +72,12 @@ Design specs for every feature/review round live in `docs/superpowers/specs/`; d
 - Frontend drag-and-drop: **list / cross-container DnD uses dnd-kit** (`@dnd-kit/core` + `@dnd-kit/sortable`; shared sensors and collision strategy in `packages/web/src/app/dnd/sensors.ts` — `MouseSensor` 4px + `TouchSensor` 250ms/8px + `KeyboardSensor`). **Continuous geometric drag (planner blocks) uses raw pointer events** (`InteractiveBlock`). Drop decisions live in pure modules (`boardDnd.ts`, `subtaskDnd.ts`, `scheduleDrop.ts`) because jsdom cannot drive a real gesture — component tests assert wiring, gestures are verified live.
 - Do not commit local-only files: `seed-dev.mjs`, `.env.run`, `packages/db/.env*`, `design_handoff_notreclaim/`, `review/`.
 - This dev machine has no sudo: Node lives in `~/.local`, and Postgres is a userspace cluster.
+
+## Traps
+
+- **`package-lock.json`: never regenerate or hand-merge it** (`npm install` without it, `npm update`): npm crashes on this tree, or nests the Prisma CLI under `packages/db`, and the `overrides` for `@prisma/config` may be lost. `npm ci`, and targeted installs (`npm install <pkg>@<version> -w <workspace>`). After any change `npm ls effect deepmerge-ts` must say `overridden`, and `node_modules/.bin/prisma` must exist at the root (the Docker entrypoint runs it).
+- **zod 4 rewrites the params object it is handed** (`.refine`, `.min`, …: `message` becomes `error`): write a new one for each call, never a shared constant. `.int()` accepts safe integers only.
+- **The server suite runs on in-memory fakes** (`packages/server/test/fakes.ts`; no SQL, no constraints beyond the ones written there): run a change to repository calls or dates against a real Postgres before merging. Prisma refuses a date outside the years 0000–9999, so "everything" ends at `END_OF_TIME`, never `new Date(8.64e15)`.
+- **react-router stays on 7** (8 needs React 19), with `useTransitions: false` (`packages/web/src/app/routerOptions.ts`).
+- **`.dockerignore` is an allow-list**: a new top-level file or folder the image build needs must be added to it.
+- **vitest fails a test that runs past its timeout (5 s) even when it never yields**: a long synchronous test needs an explicit timeout.
