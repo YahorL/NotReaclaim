@@ -1,5 +1,7 @@
 /** Shared by both maps: a refused link can end on either page. */
 const ALREADY_LINKED = 'That Google account is already linked to another NotReclaim account.';
+/** Shared by both maps: no answer from Google, or one that says it is struggling. Trying again may work. */
+const UNREACHABLE = 'Google could not be reached. Please try again in a moment.';
 
 /**
  * Plain-language text for the codes `/auth/google/callback` sends back (via AuthCallback): on the
@@ -9,6 +11,7 @@ const SIGN_IN_ERRORS: Record<string, string> = {
   invalid_state: 'That sign-in expired or was started in another tab. Please try again.',
   access_denied: 'Google sign-in was cancelled.',
   google_error: "Google couldn't complete the sign-in. Please try again.",
+  google_unreachable: UNREACHABLE,
   registration_closed: "There's no account for that Google address, and sign-ups are closed.",
   invalid_invite: "There's no account for that Google address yet. Creating one needs a valid invite.",
   email_unverified: "Your Google email address isn't verified, so it can't be used to sign in.",
@@ -25,6 +28,7 @@ const LINK_ERRORS: Record<string, string> = {
   invalid_state: 'That Google connection expired or was started in another tab. Please try again.',
   access_denied: 'Connecting Google was cancelled.',
   google_error: "Google couldn't complete the connection. Please try again.",
+  google_unreachable: UNREACHABLE,
   google_already_linked: ALREADY_LINKED,
   // Sign-in codes, for a sign-in that ran while a session token was stored (AuthCallback then
   // routes every error here): the signed-in user can connect Google from this page.

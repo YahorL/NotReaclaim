@@ -552,11 +552,14 @@ describe('auth', () => {
 
 describe('a Google callback whose code cannot be exchanged', () => {
   const WEB = 'http://localhost:5173';
-  const failures: Array<[string, Error, number]> = [
-    ['Google refused the code', new GoogleAuthError('Google refused the sign-in code (HTTP 400, invalid_grant)'), 400],
-    ['Google did not answer in time', new GoogleTimeoutError(15_000), 502],
-    ['Google could not be reached', new GoogleNetworkError('ECONNREFUSED'), 502],
-    ['Google answered 503', new GoogleApiError(503, 'sign-in request failed'), 502],
+  const refusal = { code: 'google_error', message: 'Google did not complete the sign-in' };
+  const unreachable = { code: 'google_unreachable', message: 'Google could not be reached. Try again in a moment.' };
+  const failures: Array<[string, Error, number, typeof refusal]> = [
+    ['Google refused the code', new GoogleAuthError('Google refused the sign-in code (HTTP 400, invalid_grant)'), 400, refusal],
+    ['Google did not answer in time', new GoogleTimeoutError(15_000), 502, unreachable],
+    ['Google could not be reached', new GoogleNetworkError('ECONNREFUSED'), 502, unreachable],
+    ['Google answered 503', new GoogleApiError(503, 'sign-in request failed'), 502, unreachable],
+    ['Google answered 429', new GoogleApiError(429, 'sign-in request failed'), 502, unreachable],
   ];
   /** Runs one callback of a sign-in, or of a link by u1, whose exchange throws `error`. */
   async function run(error: Error, link: boolean, webClientUrl?: string) {
@@ -573,20 +576,20 @@ describe('a Google callback whose code cannot be exchanged', () => {
   }
 
   describe.each([['a sign-in', false], ['a link', true]] as const)('%s', (_flow, link) => {
-    it.each(failures)('%s → the web client gets google_error; one warning, no server error', async (_label, error) => {
+    it.each(failures)('%s → the web client gets the code only; one warning, no server error', async (_label, error, _status, { code }) => {
       const { res, levels, text } = await run(error, link, WEB);
       expect(res.statusCode).toBe(302);
-      expect(res.headers.location).toBe(`${WEB}/auth/callback#error=google_error`);
+      expect(res.headers.location).toBe(`${WEB}/auth/callback#error=${code}`);
       expect(res.cookies.find((c) => c.name === GOOGLE_STATE_COOKIE)?.value).toBe(''); // the flow is over
       expect(levels.filter((l) => l >= 40)).toEqual([40]);
       expect(text).toContain(error.message);
       expect(text).not.toContain('SECRETCODE');
     });
 
-    it.each(failures)('%s → a JSON client gets google_error with its status', async (_label, error, status) => {
+    it.each(failures)('%s → a JSON client gets the code with its status', async (_label, error, status, body) => {
       const { res } = await run(error, link);
       expect(res.statusCode).toBe(status);
-      expect(res.json()).toEqual({ code: 'google_error', message: 'Google did not complete the sign-in' });
+      expect(res.json()).toEqual(body);
     });
   });
 

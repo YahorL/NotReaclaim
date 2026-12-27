@@ -61,6 +61,7 @@ describe('SignIn', () => {
       ['invalid_state', 'That sign-in expired or was started in another tab. Please try again.'],
       ['access_denied', 'Google sign-in was cancelled.'],
       ['google_error', "Google couldn't complete the sign-in. Please try again."],
+      ['google_unreachable', 'Google could not be reached. Please try again in a moment.'],
       ['registration_closed', "There's no account for that Google address, and sign-ups are closed."],
       ['invalid_invite', "There's no account for that Google address yet. Creating one needs a valid invite."],
       ['email_unverified', "Your Google email address isn't verified, so it can't be used to sign in."],

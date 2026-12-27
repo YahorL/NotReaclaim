@@ -71,6 +71,7 @@ describe('AccountSection', () => {
       ['access_denied', /cancelled/i],
       ['invalid_state', /expired or was started in another tab/i],
       ['google_error', /couldn't complete/i],
+      ['google_unreachable', /^Google could not be reached\. Please try again in a moment\./],
       ['google_already_linked', /already linked to another NotReclaim account/i],
       // Sign-in codes that reach Settings when AuthCallback finds a stored session.
       ['google_sign_in_conflict', /changed while Google was connecting/i],

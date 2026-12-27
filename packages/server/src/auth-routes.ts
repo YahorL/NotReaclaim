@@ -27,12 +27,14 @@ const DENIAL_MESSAGES = {
 type Denial = keyof typeof DENIAL_MESSAGES;
 
 /**
- * For a Google callback without a code (400), or whose code could not be exchanged (400 when Google
- * refused it, 502 when Google could not be used); the web client gets the code, not the status.
+ * For a Google callback without a code (400), or whose code could not be exchanged: `google_error`
+ * (400) when Google refused it, `google_unreachable` (502) when Google could not be used, so trying
+ * again later may work. The web client gets the code, not the status.
  */
 const GOOGLE_REFUSAL_MESSAGES = {
   access_denied: 'Google sign-in was cancelled',
   google_error: 'Google did not complete the sign-in',
+  google_unreachable: 'Google could not be reached. Try again in a moment.',
 } as const;
 type GoogleRefusal = keyof typeof GOOGLE_REFUSAL_MESSAGES;
 /**
@@ -226,11 +228,13 @@ function registerGoogleSignIn(app: FastifyInstance, deps: AppDeps, inviteAccepte
       try {
         exchanged = await deps.google.tokens.exchangeCodeForLink(code, deps.config.googleRedirectUri);
       } catch (err) {
+        // The Google client's own split: no answer, 408, 429, 5xx or no certificates (GoogleApiError)
+        // against a refused code or id_token (GoogleAuthError). The MCP sign-in page uses it too.
         const unusable = err instanceof GoogleApiError;
         if (!unusable && !(err instanceof GoogleAuthError)) throw err;
         // Safe to log whole: these carry no code, token or email (GoogleClient.exchangeCode).
         request.log.warn({ err }, 'google sign-in: code exchange failed');
-        return deny('google_error', unusable ? 502 : 400);
+        return unusable ? deny('google_unreachable', 502) : deny('google_error', 400);
       }
       const { email: googleEmail, emailVerified, googleUserId, encryptedRefreshToken } = exchanged;
       const email = normalizeEmail(googleEmail);
