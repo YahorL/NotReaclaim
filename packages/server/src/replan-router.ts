@@ -52,18 +52,32 @@ function toText(value: unknown): string {
   }
 }
 
+/** The codes Node and its fetch give a connection that failed: DNS, a refused or lost connection, TLS, an answer that is not HTTP. */
+const NETWORK_CODE = /^(E(CONN(RESET|REFUSED|ABORTED)|PIPE|TIMEDOUT|NOTFOUND|AI_AGAIN|HOSTUNREACH|NETUNREACH|NETDOWN|PROTO)|(UND_ERR|HPE|ERR_SSL|ERR_TLS|CERT|UNABLE_TO|DEPTH_ZERO|SELF_SIGNED)_[A-Z0-9_]{1,50})$/;
+
+/** The network code in an error's causes (fetch keeps it there, under "fetch failed"): only a known one, never their text. */
+function networkCodeOf(error: Error): string | undefined {
+  let cause: unknown = error.cause;
+  for (let depth = 0; depth < 3 && cause instanceof Error; depth++, cause = cause.cause) {
+    const { code } = cause as { code?: unknown };
+    if (typeof code === 'string' && NETWORK_CODE.test(code)) return code;
+  }
+  return undefined;
+}
+
 /**
- * What is safe to log of an error: its name, a capped message, and an HTTP status / DB code.
+ * What is safe to log of an error: its name, a capped message, and an HTTP status / DB code / network code.
  * No tokens, no bodies beyond that. Total: any thrown value, whatever its shape, is described.
  */
 export function describeError(error: unknown): Record<string, unknown> {
   if (!(error instanceof Error)) return { message: logMessage(error, undefined) };
-  const { status, code } = error as { status?: unknown; code?: unknown };
+  const { status, code: ownCode } = error as { status?: unknown; code?: unknown };
+  const code = typeof ownCode === 'string' ? ownCode : networkCodeOf(error);
   return {
     name: toText(error.name),
     message: logMessage(error.message, code),
     ...(typeof status === 'number' ? { status } : {}),
-    ...(typeof code === 'string' ? { code } : {}),
+    ...(code !== undefined ? { code } : {}),
   };
 }
 

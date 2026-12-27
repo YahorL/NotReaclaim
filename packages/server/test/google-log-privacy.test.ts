@@ -153,8 +153,8 @@ describe('a failed Calendar request in the server log', () => {
     ['a refusal that is not JSON', { status: 404, body: `<html>${PLANTED}</html>`, type: 'text/html' }, 'Google API error 404'],
     ['a 500', { status: 500, body: `${PLANTED}-body`, type: 'text/plain' }, 'Google API error 500'],
     ['a 401', json(401, { error: { message: `ya29.${PLANTED}`, errors: [{ reason: 'authError', domain: 'global' }] } }), 'Google API error 401: authError (global)'],
-    ['a lost connection', 'reset', 'no answer'],
-    ['an answer that is not HTTP', 'garbage', 'no answer'],
+    ['a lost connection', 'reset', '"code":"UND_ERR_SOCKET"},"msg":"Google Calendar cannot be used'],
+    ['an answer that is not HTTP', 'garbage', '"code":"HPE_INVALID_CONSTANT"},"msg":"Google Calendar cannot be used'],
     ['a hung request', 'hang', 'no response within 150 ms'],
   ])('%s: our words only', async (_label, reply, says) => {
     calendar = reply;
