@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import type { ScheduledBlock, CalendarEvent } from '../../api/types';
-import { startOfWeek, dayColumns, minutesToPx } from './weekModel';
+import { startOfWeek, dayColumns, dayAnchor, minutesToPx, GRID_COLUMN_PX } from './weekModel';
 import { blockLeftCss, blockWidthCss } from './blockLayout';
 import { within } from '@testing-library/react';
 import { WeekGrid, HOLD_TIMEOUT_MS, REORDER_DELAY_MS, ENTER_STAGGER_MS, type WeekGridProps } from './WeekGrid';
@@ -115,6 +115,46 @@ describe('WeekGrid', () => {
     expect(line).toHaveAttribute('data-day-index', '2');
     expect(line.style.top).toBe('50%'); // Wed 12:00
     expect(line.style.left).toBe(`${(2 / 7) * 100}%`);
+  });
+
+  describe('the first scroll', () => {
+    const at = (iso: string, zone: string, dayStartMinute = 0) => {
+      const nowMs = Date.parse(iso);
+      return { nowMs, zone, dayStartMinute, days: [dayAnchor(nowMs, zone, dayStartMinute)] };
+    };
+    const NY = 'America/New_York';
+
+    // 64px of context above the now line, wherever the grid draws it.
+    it.each([
+      ['another zone', at('2026-01-07T12:00:00.000Z', NY), 7 * 60],
+      ['a 03:00 day start', at('2026-01-07T12:00:00.000Z', NY, 180), 4 * 60],
+      ['before a 03:00 day start (yesterday\'s column)', at('2026-01-07T06:30:00.000Z', NY, 180), 22.5 * 60],
+      ['the day the clocks go forward (a 23-hour day)', at('2026-03-08T16:00:00.000Z', NY), 11 * 60],
+      ['the day they go back (a 25-hour day)', at('2026-11-01T17:00:00.000Z', NY), 13 * 60],
+    ])('puts now near the top: %s', (_label, props, nowPx) => {
+      renderGrid(props);
+      expect(screen.getByTestId('hours-scroll').scrollTop).toBeCloseTo(nowPx - 64, 5);
+      expect((parseFloat(screen.getByTestId('now-line').style.top) / 100) * GRID_COLUMN_PX).toBeCloseTo(nowPx, 0);
+    });
+
+    it('happens again only when the zone or the day start changes under a grid nobody has scrolled', () => {
+      const grid = (props: Partial<WeekGridProps>) => (
+        <WeekGrid
+          days={days} nowMs={WED_NOON} weekLabel="Jan 5 – 11" blocks={[]} events={[]}
+          onPrev={vi.fn()} onToday={vi.fn()} onNext={vi.fn()} onCommit={vi.fn()} {...props}
+        />
+      );
+      const { rerender } = render(grid({ zone: 'UTC' }));
+      const scroller = screen.getByTestId('hours-scroll');
+      expect(scroller.scrollTop).toBe(12 * 60 - 64);
+      rerender(grid({ zone: 'UTC', nowMs: WED_NOON + 3_600_000 })); // time passing does not move it
+      expect(scroller.scrollTop).toBe(12 * 60 - 64);
+      rerender(grid({ zone: NY }));
+      expect(scroller.scrollTop).toBe(7 * 60 - 64);
+      scroller.scrollTop = 900;
+      rerender(grid({ zone: NY, dayStartMinute: 180 }));
+      expect(scroller.scrollTop).toBe(900);
+    });
   });
 
   it('renders every block in ONE layer over the day columns', () => {

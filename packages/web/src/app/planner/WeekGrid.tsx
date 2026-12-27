@@ -386,14 +386,18 @@ export function WeekGrid(props: WeekGridProps) {
   // Where a day-header drag started. The header sits OUTSIDE hours-scroll, so a swipe here can
   // never fight the vertical hour scrolling; the ratio guard in swipeDecision covers diagonals.
   const swipeOriginRef = useRef<{ x: number; y: number } | null>(null);
-  // On mount, scroll so the current time-of-day sits near the top (a little context above).
+  // On mount, scroll so the current time-of-day sits near the top (a little context above). The
+  // settings can land after that (until then `zone` is the browser's and the day starts at midnight):
+  // scroll once more to where they put "now", unless the user has scrolled since.
+  const autoScrollTopRef = useRef<number | null>(null);
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || (autoScrollTopRef.current !== null && el.scrollTop !== autoScrollTopRef.current)) return;
     const minOfDay = Math.max(0, Math.min(WINDOW_END_MIN, (nowMs - dayAnchor(nowMs, zone, dayStartMinute)) / MS_PER_MIN));
     el.scrollTop = Math.max(0, (minOfDay / (WINDOW_END_MIN - WINDOW_START_MIN)) * GRID_COLUMN_PX - 64);
-    // Empty deps on purpose: scroll to "now" once on mount.
-  }, []);
+    autoScrollTopRef.current = el.scrollTop; // as the browser took it: clamped, or rounded to its pixels
+    // `nowMs` left out on purpose: time passing does not scroll the grid.
+  }, [zone, dayStartMinute]);
 
   const slotFromEvent = (e: { currentTarget: HTMLElement; clientY: number }): number => {
     const rect = e.currentTarget.getBoundingClientRect();

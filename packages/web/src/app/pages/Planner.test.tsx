@@ -214,6 +214,34 @@ describe('Planner', () => {
     }
   });
 
+  describe('the first scroll to now, when the settings land after the grid is up', () => {
+    // The tests' browser zone is UTC, so the grid first opens at 12:00; the user's zone reads 07:00.
+    async function openThenSettings(settings: { timezone: string; dayStartMinute: number }, meanwhile?: (scroller: HTMLElement) => void) {
+      let land!: () => void;
+      const getSettings = () => new Promise<never>((resolve) => { land = () => resolve(settings as never); });
+      renderWithProviders(<Planner now={() => NOW} />, { api: makeApi({ getSettings }) });
+      const scroller = screen.getByTestId('hours-scroll');
+      expect(scroller.scrollTop).toBe(12 * 60 - 64);
+      meanwhile?.(scroller);
+      await act(async () => land());
+      await waitFor(() => expect(screen.getByTestId('hour-gutter').textContent).toMatch(settings.dayStartMinute === 180 ? /^3 AM/ : /^12 AM/));
+      await waitFor(() => expect(screen.getByTestId('now-line').style.top).not.toBe('50%'));
+      return scroller;
+    }
+
+    it.each([
+      ['midnight', 0, 7 * 60 - 64],
+      ['a 03:00 day start', 180, 4 * 60 - 64],
+    ])('follows settings.timezone (%s)', async (_label, dayStartMinute, top) => {
+      expect((await openThenSettings({ timezone: 'America/New_York', dayStartMinute })).scrollTop).toBe(top);
+    });
+
+    it('stays where the user has already scrolled to', async () => {
+      const scroller = await openThenSettings({ timezone: 'America/New_York', dayStartMinute: 0 }, (el) => { el.scrollTop = 1000; });
+      expect(scroller.scrollTop).toBe(1000);
+    });
+  });
+
   it('anchors the planner to the configured day start (01:30 sits on the previous date column)', async () => {
     const LATE = Date.parse('2026-01-07T01:30:00.000Z');
     const getSchedule = vi.fn(async () => [] as ScheduledBlock[]);
